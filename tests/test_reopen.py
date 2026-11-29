@@ -1,3 +1,4 @@
+import shlex
 import json
 import os
 import tempfile
@@ -113,7 +114,7 @@ class ReopenTest(unittest.TestCase):
             self.assertEqual(found[3], str(other))
             dispatch.open_claude("s-2", "x", found[1], found[2], found[3])
             script = (state / ".local/state/agent-rooms/reopen-s-2.sh").read_text()
-        self.assertIn(f"export CLAUDE_CONFIG_DIR=\"{other}\"", script)
+        self.assertIn(f"export CLAUDE_CONFIG_DIR={shlex.quote(str(other))}", script)
 
     def test_quota_reset_reads_weekly_dates(self):
         import datetime
