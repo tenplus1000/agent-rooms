@@ -143,7 +143,7 @@ def make_handler(core, remote=False):
             if method == "POST" and path == "/api/ack":
                 return core.ack(a["session"], a["room_id"], a["seq"])
             if method == "POST" and path == "/api/touch":
-                return core.touch(a["session"])
+                return core.touch(a["session"], a.get("gone") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/delivery":
                 return core.record_delivery(a["session"], a["action"], a.get("detail", ""),
                                             a.get("light") in (True, "1", "true", 1), a.get("notify") or ())

@@ -95,3 +95,33 @@ class SayFromStdinTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RewakeWindowClosedTest(unittest.TestCase):
+    """視窗關了，背景等房間的 hook 不能一直讓他顯示線上，也不能把訊息收走（Claude 已經不在，收了就送丟）。"""
+
+    def test_closed_window_reports_gone_and_leaves_messages(self):
+        calls = []
+        def fake_call(method, path, **kw):
+            calls.append((method, path, kw))
+            return {"room_id": "R1", "events": [{"room_id": "R1", "seq": 3, "type": "post", "from": "x", "text": "hi"}]}
+        with _tmp.TemporaryDirectory() as d, mock.patch("tempfile.gettempdir", return_value=d), \
+                mock.patch.object(cli, "call", side_effect=fake_call), \
+                mock.patch.object(cli, "claude_parent", return_value=(123, "1")), \
+                mock.patch.object(cli, "proc_alive", side_effect=[True, False]), \
+                mock.patch("os._exit", side_effect=SystemExit(0)), mock.patch("signal.signal"):
+            with self.assertRaises(SystemExit) as cm:
+                cli.rewake("s1")
+        self.assertEqual(cm.exception.code, 0)                          # 不是 exit 2：沒有叫醒誰
+        self.assertIn(("POST", "/api/touch", {"session": "s1", "gone": "1"}), calls)
+        self.assertFalse([c for c in calls if c[1] == "/api/ack"])     # 訊息留著
+
+    def test_core_touch_gone_clears_online(self):
+        from rooms.core import Core
+        with _tmp.TemporaryDirectory() as d:
+            core = Core(d)
+            core.register("s1", "claude", "x")
+            core.touch("s1")
+            self.assertTrue(core._online(core.state["agents"]["s1"]))
+            core.touch("s1", gone=True)
+            self.assertFalse(core._online(core.state["agents"]["s1"]))
