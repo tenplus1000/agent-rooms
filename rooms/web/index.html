@@ -1139,7 +1139,7 @@ function dotMenu(m, room, x, y) {
         if (v !== null && v !== undefined) act(api("POST", "/api/role", { session: m.session, role: v }), "寫好了"); } } }),
       canOpen(a) ? el("button", { text: "開視窗", on: { click: () => { closeTop(); openWindow(m); } } }) : null,
       m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
-            : el("button", { text: "標下線", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了`); } } }),
+            : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
       el("button", { text: m.dnd ? "取消勿擾" : "勿擾", on: { click: () => { closeTop(); act(api("POST", "/api/dnd", { session: m.session, on: m.dnd ? 0 : 1 }), "改好了"); } } }),
       S.local && S.local.acc ? el("button", { text: "acc" + (S.badges[m.session] ? `（${S.badges[m.session]}）` : ""),
         on: { click: () => { closeTop(); accPanel(m); } } }) : null));

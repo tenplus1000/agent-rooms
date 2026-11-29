@@ -447,6 +447,7 @@ def rewake(session):
     閒著的 Claude 沒有別的入口叫得醒；Monitor 要它自己先開，所以改成每輪結束都自動接上。
     同一個對話只留最新的一個等待者（新的一輪結束會換掉舊的）。不在房裡就慢慢等，進房後自動接上。
     """
+    import signal
     import tempfile
     mark = os.path.join(tempfile.gettempdir(), f"agent-rooms-wait-{session}")
     me = str(os.getpid())
@@ -458,11 +459,26 @@ def rewake(session):
                 return fh.read().strip() == me
         except OSError:
             return False
+    owner = claude_parent()
+
+    def gone(*_):
+        # 視窗關了：這個等待者還是最新的那個，就馬上告訴核心他不在線上（畫面變回閒著、轉送程式改開視窗叫他）
+        if mine():
+            try:
+                call("POST", "/api/touch", session=session, gone="1")
+            except (CoreDown, SystemExit):
+                pass
+        os._exit(0)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, gone)
 
     while mine():
+        if owner and not proc_alive(owner):
+            gone()
         try:
             # 先不推進游標：等確定自己還是最新的等待者才 ack，舊的等待者不會把訊息吃掉
-            got = call("GET", "/api/listen", session=session, wait=50, triggers_only="1", consume="0")
+            # 一次只等 15 秒：每一輪都要回來看視窗還在不在，關了才不會一直顯示線上
+            got = call("GET", "/api/listen", session=session, wait=15, triggers_only="1", consume="0")
         except (CoreDown, SystemExit):
             time.sleep(20)                  # 核心沒開，或這個對話還沒進過房間
             continue
@@ -472,6 +488,8 @@ def rewake(session):
             continue
         if not mine():
             return                          # 已經有新的等待者接手
+        if owner and not proc_alive(owner):
+            gone()                          # 視窗剛關：訊息不收，留給轉送程式開視窗送
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
         lines = [line_for(e, names) for e in got["events"]]
         sys.stderr.write("\n".join(lines) + "\n")
@@ -482,6 +500,37 @@ def rewake(session):
             except (CoreDown, SystemExit):
                 pass
         sys.exit(2)
+
+
+def _start_time(pid):
+    with open(f"/proc/{pid}/stat") as fh:
+        return fh.read().rsplit(")", 1)[1].split()[19]
+
+
+def claude_parent():
+    """開這個 hook 的 Claude 程式（往上找父程式）：回 (pid, 啟動時間)；找不到（不是從 Claude 叫的）回 None。"""
+    pid = os.getppid()
+    for _ in range(8):
+        if pid <= 1:
+            return None
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                args = fh.read().split(b"\0")
+            if any(os.path.basename(a) == b"claude" or b"/claude/versions/" in a for a in args[:2]):
+                return pid, _start_time(pid)
+            with open(f"/proc/{pid}/stat") as fh:
+                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
+def proc_alive(owner):
+    pid, started = owner
+    try:
+        return _start_time(pid) == started      # pid 可能被別的程式重用：啟動時間也要對得上
+    except (OSError, IndexError):
+        return False
 
 
 def _last_seqs(got):

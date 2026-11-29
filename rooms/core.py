@@ -1230,10 +1230,11 @@ class Core:
                             "headless": agent.get("headless"), "events": []}
                 self.cond.wait(left)
 
-    def touch(self, session):
-        """轉送程式確認 Codex 那邊找得到這個對話時，替它記一次心跳。"""
+    def touch(self, session, gone=False):
+        """轉送程式確認 Codex 那邊找得到這個對話時，替它記一次心跳。
+        gone：替 Claude 視窗等房間的 hook 發現視窗已經關了，馬上算不在線上（不用等心跳過期）。"""
         with self.cond:
-            self._agent(session)["listening_at"] = time.time()
+            self._agent(session)["listening_at"] = 0 if gone else time.time()
             self._save()
 
     def ack(self, session, room_id, seq):
