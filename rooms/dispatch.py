@@ -23,6 +23,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -614,18 +615,22 @@ def claude_transcript(session):
 # 長效 token 只給背景成員（claude -p）用。
 
 
-def open_claude(session, name, cwd, mode, home=None):
-    """開一個新視窗接回這個 Claude 對話。成功回 None，不行就回原因。"""
+REOPEN_PROMPT = f"{REOPEN_MARK}你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
+
+
+def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
+    """開一個新視窗接回這個 Claude 對話。成功回 None，不行就回原因。
+    prompt=None：只接回對話、不送任何話（使用者在房間頁面按「開視窗」，要自己接著打）。"""
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     script = os.path.join(state, f"reopen-{session}.sh")
-    prompt = f"{REOPEN_MARK}你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
-    args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) + [prompt]
+    args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) + ([prompt] if prompt else [])
     with open(script, "w", encoding="utf-8") as fh:
+        # shell 的引號用 shlex：json.dumps 會把中文資料夾寫成 \uXXXX，bash 看不懂，cd 失敗就退回家目錄
         fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
-                 f"cd {json.dumps(cwd)} || cd ~\n"
-                 + (f"export CLAUDE_CONFIG_DIR={json.dumps(home)}\n" if home and home != CLAUDE_HOME else "")
-                 + "exec " + " ".join(json.dumps(a, ensure_ascii=False) for a in args) + "\n")
+                 f"cd {shlex.quote(cwd)} || cd ~\n"
+                 + (f"export CLAUDE_CONFIG_DIR={shlex.quote(home)}\n" if home and home != CLAUDE_HOME else "")
+                 + "exec " + " ".join(shlex.quote(a) for a in args) + "\n")
     os.chmod(script, 0o700)
     if CLAUDE_OPEN:
         command = CLAUDE_OPEN.format(script=script, title=name)
