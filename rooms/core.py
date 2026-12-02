@@ -83,6 +83,7 @@ class Core:
             if path.exists():
                 rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
             self.events[room_id] = rows
+        self._drop_stale_cursors()
 
     # ── 存放 ─────────────────────────────────────────────
 
@@ -114,11 +115,25 @@ class Core:
         return f"{prefix}{self.state['seq'][kind]}"
 
     def _free_room_id(self):
-        """房號用最小的空號：刪掉的房間讓出號碼（舊的游標、任務、討論串在刪房時已經跟它脫鉤）。"""
+        """房號用最小的空號：刪掉的房間讓出號碼（舊的游標、任務、討論串在刪房時已經跟它脫鉤）。
+        號碼交出去前再把所有人對這個號碼的舊游標清掉：11-25 以前刪的房沒有清，留下的游標比新房的
+        訊息編號還大，新房的訊息就永遠算「已讀」，叫不醒人（2026-12-02 R1）。"""
         n = 1
         while f"R{n}" in self.state["rooms"] or (self.data / "rooms" / f"R{n}.jsonl").exists():
             n += 1
+        for agent in self.state["agents"].values():
+            agent.get("cursor", {}).pop(f"R{n}", None)
         return f"R{n}"
+
+    def _drop_stale_cursors(self):
+        """啟動時清掉不存在的房間的游標；游標比房裡最後一則還大的（舊房號的殘留）拉回最後一則。"""
+        for agent in self.state.get("agents", {}).values():
+            cursor = agent.get("cursor", {})
+            for room_id in list(cursor):
+                if room_id not in self.state["rooms"]:
+                    cursor.pop(room_id)
+                elif cursor[room_id] > len(self.events.get(room_id, [])):
+                    cursor[room_id] = len(self.events.get(room_id, []))
 
     def _emit(self, room_id, kind, actor, **fields):
         rows = self.events.setdefault(room_id, [])

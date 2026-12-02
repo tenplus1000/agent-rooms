@@ -739,3 +739,31 @@ class RoomNumberReuseTest(unittest.TestCase):
             again = core.create_room(USER, "三")["room_id"]
             self.assertEqual(again, first)
             self.assertNotEqual(again, second)
+
+    def test_leftover_cursor_from_old_deletion_does_not_hide_new_room(self):
+        # 11-25 以前刪的房沒清游標：號碼重用後，舊游標比新房的訊息編號大，新房的訊息不能因此算已讀
+        with tempfile.TemporaryDirectory() as d:
+            core = Core(d)
+            core.register("s-a", "claude", "a")
+            core.register("s-b", "claude", "b")
+            core.state["agents"]["s-a"]["cursor"]["R1"] = 44      # 舊房留下的
+            room = core.create_room(USER, "新房", owner="s-a")["room_id"]
+            self.assertEqual(room, "R1")
+            core.move("s-a", "s-a", room)
+            core.move("s-b", "s-b", room)
+            core.post("s-b", room, "@a 找你")
+            got = core.listen("s-a", wait=0, triggers_only=True, consume=False)
+            self.assertTrue(any("找你" in e.get("text", "") for e in got["events"]))
+
+    def test_startup_pulls_back_cursor_past_end_of_room(self):
+        with tempfile.TemporaryDirectory() as d:
+            core = Core(d)
+            core.register("s-a", "claude", "a")
+            room = core.create_room(USER, "房")["room_id"]
+            core.state["agents"]["s-a"]["cursor"][room] = 44
+            core.state["agents"]["s-a"]["cursor"]["R99"] = 3
+            core._save()
+            again = Core(d)
+            cursor = again.state["agents"]["s-a"]["cursor"]
+            self.assertEqual(cursor[room], len(again.events[room]))
+            self.assertNotIn("R99", cursor)
