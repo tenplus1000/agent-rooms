@@ -317,7 +317,9 @@ def hook():
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                                  "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
         _ack_shown(session, got)
-    except Exception:
+    except Exception as error:
+        if _hook_deadline is None:              # 等房間的那條（Stop／SessionStart）出事：記下來，不然等待者默默消失
+            wait_log(locals().get("session") or "?", "crash", repr(error)[:300])
         return
 
 
@@ -460,9 +462,11 @@ def rewake(session):
         except OSError:
             return False
     owner = claude_parent()
+    wait_log(session, "start", f"owner={owner and owner[0]}")
 
-    def gone(*_):
+    def gone(signum=None, *_):
         # 視窗關了：這個等待者還是最新的那個，就馬上告訴核心他不在線上（畫面變回閒著、轉送程式改開視窗叫他）
+        wait_log(session, "gone", f"signal={signum}" if signum else "owner exited")
         if mine():
             try:
                 call("POST", "/api/touch", session=session, gone="1")
@@ -482,11 +486,16 @@ def rewake(session):
         except (CoreDown, SystemExit):
             time.sleep(20)                  # 核心沒開，或這個對話還沒進過房間
             continue
+        except Exception as error:          # 回應壞掉之類的意外：記下來繼續等，不能讓等待者默默消失
+            wait_log(session, "error", repr(error)[:300])
+            time.sleep(20)
+            continue
         if not got["events"]:
             if not got["room_id"]:
                 time.sleep(10)
             continue
         if not mine():
+            wait_log(session, "superseded", "")
             return                          # 已經有新的等待者接手
         if owner and not proc_alive(owner):
             gone()                          # 視窗剛關：訊息不收，留給轉送程式開視窗送
@@ -499,7 +508,18 @@ def rewake(session):
                 call("POST", "/api/ack", session=session, room_id=room_id, seq=seq)
             except (CoreDown, SystemExit):
                 pass
+        wait_log(session, "wake", " ".join(f"{r}#{s}" for r, s in _last_seqs(got).items()))
         sys.exit(2)
+    wait_log(session, "superseded", "")
+
+
+def wait_log(session, what, detail):
+    """等待者的生老病死記一行（data/wait.log）：叫不醒時才查得出它當時在不在、為什麼走了。"""
+    try:
+        with open(os.path.join(data_dir(), "wait.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%m-%d %H:%M:%S')} {os.getpid()} {session[:8]} {what} {detail}\n")
+    except OSError:
+        pass
 
 
 def _start_time(pid):
