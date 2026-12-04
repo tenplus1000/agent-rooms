@@ -18,6 +18,7 @@ import json
 import os
 import select
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -137,18 +138,35 @@ def claude_bin():
 
 
 def _claude_refresh(home):
-    """通行碼到期：讓 claude 自己換新（`claude auth status` 會順手換，不耗額度），我們不寫登入檔。"""
+    """通行碼到期：讓 claude 自己換新，我們不寫登入檔（換新、輪替、上鎖都交給 claude）。
+
+    先試 `claude auth status`（舊版會順手換新、不耗額度）。2.1.33x 起它不再換新，登入檔停在過期的通行碼，
+    沒開那個帳號的視窗時額度就一直查不到（2026-12-04 claude2）。還沒換新時改送一則最小的 Haiku 請求：
+    claude 送請求前會自己換新並寫回登入檔。不存對話、不跑 hook、不給工具，只在通行碼到期時才送（約 8 小時一次）。"""
     exe = claude_bin()
     if not exe:
         return False
-    env = dict(os.environ)
+    env = dict(os.environ, ROOMS_DISPATCHED="1")
     if os.path.realpath(home) != os.path.realpath(os.path.expanduser("~/.claude")):
         env["CLAUDE_CONFIG_DIR"] = home
     try:
         subprocess.run([exe, "auth", "status"], env=env, capture_output=True, timeout=60)
+        if not _expiring(home):
+            return True
+        subprocess.run([exe, "-p", ".", "--model", "haiku", "--max-turns", "1", "--tools", "",
+                        "--no-session-persistence", "--settings", '{"disableAllHooks":true}'],
+                       env=env, cwd=tempfile.gettempdir(), capture_output=True, timeout=120)
         return True
     except Exception:
         return False
+
+
+def _expiring(home, margin=60):
+    try:
+        expires = _claude_creds(home).get("expiresAt")
+    except (OSError, ValueError, KeyError):
+        return True
+    return bool(expires) and expires / 1000 < time.time() + margin
 
 
 def _claude(home):

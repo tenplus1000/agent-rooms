@@ -122,6 +122,43 @@ class UsageCacheTest(unittest.TestCase):
         self.assertEqual(seen, ["Bearer new"])
         self.assertEqual(got["five_hours"]["used"], 12)
 
+    def test_refresh_falls_back_to_a_tiny_request_when_auth_status_does_not_renew(self):
+        # 2.1.33x 起 `claude auth status` 不再換新通行碼：要改送一則最小的請求讓 claude 自己換新
+        import time
+        home = self.dir / "c2"
+        home.mkdir()
+        creds = home / ".credentials.json"
+        creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "old", "expiresAt": (time.time() - 3600) * 1000}}))
+        calls = []
+
+        def fake_run(cmd, env=None, **kw):
+            calls.append(cmd[1:])
+            if "-p" in cmd:
+                creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "new", "expiresAt": (time.time() + 8 * 3600) * 1000}}))
+        with mock.patch.object(quota, "claude_bin", return_value="claude"), \
+                mock.patch.object(quota.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(quota._claude_refresh(str(home)))
+        self.assertEqual(calls[0], ["auth", "status"])
+        self.assertIn("-p", calls[1]); self.assertIn("--no-session-persistence", calls[1])
+        self.assertIn('{"disableAllHooks":true}', calls[1])
+        self.assertFalse(quota._expiring(str(home)))
+
+    def test_refresh_stops_after_auth_status_when_it_already_renewed(self):
+        import time
+        home = self.dir / "c3"
+        home.mkdir()
+        creds = home / ".credentials.json"
+        creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "old", "expiresAt": (time.time() - 3600) * 1000}}))
+        calls = []
+
+        def fake_run(cmd, env=None, **kw):
+            calls.append(cmd[1:])
+            creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "new", "expiresAt": (time.time() + 8 * 3600) * 1000}}))
+        with mock.patch.object(quota, "claude_bin", return_value="claude"), \
+                mock.patch.object(quota.subprocess, "run", side_effect=fake_run):
+            quota._claude_refresh(str(home))
+        self.assertEqual(calls, [["auth", "status"]])     # 換新了就不送請求，不耗額度
+
 
 if __name__ == "__main__":
     unittest.main()
