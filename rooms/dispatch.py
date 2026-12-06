@@ -608,7 +608,18 @@ def claude_transcript(session):
             if row.get("type") == "permission-mode":
                 mode = row.get("permissionMode") or mode
             cwd = cwd or row.get("cwd")     # 開始時的資料夾：記憶與專案指示照它載入；中途 cd 去的地方不算
-    return found[0], cwd or os.path.expanduser("~"), mode, home
+    # 使用者在設定裡定了預設權限模式，就照設定：對話紀錄裡的模式只是它上次被開成什麼，
+    # 照紀錄會把使用者後來改的預設蓋掉（2026-12-07：預設改 bypass 了，接回的視窗還是 auto）
+    return found[0], cwd or os.path.expanduser("~"), configured_mode(home) or mode, home
+
+
+def configured_mode(home):
+    """這個帳號 settings.json 裡的 permissions.defaultMode；沒設或讀不到回 None。"""
+    try:
+        with open(os.path.join(home, "settings.json"), encoding="utf-8") as fh:
+            return (json.load(fh).get("permissions") or {}).get("defaultMode") or None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 # 重開的視窗不帶長效 token：長效 token 只有推論權限，帶了之後 Remote Control 等要完整登入的功能都不能用。
