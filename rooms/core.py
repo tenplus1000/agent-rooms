@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -23,6 +24,23 @@ from pathlib import Path
 
 from rooms import judge
 from rooms.identity import OWNER_LABEL, USER, USER_NAME
+
+
+def read_jsonl(path):
+    """讀一份 jsonl；壞掉的行跳過，不讓整個核心起不來。
+    2026-12-07：WSL 被 Windows 砍掉時，正在寫的那一行變成一串 NUL，核心啟動讀到就整個掛掉、
+    所有房間停擺。先去掉 NUL 再試；還是解不開就跳過並記在 stderr（docker logs 看得到）。"""
+    rows = []
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        line = line.replace("\x00", "").strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            print(f"跳過壞掉的一行：{path} 第 {n} 行：{line[:80]!r}", file=sys.stderr, flush=True)
+    return rows
+
 
 # 全域角色：不待在房裡、每間房都看得到、管得動人和房間（不能用使用者的身分發言）。
 #   maintainer：改房間工具本身；被 @、房間暫停、訊息送不到時叫醒它
@@ -81,7 +99,7 @@ class Core:
             path = self._events_path(room_id)
             rows = []
             if path.exists():
-                rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+                rows = read_jsonl(path)
             self.events[room_id] = rows
         self._drop_stale_cursors()
 
@@ -501,8 +519,7 @@ class Core:
         path = self.data / "moves.jsonl"
         if not path.exists():
             return []
-        rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
-        return [r for r in rows if r["session"] == session]
+        return [r for r in read_jsonl(path) if r.get("session") == session]
 
     def list_rooms(self, actor):
         """使用者拿到全部；agent 只拿到自己所在那一間（知識邊界）。"""
@@ -1319,8 +1336,7 @@ class Core:
         path = self.data / "deliveries.jsonl"
         if not path.exists():
             return []
-        rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
-        return rows[-limit:]
+        return read_jsonl(path)[-limit:]
 
     # ── 任務（照 acc 的 Objective；差別是由檢查者結案）─────────
 
