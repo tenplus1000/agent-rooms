@@ -767,3 +767,17 @@ class RoomNumberReuseTest(unittest.TestCase):
             cursor = again.state["agents"]["s-a"]["cursor"]
             self.assertEqual(cursor[room], len(again.events[room]))
             self.assertNotIn("R99", cursor)
+
+
+class CorruptLineTest(unittest.TestCase):
+    def test_core_starts_when_a_room_log_has_a_broken_line(self):
+        # 2026-12-07：WSL 被砍時寫到一半的行變成一串 NUL，核心讀到就起不來
+        with tempfile.TemporaryDirectory() as d:
+            core = Core(d)
+            room = core.create_room(USER, "房")["room_id"]
+            core.post(USER, room, "第一則")
+            path = core._events_path(room)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("\x00" * 40 + "\n" + "{not json\n")
+            again = Core(d)
+            self.assertEqual([e.get("text") for e in again.events[room] if e.get("type") == "post"], ["第一則"])
