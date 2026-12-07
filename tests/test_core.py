@@ -57,6 +57,14 @@ class CoreTest(unittest.TestCase):
         self.core.post("s-cx1", other, f"@{self.room} 格式在白板")                 # 直接寫房號也行
         self.assertTrue(any("〔從 標資料" in e.get("text", "") for e in self.drain("s-claude")))
 
+    def test_user_reaches_another_host_from_a_room_someone_else_hosts(self):
+        # 使用者不是這間房的負責人，@ 別房負責人也要送到（2026-12-07）
+        other = self.other_room()
+        got = self.core.post(USER, self.room, "@codex-1 這邊需要你的格式")
+        self.assertEqual(got["relayed"], [f"codex-1（{other}）"])
+        rows = [e for e in self.drain("s-cx1") if e["type"] == "post"]
+        self.assertTrue(any(e["text"].startswith("〔從 素材包") and f"主持 {USER_NAME}" not in e["text"] and "s-cx1" in e["wake"] for e in rows))
+
     def test_relay_asks_the_judge_which_rooms_and_logs_the_named_ones(self):
         # 先只記不用：點名的那幾房是答案，判官看不到 @ 了誰
         from unittest import mock

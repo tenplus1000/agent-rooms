@@ -313,6 +313,25 @@ class WakeTest(unittest.TestCase):
         with self.assertRaises(Exception):
             self.core.desk("s-a", m)
 
+    def test_desk_follows_the_role_to_the_next_holder(self):
+        m = self.keeper()
+        desk = self.core.desk(USER, m)
+        self.core.register("s-new", "claude", "新維修")
+        self.core.set_global(USER, m, "")
+        self.core.set_global(USER, "s-new", "maintainer", "維修")
+        self.assertEqual(self.core.desk(USER, "s-new")["room_id"], desk["room_id"])   # 還是同一間
+        self.assertEqual(self.core.post(USER, desk["room_id"], "在嗎")["wake"], ["s-new"])
+
+    def test_old_desk_is_adopted_when_the_server_starts(self):
+        m = self.keeper()
+        desk = self.core.desk(USER, m)
+        self.core.register("s-new", "claude", "新維修")
+        self.core.state["globals"] = {"s-new": {"kind": "maintainer", "alias": "維修"}}  # 換人時還沒有這段程式
+        self.core.state["rooms"][desk["room_id"]].pop("desk_kind")                      # 舊資料沒記種類
+        self.core._save()
+        again = Core(self.core.data)
+        self.assertEqual(again.state["rooms"][desk["room_id"]]["desk"], "s-new")
+
     def test_owner_and_position_are_set_from_the_screen(self):
         self.core.set_room_pos(USER, self.room, 120, 80)
         self.assertEqual(self.core.room(USER, self.room)["pos"], [120.0, 80.0])

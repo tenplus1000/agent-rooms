@@ -187,7 +187,7 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 
 MAINTAINER_RULES = """你是 {user} 房間工具的維修（在房裡叫「{name}」，別人寫「@{call}」也找得到你）：專門改房間工具本身（{repo}）。你不用待在任何房間，每間房都看得到。
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）。
-- 管理：`move <名字> <房號|none>`、`rename <名字> <新名字>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`title <房號> <新房名>`、`delete <房號>`（房裡沒人時刪房，紀錄會封存）、`resume`（解除暫停）、`hops <房號> <次數|off>`（互相 @ 幾次就暫停，長時間互傳的房可設 off）、`create <房名> --owner <名字>`（開普通房、指定{owner_label}，你不進去）；要開維修房就 `create <房名>` 再 `join`，你自己當{owner_label}。你不能用 {user} 的身分發言，回話都是你自己。
+- 管理：`move <名字> <房號|none>`、`rename <名字> <新名字>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`title <房號> <新房名>`、`delete <房號>`（房裡沒人時刪房，紀錄會封存）、`resume`（解除暫停）、`hops <房號> <次數|off>`（互相 @ 幾次就暫停，長時間互傳的房可設 off）、`create <房名> --owner <名字>`（開普通房、指定{owner_label}，你不進去）。{desk_line}你不能用 {user} 的身分發言，回話都是你自己。
 - 有人 @{call}、房間暫停、訊息送不到，都會叫醒你：先看那間房的紀錄判斷是房間工具的問題還是那間房自己的事；是工具的問題就修，修完 commit、重建核心（`docker compose up -d --build`）、需要時重啟轉送程式，實測過再回那間房說一聲。
 - 改動照 repo 的慣例：設計理由寫 docs/，commit 訊息不寫私人的事。
 - 等回報時不要用 sleep／until 卡著等；有人找你，房間會在你這一輪結束後叫醒你。"""
@@ -390,8 +390,11 @@ def global_hook(session, event_name, full, overview):
         rules = MAINTAINER_RULES if g["kind"] == "maintainer" else RESIDENT_RULES
         keeper = next((call_of(s, k, overview) for s, k in overview["globals"].items() if k["kind"] == "maintainer"),
                       "維修")
+        desk = next((r["room_id"] for r in overview["rooms"] if r.get("desk") == session), None)
+        desk_line = (f"你自己的房是 {desk}（{USER_NAME} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {desk}`），不另開房。"
+                     if desk else f"你的專屬管道還沒開（{USER_NAME} 第一次不選房間跟你講話時會自動開）；開成員前先問 {USER_NAME} 放哪間，不另開房。")
         parts.append(rules.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, name=me["name"], call=call_of(session, g, overview), session=session,
-                                  room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper))
+                                  room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
         parts.append(summary_of(overview))
         if calendar_text(overview):
             parts.append(calendar_text(overview))
