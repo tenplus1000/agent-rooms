@@ -187,13 +187,22 @@ def locate(thread_id):
     """
     if _found(DESKTOP_SESSIONS, thread_id):
         return "desktop", None, "桌面版"
-    # 先問 daemon：剛開、還沒跑過第一輪的對話還沒有紀錄檔
-    for home in ACCOUNTS:
+    # 先問 daemon：剛開、還沒跑過第一輪的對話還沒有紀錄檔。房間開的成員只問它指定的帳號，
+    # 免得之前被錯誤載入到別的帳號後，就一直留在那個帳號跑
+    member_home = codex_member(thread_id).get("home")
+    for home in ([member_home] if member_home in ACCOUNTS else ACCOUNTS):
         state, error = adapter("cli", _sock(home), {"method": "thread/state", "params": {"threadId": thread_id}})
         if not error and (state.get("threadRuntimeStatus") or {}).get("type") in ("idle", "active"):
             return "cli", _sock(home), f"{account_name(home)}（對話掛在這個帳號）"
     if not _found(WSL_SESSIONS, thread_id):
         return None
+    # 房間開的成員開在哪個帳號就一直用那個：spawn 指定帳號常是為了額度分配（例如某帳號的額度另有用途），
+    # 叫回來時換帳號等於違反指定（2026-12-07：第二個 Codex 帳號開的成員被 room on 叫回來，跑到 ~/.codex）
+    home = member_home
+    if home in ACCOUNTS:
+        if _has_quota(home):
+            return "cli", _sock(home), f"{account_name(home)}（開成員時指定的帳號）"
+        return "cli", None, f"{account_name(home)} 的額度用完了（開成員時指定這個帳號，不換）"
     for home in ACCOUNTS:
         if _has_quota(home):
             return "cli", _sock(home), f"{account_name(home)}（還有額度）"
@@ -467,8 +476,10 @@ class Worker(threading.Thread):
         room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
         text = render(room, self.session, events)
         params = {"threadId": self.session, "input": [{"type": "text", "text": text}]}
-        if kind == "cli" and method == "turn/start" and (self.headless or {}).get("spawned"):
-            params["sandbox"] = "workspace-write"     # 房間開的成員要能寫它的工作資料夾
+        if kind == "cli" and method == "turn/start" and ((self.headless or {}).get("spawned") or codex_member(self.session)):
+            # 房間開的成員要能寫它的工作資料夾；被 room on 叫回來時 daemon 重新載入對話，
+            # 不帶這個就退回唯讀（2026-12-07），所以只要是房間開的成員，每次 turn/start 都帶
+            params["sandbox"] = "workspace-write"
         if kind == "cli" and method == "turn/start":
             chosen = codex_member(self.session)       # 開成員時指定的模型／推理強度，每一輪都帶上
             params.update({k: v for k, v in chosen.items() if v and k in ("model", "effort")})

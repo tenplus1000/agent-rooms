@@ -68,3 +68,45 @@ class DaemonStartTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecalledMemberAccountTest(unittest.TestCase):
+    """2026-12-07：第二個 Codex 帳號開的成員被 room on 叫回來，跑到 ~/.codex，而且變唯讀。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.asked = []
+        def adapter(kind, sock, request):
+            self.asked.append(sock)
+            return {"threadRuntimeStatus": {"type": "notLoaded"}}, None
+        self.patches = [mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch, "CODEX_MEMBERS", self._tmp.name),
+                        mock.patch.object(dispatch, "ACCOUNTS", ["/h/codex", "/h/codex-b"]),
+                        mock.patch.object(dispatch, "NAMES", {"/h/codex": "codex", "/h/codex-b": "codex-b"}),
+                        mock.patch.object(dispatch, "_found", lambda d, t: d == dispatch.WSL_SESSIONS),
+                        mock.patch.object(dispatch, "_sock", lambda h: h + "/sock")]
+        for p in self.patches:
+            p.start()
+        with open(os.path.join(self._tmp.name, "t-2.json"), "w") as fh:
+            json.dump({"account": "codex-b", "home": "/h/codex-b"}, fh)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self._tmp.cleanup()
+
+    def test_recalled_member_stays_on_its_spawn_account(self):
+        with mock.patch.object(dispatch, "_has_quota", lambda h: True):
+            kind, sock, why = dispatch.locate("t-2")
+        self.assertEqual(sock, "/h/codex-b/sock")
+        self.assertEqual(self.asked, ["/h/codex-b/sock"])      # 不去問別的帳號有沒有掛著它
+
+    def test_spawn_account_out_of_quota_does_not_switch(self):
+        with mock.patch.object(dispatch, "_has_quota", lambda h: h != "/h/codex-b"):
+            kind, sock, why = dispatch.locate("t-2")
+        self.assertIsNone(sock)
+        self.assertIn("codex-b", why)
+
+    def test_other_threads_still_pick_any_account_with_quota(self):
+        with mock.patch.object(dispatch, "_has_quota", lambda h: True):
+            kind, sock, why = dispatch.locate("t-other")
+        self.assertEqual(sock, "/h/codex/sock")

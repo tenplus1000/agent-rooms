@@ -102,6 +102,8 @@ class Core:
                 rows = read_jsonl(path)
             self.events[room_id] = rows
         self._drop_stale_cursors()
+        with self.cond:
+            self._adopt_desks()
 
     # ── 存放 ─────────────────────────────────────────────
 
@@ -429,6 +431,29 @@ class Core:
             self._commit()
             return self._room_view(room_id)
 
+    def _adopt_desks(self):
+        """專屬管道跟著角色走：持有人已經不是全域角色的那間，交給現在同一種角色的人。
+
+        換人當維修時，使用者照樣在同一間跟「維修」講話，不會多開一間。
+        舊資料沒記 desk_kind 的，一律當成維修的（只有維修換過人）。
+        """
+        found = self._globals()
+        holders = {g["kind"]: sid for sid, g in found.items()}
+        has = {r["desk"] for r in self.state["rooms"].values() if r.get("desk")}
+        changed = False
+        for room in self.state["rooms"].values():
+            old = room.get("desk")
+            if not old or old in found:
+                continue
+            kind = room.get("desk_kind", "maintainer")
+            new = holders.get(kind)
+            if new and new not in has:
+                room["desk"], room["desk_kind"] = new, kind
+                has.add(new)
+                changed = True
+        if changed:
+            self._commit()
+
     def desk(self, actor, session):
         """全域角色的專屬管道：使用者不選任何房間時跟它講話的地方。第一次用才開，之後都是同一間。"""
         with self.cond:
@@ -441,7 +466,8 @@ class Core:
                     return dict(room)
             room_id = self._free_room_id()
             self.state["rooms"][room_id] = {"room_id": room_id, "name": f"{self.name_of(session)} 的專屬管道",
-                                            "owner": USER, "created_at": _now(), "whiteboard": "", "desk": session}
+                                            "owner": USER, "created_at": _now(), "whiteboard": "", "desk": session,
+                                            "desk_kind": self._globals()[session]["kind"]}
             self.events[room_id] = []
             self._emit(room_id, "room_created", actor, name=self.state["rooms"][room_id]["name"])
             self._commit()
@@ -886,7 +912,8 @@ class Core:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
-            relays = self._host_targets(actor, room_id, text) if room["owner"] == actor else {}
+            # 負責人找別房負責人；使用者在任何一間房都可以（2026-12-07 使用者：跨房找人不該受限於他是不是這房的負責人）
+            relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
             self._answered(room_id, actor, "發言")
             members = [m for m in self._members(room_id) if m != actor]
@@ -960,7 +987,8 @@ class Core:
             relayed = []
             for target, other in relays.items():
                 # 負責人找別房的負責人：送到對方房（對方房裡的人都看得到），叫醒那位負責人
-                note = f"〔從 {room['name']}（{room_id}）{OWNER_LABEL} {self.name_of(actor)} 傳來〕"
+                who = f"{OWNER_LABEL} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
+                note = f"〔從 {room['name']}（{room_id}）{who} 傳來〕"
                 got = self._emit(other, "post", actor, text=note + text, mentions=[target], wake=[target],
                                  held=False, via=room_id)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
@@ -1007,6 +1035,7 @@ class Core:
                 for room_id, rows in self.events.items():
                     agent["cursor"][room_id] = max(agent["cursor"].get(room_id, 0), len(rows))
             found[session] = {"kind": kind, "alias": alias}
+            self._adopt_desks()
             self._commit()
             return {"session": session, "name": agent["name"], **found[session]}
 
