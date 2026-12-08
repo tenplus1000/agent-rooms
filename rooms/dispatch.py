@@ -637,6 +637,21 @@ def configured_mode(home):
 # 長效 token 只給背景成員（claude -p）用。
 
 
+def had_remote_control(session):
+    """這個對話開過 Remote Control 嗎（紀錄裡有 bridge-session 列）。
+    Claude Code 2.1.339 起接回對話不再自己接上 RC，要啟動時帶 --remote-control；
+    只對開過的帶，沒開過的維持原樣，不讓每個視窗都出現在手機上。"""
+    for home in claude_homes():
+        for p in glob.glob(os.path.join(home, "projects", "*", session + ".jsonl")):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    if any('"type":"bridge-session"' in line for line in fh):
+                        return True
+            except OSError:
+                continue
+    return False
+
+
 REOPEN_PROMPT = f"{REOPEN_MARK}你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
 
 
@@ -646,7 +661,8 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     script = os.path.join(state, f"reopen-{session}.sh")
-    args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) + ([prompt] if prompt else [])
+    args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
+        + (["--remote-control"] if had_remote_control(session) else []) + ([prompt] if prompt else [])
     with open(script, "w", encoding="utf-8") as fh:
         # shell 的引號用 shlex：json.dumps 會把中文資料夾寫成 \uXXXX，bash 看不懂，cd 失敗就退回家目錄
         fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
