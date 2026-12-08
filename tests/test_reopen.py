@@ -116,6 +116,25 @@ class ReopenTest(unittest.TestCase):
             script = (state / ".local/state/agent-rooms/reopen-s-2.sh").read_text()
         self.assertIn(f"export CLAUDE_CONFIG_DIR={shlex.quote(str(other))}", script)
 
+    def test_window_that_had_remote_control_reopens_with_it(self):
+        # Claude Code 2.1.339 起接回不再自己接上 RC：開過的要帶 --remote-control，沒開過的不帶
+        import tempfile
+        compact = lambda r: json.dumps(r, separators=(",", ":"))      # Claude Code 寫紀錄不留空白
+        (self.home / "projects" / "-work" / "s-6.jsonl").write_text("\n".join(map(compact, [
+            {"type": "user", "cwd": "/srv/d"}, {"type": "bridge-session", "bridgeSessionId": "cse_x"}])))
+        # 只是聊天內容提到這個字，不算開過
+        (self.home / "projects" / "-work" / "s-7.jsonl").write_text("\n".join(map(compact, [
+            {"type": "user", "cwd": "/srv/d", "message": {"content": '{"type":"bridge-session"}'}}])))
+        state = Path(tempfile.mkdtemp())
+        with mock.patch.dict(os.environ, {"HOME": str(state)}), \
+                mock.patch.object(dispatch, "CLAUDE_OPEN", "true"), mock.patch("subprocess.Popen"):
+            for sid in ("s-6", "s-7"):
+                dispatch.open_claude(sid, "x", "/srv/d", None)
+            had = (state / ".local/state/agent-rooms/reopen-s-6.sh").read_text()
+            never = (state / ".local/state/agent-rooms/reopen-s-7.sh").read_text()
+        self.assertIn("--remote-control", had)
+        self.assertNotIn("--remote-control", never)
+
     def test_quota_reset_reads_weekly_dates(self):
         import datetime
         from zoneinfo import ZoneInfo
