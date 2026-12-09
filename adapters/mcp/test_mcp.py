@@ -112,7 +112,7 @@ def main():
             assert core.poll() is None, (base / 'core.log').read_text()
             try:
                 with urllib.request.urlopen(base_url + '/api/overview', timeout=1) as response:
-                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'calendar': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}}
+                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'calendar': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'gate_enforce_ready': False}
                 break
             except (urllib.error.URLError, TimeoutError):
                 if time.monotonic() >= deadline:
