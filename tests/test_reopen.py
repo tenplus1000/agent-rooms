@@ -156,6 +156,20 @@ class ReopenTest(unittest.TestCase):
         self.assertIn("resume th-9", script)
         self.assertNotIn(" -c ", script)
 
+    def test_finding_a_thread_does_not_start_idle_accounts(self):
+        # 只是找對話掛在哪個帳號時，沒開的背景服務不叫起來；真的要送時才開指定的那個
+        import tempfile
+        a, b = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.makedirs(os.path.join(a, "app-server-control")); open(os.path.join(a, "app-server-control", "app-server-control.sock"), "w").close()
+        asked = []
+        with mock.patch.object(dispatch, "ACCOUNTS", [a, b]), mock.patch.object(dispatch, "_found", return_value=False), \
+                mock.patch.object(dispatch, "codex_member", return_value={}), \
+                mock.patch.object(dispatch, "_start_daemon") as start, \
+                mock.patch.object(dispatch, "adapter", side_effect=lambda k, s, r: (asked.append(s), ({"threadRuntimeStatus": {"type": "notLoaded"}}, None))[1]):
+            self.assertIsNone(dispatch.locate("th-x"))
+        start.assert_not_called()
+        self.assertEqual(asked, [os.path.join(a, "app-server-control", "app-server-control.sock")])
+
     def test_quota_reset_reads_weekly_dates(self):
         import datetime
         from zoneinfo import ZoneInfo
