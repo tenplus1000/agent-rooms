@@ -135,6 +135,27 @@ class ReopenTest(unittest.TestCase):
         self.assertIn("--remote-control", had)
         self.assertNotIn("--remote-control", never)
 
+    def test_codex_member_window_resumes_on_its_account_without_overrides(self):
+        # Codex 成員也能開視窗：用開成員時記的帳號、紀錄裡的資料夾，不帶 -c（帶了會自己獨立跑、接不上房間）
+        import tempfile
+        sessions, members, state = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        day = sessions / "2026" / "12" / "09"; day.mkdir(parents=True)
+        (day / "rollout-x-th-9.jsonl").write_text(json.dumps({"type": "session_meta", "payload": {"cwd": "/srv/w"}}) + "\n")
+        (members / "th-9.json").write_text(json.dumps({"home": "/h/codex-b"}))
+        with mock.patch.object(dispatch, "WSL_SESSIONS", str(sessions)), \
+                mock.patch.object(dispatch, "CODEX_MEMBERS", str(members)), \
+                mock.patch.object(dispatch, "ACCOUNTS", ["/h/codex-a", "/h/codex-b"]), \
+                mock.patch.dict(os.environ, {"HOME": str(state)}), \
+                mock.patch.object(dispatch, "CLAUDE_OPEN", "true"), mock.patch("subprocess.Popen"):
+            home, cwd = dispatch.codex_target("th-9")
+            self.assertEqual((home, cwd), ("/h/codex-b", "/srv/w"))
+            dispatch.open_codex("th-9", "x", home, cwd)
+            script = (state / ".local/state/agent-rooms/reopen-th-9.sh").read_text()
+            self.assertIsNone(dispatch.codex_target("th-none"))
+        self.assertIn("export CODEX_HOME=/h/codex-b", script)
+        self.assertIn("resume th-9", script)
+        self.assertNotIn(" -c ", script)
+
     def test_quota_reset_reads_weekly_dates(self):
         import datetime
         from zoneinfo import ZoneInfo

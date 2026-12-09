@@ -543,8 +543,8 @@ function drawOutside() {
   box.scrollTop = keep;
 }
 
-// ── 開視窗：下線的 Claude 成員，按一下就在這台電腦開新的終端機 resume 那個對話（本機小幫手做）──
-const canOpen = a => !!(S.local && S.local.open) && (a.kind || "claude") === "claude";
+// ── 開視窗：Claude 或 Codex 成員，按一下就在這台電腦開新的終端機接回那個對話（本機小幫手做）──
+const canOpen = a => !!(S.local && S.local.open) && ["claude", "codex"].includes(a.kind || "claude");
 async function openWindow(a) {
   try {
     const r = await local("POST", "/local/open", { session: a.session });

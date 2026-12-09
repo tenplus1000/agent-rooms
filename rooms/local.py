@@ -5,7 +5,7 @@
   以及它專案上等使用者決定的 Super 建議。找法：PATH 上的 `acc`（或 ROOMS_ACC_REPO 指到 repo）。
 - 判斷層的建議佇列：ROOMS_JUDGMENT_LAYER 指到那個資料夾才接，照它的命令列介面 list／decide。
 - 本機工具（畫面右側的小球）：看有沒有在跑、照登記的指令啟動、產生 repo 的程式圖。
-- 開視窗：下線的 Claude 成員按一下，開新的終端機視窗 resume 那個對話（在它原本的資料夾、用原本的帳號）。
+- 開視窗：Claude 或 Codex 成員按一下，開新的終端機視窗接回那個對話（在它原本的資料夾、用原本的帳號；Codex 接上同一個背景服務）。
 
 核心跑在容器裡碰不到這些，所以由這支在主機上跑、頁面直接連。任何網頁都能連 127.0.0.1，
 所以每個請求都要帶 X-Rooms-Local 標頭（逼瀏覽器先問過 CORS），而且只認 ROOMS_LOCAL_ORIGINS 列的來源。
@@ -79,11 +79,17 @@ def open_window(session):
     from rooms import dispatch
     if not session:
         raise ValueError("沒有指定對話")
-    if dispatch.claude_alive(session):
-        return {"opened": False, "why": "這個對話已經有視窗開著了"}
     found = dispatch.claude_transcript(session)
     if not found:
-        return {"opened": False, "why": "這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）"}
+        codex = dispatch.codex_target(session)
+        if not codex:
+            return {"opened": False, "why": "這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）"}
+        if dispatch.window_open(session):
+            return {"opened": False, "why": "這個對話已經有視窗開著了"}
+        why = dispatch.open_codex(session, session[:8], codex[0], codex[1])
+        return {"opened": not why, "why": why, "cwd": codex[1]}
+    if dispatch.claude_alive(session):
+        return {"opened": False, "why": "這個對話已經有視窗開著了"}
     why = dispatch.open_claude(session, session[:8], found[1], found[2], found[3], prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
 
