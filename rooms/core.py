@@ -67,6 +67,10 @@ NEIGHBOR_SIDES = {"右後": (_CW * _COS, _CW * _SIN), "左前": (-_CW * _COS, -_
 NEIGHBOR_SLACK = 2.0
 
 
+def gate_enforce_ready():
+    return os.environ.get("ROOMS_GATE_ENFORCE", "").strip().lower() == "ready"
+
+
 class RoomError(Exception):
     """給呼叫端看的錯誤；HTTP 層轉成 4xx。"""
 
@@ -86,6 +90,9 @@ SELF_WAKES = 3          # SELF_WINDOW 秒內被自己叫醒幾次（中間沒有
 SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的排程不會被擋
 
 HEARTBEAT_SAVE = 30
+# 授權判官的房間模式：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具。
+# 開要等判官驗收過，核心才肯切（ROOMS_GATE_ENFORCE=ready），之前一律擋下，畫面也標未就緒。
+GATE_MODES = ("off", "observe", "enforce")
 
 
 class Core:
@@ -118,6 +125,24 @@ class Core:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, path)
+        self._save_gates()
+
+    def _save_gates(self):
+        """gates.json：給 Claude Code 掛的判官 hook 唯讀查「這個對話在哪間房、那間房是什麼模式」。
+        格式固定（version 1），只在內容變了才重寫；不在任何房間的對話不列，hook 當成 off。"""
+        rooms = {rid: r.get("gate", "off") for rid, r in self.state["rooms"].items()}
+        sessions = {sid: {"room_id": a["room_id"], "mode": rooms.get(a["room_id"], "off"), "kind": a.get("kind", ""),
+                               "name": a.get("name", "")}
+                    for sid, a in self.state["agents"].items() if a.get("room_id") in rooms}
+        text = json.dumps({"version": 1, "enforce_ready": gate_enforce_ready(), "rooms": rooms,
+                           "sessions": sessions}, ensure_ascii=False, indent=1, sort_keys=True)
+        if text == getattr(self, "_gates_text", None):
+            return
+        path = self.data / "gates.json"
+        tmp = path.with_suffix(".gtmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+        self._gates_text = text
 
     def _save_listen(self, changed, heartbeat):
         """監聽大多沒有任何變動（轉送程式替每個成員掛一條，整份狀態一存就是幾 MB）：
@@ -490,6 +515,24 @@ class Core:
                         thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 調整上限")
             self._commit()
             return {"room_id": room_id, "max_hops": limit, "hops": room.get("hops", 0), "paused": bool(room.get("paused"))}
+
+    def set_gate(self, actor, room_id, mode):
+        """授權判官的房間模式：只有使用者和維修能切；開（enforce）要等判官驗收過才放行。"""
+        mode = (mode or "").strip().lower()
+        if mode not in GATE_MODES:
+            raise RoomError("模式只能是 off（關）、observe（觀察）、enforce（開）")
+        with self.cond:
+            room = self._room(room_id)
+            if not self._admin(actor):
+                raise RoomError("只有使用者或維修能切判官模式", 403)
+            if mode == "enforce" and not gate_enforce_ready():
+                raise RoomError("「開」還沒驗收，現在不能切；可以先用「觀察」", 409)
+            before = room.get("gate", "off")
+            room["gate"] = mode
+            if before != mode:
+                self._emit(room_id, "gate", actor, mode=mode, before=before)
+            self._commit()
+            return {"room_id": room_id, "gate": mode, "enforce_ready": gate_enforce_ready()}
 
     def rename_room(self, actor, room_id, name):
         """改房名：負責人或使用者。"""
@@ -1603,5 +1646,6 @@ class Core:
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()),
                     "calendar": self.calendar(), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
-                    "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL}}
+                    "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
+                    "gate_enforce_ready": gate_enforce_ready()}
 

@@ -340,6 +340,7 @@ function askKey() {
 // ── 小工具 ───────────────────────────────────────
 const $ = id => document.getElementById(id);
 const topH = () => $("top").offsetHeight;
+const GATE = { off: "關", observe: "觀察", enforce: "開" };   // 授權判官的房間模式
 const el = (tag, attrs = {}, ...kids) => {
   const svg = ["svg", "g", "path", "circle", "text", "rect", "polygon", "line", "ellipse", "title", "defs", "radialGradient",
     "stop", "filter", "feGaussianBlur"].includes(tag);
@@ -468,7 +469,7 @@ function drawRoom(svg, overlay, r, [px, py]) {
   if (owner) drawDot(g, owner, [sx, sy], r, true);
   // 房名
   const [lx, ly] = iso(0, 0, H);
-  const flags = [r.paused ? "暫停中" : "", r.lit ? `亮燈 ${r.lit}` : ""].filter(Boolean).join("・");
+  const flags = [r.paused ? "暫停中" : "", r.lit ? `亮燈 ${r.lit}` : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
   const label = el("text", { x: lx, y: ly - 26, class: "room-label", "text-anchor": "middle", text: `${r.name}` });
   label.addEventListener("pointerdown", e => startRoomDrag(e, r));
   g.append(label);
@@ -909,7 +910,20 @@ function placeRoombar() {
   if (Object.keys(r.neighbors || {}).length)
     bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
   if (r.paused) bar.append(el("button", { text: "解除暫停", on: { click: () => act(api("POST", `/api/rooms/${r.room_id}/resume`), "解除暫停了") } }));
+  bar.append(gateSwitch(r));
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
+}
+// 授權判官的房間模式：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，按鈕標未就緒）
+function gateSwitch(r) {
+  const now = r.gate || "off", ready = !!S.ov.gate_enforce_ready;
+  return el("span", { class: "seg", title: "授權判官：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具" },
+    el("span", { class: "cnt", text: "判官" }),
+    ...Object.entries(GATE).map(([mode, label]) => {
+      const blocked = mode === "enforce" && !ready;
+      return el("button", { class: now === mode ? "on" : null, disabled: blocked ? "" : null,
+        text: blocked ? `${label}（未就緒）` : label, title: blocked ? "判官還沒驗收，先不能切到「開」" : null,
+        on: { click: () => { if (!blocked && now !== mode) act(api("POST", `/api/rooms/${r.room_id}/gate`, { mode }), `判官切到「${label}」了`); } } });
+    }));
 }
 async function renameRoom(r) {
   const name = await dialog({ title: "改房名", input: "新的房名", value: r.name, ok: "改名" });

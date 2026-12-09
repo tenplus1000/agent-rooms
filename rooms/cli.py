@@ -136,7 +136,12 @@ def line_for(event, room_name):
         return head + f"開了這間房：{event['name']}"
     if kind == "room_renamed":
         return head + f"把房名改成：{event['name']}"
+    if kind == "gate":
+        return head + f"把授權判官從「{GATE_LABEL.get(event.get('before'), '?')}」切到「{GATE_LABEL.get(event['mode'], event['mode'])}」"
     return head + json.dumps(event, ensure_ascii=False)
+
+
+GATE_LABEL = {"off": "關", "observe": "觀察", "enforce": "開"}
 
 
 def kind_of(session):
@@ -705,6 +710,8 @@ def main(argv=None):
     s = sub.add_parser("delete", help="刪房間（使用者或全域角色；房裡要先沒人，紀錄會封存）"); s.add_argument("room_id")
     sub.add_parser("resume", help="解除暫停（使用者、維修或負責人）")
     s = sub.add_parser("hops", help="互相 @ 幾次就暫停（使用者、維修或負責人）；off＝不限"); s.add_argument("room_id"); s.add_argument("limit")
+    s = sub.add_parser("gate", help="授權判官的房間模式（使用者或維修）：off 關／observe 觀察／enforce 開（驗收前不能切）")
+    s.add_argument("room_id"); s.add_argument("mode", choices=("off", "observe", "enforce"))
     s = sub.add_parser("cal", help="共用行程：不帶參數列出；add 日期 標題 [--time 14:00] [--note 備註]；rm 編號")
     s.add_argument("action", nargs="?", choices=("add", "rm")); s.add_argument("args", nargs="*")
     s.add_argument("--time", default=""); s.add_argument("--note", default="")
@@ -816,6 +823,8 @@ def main(argv=None):
     if a.cmd == "hops":
         limit = 0 if a.limit.lower() in ("off", "none", "0") else int(a.limit)
         return show(call("POST", f"/api/rooms/{a.room_id}/hops", actor, limit=limit))
+    if a.cmd == "gate":
+        return show(call("POST", f"/api/rooms/{a.room_id}/gate", actor, mode=a.mode))
     if a.cmd == "title":
         return show(call("POST", f"/api/rooms/{a.room_id}/name", actor, name=a.name))
     if a.cmd == "join":

@@ -178,6 +178,8 @@ def make_handler(core, remote=False):
                     return core.delete_room(actor, room_id, evict=a.get("evict") in (True, 1, "1", "true"))
                 if sub == "hops" and method == "POST":
                     return core.set_hops(actor, room_id, a.get("limit", 0))
+                if sub == "gate" and method == "POST":
+                    return core.set_gate(actor, room_id, a.get("mode", ""))
                 if sub == "resume" and method == "POST":
                     return core.resume(actor, room_id)
                 if sub == "name" and method == "POST":
