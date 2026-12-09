@@ -190,7 +190,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .pop .name { font-weight: 600; }
 .pop .sub { color: var(--dim); font-size: 12px; margin: 2px 0 8px; }
 .pop .acts { display: flex; flex-wrap: wrap; gap: 6px; }
-#roombar { position: fixed; z-index: 15; display: none; gap: 6px; align-items: center; }
+#roombar { position: fixed; z-index: 22;   /* 要在頂列（20）上面：維修／常駐的「看對話」就放在頂列的 chip 底下 */ display: none; gap: 6px; align-items: center; }
 #roombar .cnt { color: var(--dim); font-size: 12px; margin-right: 2px; }
 #marquee { position: fixed; z-index: 14; border: 1px dashed var(--accent); background: rgba(108,182,255,0.08); pointer-events: none; display: none; }
 #suggest { position: fixed; bottom: 92px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; z-index: 25;
