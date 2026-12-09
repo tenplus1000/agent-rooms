@@ -882,6 +882,8 @@ function placeRoombar() {
     bar.style.left = b.left + "px"; bar.style.top = (b.bottom + 8) + "px"; bar.style.display = "flex";
     bar.append(el("button", { text: "看對話", on: { click: async () => {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
+    const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
+    if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "判官（全域）"));   // 沒進房的對話都跟著這個開關
     return;
   }
   if (S.multi.size > 1) {                          // 選了好幾間：放在這幾間底下，一起接上或刪掉
@@ -914,10 +916,11 @@ function placeRoombar() {
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
 }
 // 授權判官的房間模式：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，按鈕標未就緒）
-function gateSwitch(r) {
+function gateSwitch(r, label = "判官") {
   const now = r.gate || "off", ready = !!S.ov.gate_enforce_ready;
-  return el("span", { class: "seg", title: "授權判官：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具" },
-    el("span", { class: "cnt", text: "判官" }),
+  return el("span", { class: "seg", title: label === "判官" ? "授權判官：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具"
+    : "全域授權判官：沒進任何房間的對話都照這個開關（關／觀察／開）" },
+    el("span", { class: "cnt", text: label }),
     ...Object.entries(GATE).map(([mode, label]) => {
       const blocked = mode === "enforce" && !ready;
       return el("button", { class: now === mode ? "on" : null, disabled: blocked ? "" : null,

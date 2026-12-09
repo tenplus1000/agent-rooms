@@ -111,6 +111,7 @@ class Core:
         self._drop_stale_cursors()
         with self.cond:
             self._adopt_desks()
+            self._save_gates()                      # 啟動時就重算：hook 不能讀到上一版程式寫的舊格式
 
     # ── 存放 ─────────────────────────────────────────────
 
@@ -129,13 +130,18 @@ class Core:
 
     def _save_gates(self):
         """gates.json：給 Claude Code 掛的判官 hook 唯讀查「這個對話在哪間房、那間房是什麼模式」。
-        格式固定（version 1），只在內容變了才重寫；不在任何房間的對話不列，hook 當成 off。"""
+        格式固定（version 1），只在內容變了才重寫。不在任何房間的對話跟著全域走：全域＝維修專屬房的開關
+        （default 欄位；不管維修的視窗開不開都算）。沒登記過的對話 hook 也要用 default。"""
         rooms = {rid: r.get("gate", "off") for rid, r in self.state["rooms"].items()}
-        sessions = {sid: {"room_id": a["room_id"], "mode": rooms.get(a["room_id"], "off"), "kind": a.get("kind", ""),
-                               "name": a.get("name", "")}
-                    for sid, a in self.state["agents"].items() if a.get("room_id") in rooms}
+        home = self._global_gate_room()
+        default = {"room_id": home, "mode": rooms.get(home, "off") if home else "off"}
+        sessions = {}
+        for sid, a in self.state["agents"].items():
+            rid = a.get("room_id") if a.get("room_id") in rooms else None
+            sessions[sid] = {"room_id": rid, "mode": rooms[rid] if rid else default["mode"],
+                             "kind": a.get("kind", ""), "name": a.get("name", ""), "global": not rid}
         text = json.dumps({"version": 1, "enforce_ready": gate_enforce_ready(), "rooms": rooms,
-                           "sessions": sessions}, ensure_ascii=False, indent=1, sort_keys=True)
+                           "default": default, "sessions": sessions}, ensure_ascii=False, indent=1, sort_keys=True)
         if text == getattr(self, "_gates_text", None):
             return
         path = self.data / "gates.json"
@@ -215,6 +221,14 @@ class Core:
 
     def _members(self, room_id):
         return [sid for sid, a in self.state["agents"].items() if a.get("room_id") == room_id]
+
+    def _global_gate_room(self):
+        """全域判官開關放在維修的專屬房（沒有維修就沒有全域，當成關）。"""
+        maint = {sid for sid, g in self._globals().items() if g.get("kind") == "maintainer"}
+        for rid, r in self.state["rooms"].items():
+            if r.get("desk") in maint or r.get("desk_kind") == "maintainer":
+                return rid
+        return None
 
     def _globals(self):
         """{session: {"kind", "alias"}}。"""
