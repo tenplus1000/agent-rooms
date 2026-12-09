@@ -133,10 +133,21 @@ def _found(root, thread_id):
 
 
 def _sock(home):
-    path = os.path.join(home, "app-server-control", "app-server-control.sock")
+    path = _sock_path(home)
     if not os.path.exists(path):
         _start_daemon(home)
     return path
+
+
+def _sock_path(home):
+    return os.path.join(home, "app-server-control", "app-server-control.sock")
+
+
+def _running_sock(home):
+    """這個帳號的背景服務開著就回 socket，沒開回 None。只是問問題時用：沒開的服務不可能掛著任何對話，
+    不必為了問一句把它叫起來（2026-12-09：沒在用的帳號被這樣叫起來，白佔記憶體）。"""
+    path = _sock_path(home)
+    return path if os.path.exists(path) else None
 
 
 _daemon_tried = {}
@@ -191,9 +202,12 @@ def locate(thread_id):
     # 免得之前被錯誤載入到別的帳號後，就一直留在那個帳號跑
     member_home = codex_member(thread_id).get("home")
     for home in ([member_home] if member_home in ACCOUNTS else ACCOUNTS):
-        state, error = adapter("cli", _sock(home), {"method": "thread/state", "params": {"threadId": thread_id}})
+        sock = _running_sock(home)
+        if not sock:
+            continue
+        state, error = adapter("cli", sock, {"method": "thread/state", "params": {"threadId": thread_id}})
         if not error and (state.get("threadRuntimeStatus") or {}).get("type") in ("idle", "active"):
-            return "cli", _sock(home), f"{account_name(home)}（對話掛在這個帳號）"
+            return "cli", sock, f"{account_name(home)}（對話掛在這個帳號）"
     if not _found(WSL_SESSIONS, thread_id):
         return None
     # 房間開的成員開在哪個帳號就一直用那個：spawn 指定帳號常是為了額度分配（例如某帳號的額度另有用途），
@@ -701,7 +715,7 @@ def codex_target(thread_id):
     if home not in ACCOUNTS:
         found = locate(thread_id)
         sock = found[1] if found else None
-        home = next((h for h in ACCOUNTS if sock and sock == _sock(h)), ACCOUNTS[0])
+        home = next((h for h in ACCOUNTS if sock and sock == _sock_path(h)), ACCOUNTS[0])
     cwd = None
     for f in files[:1]:
         try:

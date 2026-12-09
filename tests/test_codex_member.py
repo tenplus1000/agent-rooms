@@ -83,7 +83,8 @@ class RecalledMemberAccountTest(unittest.TestCase):
                         mock.patch.object(dispatch, "ACCOUNTS", ["/h/codex", "/h/codex-b"]),
                         mock.patch.object(dispatch, "NAMES", {"/h/codex": "codex", "/h/codex-b": "codex-b"}),
                         mock.patch.object(dispatch, "_found", lambda d, t: d == dispatch.WSL_SESSIONS),
-                        mock.patch.object(dispatch, "_sock", lambda h: h + "/sock")]
+                        mock.patch.object(dispatch, "_sock", lambda h: h + "/sock"),
+                        mock.patch.object(dispatch, "_running_sock", lambda h: h + "/sock")]   # 兩個帳號的背景服務都開著
         for p in self.patches:
             p.start()
         with open(os.path.join(self._tmp.name, "t-2.json"), "w") as fh:
