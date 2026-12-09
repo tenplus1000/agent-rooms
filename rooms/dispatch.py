@@ -670,6 +670,11 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
                  + (f"export CLAUDE_CONFIG_DIR={shlex.quote(home)}\n" if home and home != CLAUDE_HOME else "")
                  + "exec " + " ".join(shlex.quote(a) for a in args) + "\n")
     os.chmod(script, 0o700)
+    return launch_window(script, name)
+
+
+def launch_window(script, name):
+    """在使用者的桌面開一個新終端機跑這支腳本。成功回 None，不行就回原因。"""
     if CLAUDE_OPEN:
         command = CLAUDE_OPEN.format(script=script, title=name)
         subprocess.Popen(command, shell=True, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -683,6 +688,45 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
         ["/mnt/c/Windows/system32/cmd.exe", "/c", "start", name] + wsl
     subprocess.Popen(command, cwd="/mnt/c", start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return None
+
+
+def codex_target(thread_id):
+    """接手這個 Codex 對話要用的 (帳號資料夾, 工作資料夾)；這台電腦上沒有這個對話回 None。
+    帳號照開成員時記的；沒記就問哪個帳號的背景服務掛著它，都沒有用第一個帳號。"""
+    files = glob.glob(os.path.join(WSL_SESSIONS, "*", "*", "*", f"*{thread_id}*.jsonl"))
+    member = codex_member(thread_id)
+    if not files and not member:
+        return None
+    home = member.get("home")
+    if home not in ACCOUNTS:
+        found = locate(thread_id)
+        sock = found[1] if found else None
+        home = next((h for h in ACCOUNTS if sock and sock == _sock(h)), ACCOUNTS[0])
+    cwd = None
+    for f in files[:1]:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                cwd = (json.loads(fh.readline()).get("payload") or {}).get("cwd")
+        except (OSError, ValueError):
+            pass
+    return home, cwd or os.path.expanduser("~")
+
+
+def open_codex(thread_id, name, home, cwd):
+    """開新視窗接手 Codex 對話：不帶 -c 這類參數，`codex resume` 會接上那個帳號的背景服務，
+    跟房間送訊息用的是同一個對話，不會兩邊各寫各的（帶了參數的視窗會自己獨立跑）。"""
+    state = os.path.expanduser("~/.local/state/agent-rooms")
+    os.makedirs(state, exist_ok=True)
+    script = os.path.join(state, f"reopen-{thread_id}.sh")
+    managed = os.path.join(home, "packages", "app-server-daemon", "current", "bin", "codex")
+    exe = os.environ.get("ROOMS_CODEX_BIN", "").strip() or (managed if os.path.exists(managed) else "codex")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接手 Codex 對話\n"
+                 f"cd {shlex.quote(cwd)} || cd ~\n"
+                 + (f"export CODEX_HOME={shlex.quote(home)}\n" if os.path.realpath(home) != os.path.realpath(os.path.expanduser("~/.codex")) else "")
+                 + f"exec {shlex.quote(exe)} resume {shlex.quote(thread_id)}\n")
+    os.chmod(script, 0o700)
+    return launch_window(script, name)
 
 
 def calls_for(session, events, now=None):
