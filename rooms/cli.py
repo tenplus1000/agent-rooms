@@ -530,35 +530,27 @@ def wait_log(session, what, detail):
         pass
 
 
-def _start_time(pid):
-    with open(f"/proc/{pid}/stat") as fh:
-        return fh.read().rsplit(")", 1)[1].split()[19]
-
-
 def claude_parent():
     """開這個 hook 的 Claude 程式（往上找父程式）：回 (pid, 啟動時間)；找不到（不是從 Claude 叫的）回 None。"""
+    from rooms import procs
     pid = os.getppid()
     for _ in range(8):
-        if pid <= 1:
+        if not pid or pid <= 1:
             return None
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as fh:
-                args = fh.read().split(b"\0")
-            if any(os.path.basename(a) == b"claude" or b"/claude/versions/" in a for a in args[:2]):
-                return pid, _start_time(pid)
-            with open(f"/proc/{pid}/stat") as fh:
-                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
+        args = procs.args(pid)
+        if args is None:
             return None
+        if any(os.path.basename(a) == "claude" or "/claude/versions/" in a for a in args[:2]):
+            return pid, procs.start_time(pid)
+        pid = procs.parent(pid)
     return None
 
 
 def proc_alive(owner):
+    from rooms import procs
     pid, started = owner
-    try:
-        return _start_time(pid) == started      # pid 可能被別的程式重用：啟動時間也要對得上
-    except (OSError, IndexError):
-        return False
+    now = procs.start_time(pid)
+    return now is not None and now == started      # pid 可能被別的程式重用：啟動時間也要對得上
 
 
 def _last_seqs(got):

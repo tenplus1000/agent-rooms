@@ -21,7 +21,7 @@
 | MCP | `adapters/mcp` | 給 Codex 用的房間工具（Codex 的沙盒連不到本機網路） |
 | 判官 | `rooms/judge.py` | 沒 @ 的訊息問決策模型在找誰 |
 | 本機工具 | 畫面右側的小球 | 本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具）登記進房間：開窄窗、開成分頁、接到房間、看程式圖（模板見 `contrib/tool-templates.md`） |
-| 本機小幫手（選配） | `bin/room local` | 本機有 acc 時，點成員多一個「acc」鈕看它的目標與紀錄；有判斷層時列出等你決定的建議（`rooms/local.py`） |
+| 本機小幫手 | 轉送程式順便開 | 網頁上的「開視窗」鈕靠它在這台電腦開成員的視窗；本機有 acc 時，點成員多一個「acc」鈕看它的目標與紀錄；有判斷層時列出等你決定的建議（`rooms/local.py`） |
 
 只用 Python 標準函式庫（桌面版轉接器另用 Windows 端的 Node）。
 
@@ -87,7 +87,9 @@ bin/rooms-dispatch
 
 要開機就自動跑、掛了自己重開，用 `contrib/rooms-dispatch.service`（systemd 使用者服務，安裝方法寫在檔案開頭）。
 
-本機有裝 acc（或判斷層，設 `ROOMS_JUDGMENT_LAYER`）的話，另外跑 `bin/room local`（或 `contrib/rooms-local.service`）：它綁 `127.0.0.1:8777`，房間畫面直接連，只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源。沒跑就什麼都不出現，房間照常用。
+轉送程式會順便開本機小幫手（`rooms/local.py`），那個埠已經有人在聽就不另外開。它綁 `127.0.0.1:8777`，房間畫面直接連，只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源。Claude、Codex 成員的「開視窗」鈕靠它才會出現；本機有 acc（或判斷層，設 `ROOMS_JUDGMENT_LAYER`）時還會多 acc 鈕和建議。也可以單獨用 `bin/room local`（或 `contrib/rooms-local.service`）跑；設 `ROOMS_LOCAL_PORT=0` 關掉。
+
+開視窗在 WSL（Windows Terminal 分頁）和 macOS（「終端機」新視窗；第一次 macOS 會問要不要讓轉送程式控制「終端機」，按允許）不用設定。其他系統要設 `ROOMS_CLAUDE_OPEN`。
 
 Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` 或 `codex resume <id>` 開，不要帶 `-c`／`--enable`／`--disable`／`--search` 這類參數（帶了會改成獨立執行）。
 
@@ -172,7 +174,7 @@ curl -H "Authorization: Bearer $(cat <鑰匙檔>)" http://127.0.0.1:8776/api/ove
 | `ROOMS_USER_NAME` | 使用者顯示的名字，寫進給 agent 的規則和通知；預設跟 `ROOMS_USER_ID` 一樣 |
 | `ROOMS_OWNER_LABEL` | 房間負責人的叫法，用在給 agent 的規則和畫面上的 ★（例如「主持」「lead」）；預設「負責人」 |
 | `ROOMS_MAX_HOPS` | agent 之間連續互相 @ 幾次就暫停房間、等使用者出現；預設 60，0＝不限。每間房可用 `room hops` 另設 |
-| `ROOMS_CLAUDE_OPEN` | Claude 成員的視窗關了又有人找它時，轉送程式用這個指令開新視窗接回對話；`{script}` 換成要跑的腳本、`{title}` 換成名字。沒設時在 WSL 用 Windows Terminal 開 WSL 分頁，其他系統不開只記錄 |
+| `ROOMS_CLAUDE_OPEN` | Claude 成員的視窗關了又有人找它時，轉送程式用這個指令開新視窗接回對話；`{script}` 換成要跑的腳本、`{title}` 換成名字。沒設時在 WSL 用 Windows Terminal 開 WSL 分頁、macOS 開「終端機」視窗，其他系統不開只記錄 |
 | `ROOMS_WSL_DISTRO` | 上面那個 WSL 分頁用哪個發行版；預設目前的發行版，再不然 Ubuntu |
 | `ROOMS_TZ` | 命令列和給 agent 的時間用哪個時區（IANA 名稱，例如 `Europe/Berlin`）；預設跟系統一樣。資料一律存 UTC，網頁照瀏覽器所在的時區顯示 |
 | `ROOMS_URL` | 核心位址，預設 `http://127.0.0.1:8775` |

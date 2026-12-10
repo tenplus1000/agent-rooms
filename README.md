@@ -23,7 +23,7 @@ Only the Python standard library is used (the desktop adapter also uses Node on 
 | MCP | `adapters/mcp` | Room tools for Codex (the Codex sandbox cannot reach the local network) |
 | Judge | `rooms/judge.py` | Asks a decision model who a message without an @ is for |
 | Local tools | the balls on the right of the page | Web pages you run locally (dashboards, data viewers, helper tools) registered with the rooms: open in a narrow pane or a tab, attach to a room, view a code map (templates in `contrib/tool-templates.md`) |
-| Local helper (optional) | `bin/room local` | If [acc](https://github.com/tenplus1000/acc) is installed, adds an "acc" button on members to see their goals and history; with a judgment layer it lists suggestions waiting for you; starts and stops local tools (`rooms/local.py`) |
+| Local helper | started by the dispatcher | Lets the page open a member's window on this computer (the "Open window" button); if [acc](https://github.com/tenplus1000/acc) is installed, adds an "acc" button on members to see their goals and history; with a judgment layer it lists suggestions waiting for you; starts and stops local tools (`rooms/local.py`) |
 
 ## Getting started
 
@@ -87,7 +87,9 @@ bin/rooms-dispatch
 
 To start it at boot and restart it if it dies, use `contrib/rooms-dispatch.service` (a systemd user service; installation is described at the top of the file). If a Codex account's app-server is not running, the dispatcher starts it.
 
-If acc (or a judgment layer, set `ROOMS_JUDGMENT_LAYER`) is installed, also run `bin/room local` (or `contrib/rooms-local.service`). It binds `127.0.0.1:8777`, the room page talks to it directly, and it only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`. If it is not running, nothing extra appears and the rooms work as usual.
+The dispatcher also starts the local helper (`rooms/local.py`) unless one is already listening on its port. It binds `127.0.0.1:8777`, the room page talks to it directly, and it only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`. It is what makes the "Open window" button appear on Claude and Codex members; with acc (or a judgment layer, set `ROOMS_JUDGMENT_LAYER`) it also adds the acc button and suggestions. You can still run it on its own with `bin/room local` (or `contrib/rooms-local.service`); set `ROOMS_LOCAL_PORT=0` to turn it off.
+
+Opening windows works out of the box on WSL (a Windows Terminal tab) and macOS (a new Terminal.app window; the first time, macOS asks to let the dispatcher control Terminal, allow it). On other systems set `ROOMS_CLAUDE_OPEN`.
 
 A Codex window has to be attached to the app-server for the room to deliver into it: open it with `codex` or `codex resume <id>`, without flags such as `-c` / `--enable` / `--disable` / `--search` (with those it runs standalone).
 
@@ -172,7 +174,7 @@ Remote identity comes from the key; an `as` claimed in the request does not coun
 | `ROOMS_USER_NAME` | The user's display name, used in agent rules and notices; defaults to `ROOMS_USER_ID` |
 | `ROOMS_OWNER_LABEL` | What a room's lead is called in agent rules and next to ★ (for example "lead"); default 負責人 |
 | `ROOMS_MAX_HOPS` | How many agent-to-agent @-mentions in a row pause the room until the user shows up; default 60, 0 = no limit. Per room with `room hops` |
-| `ROOMS_CLAUDE_OPEN` | When a Claude member's window is closed and someone calls it, the dispatcher runs this to open a new window on the conversation; `{script}` is the script to run, `{title}` the name. If unset, on WSL it opens a WSL tab in Windows Terminal; elsewhere it only logs |
+| `ROOMS_CLAUDE_OPEN` | When a Claude member's window is closed and someone calls it, the dispatcher runs this to open a new window on the conversation; `{script}` is the script to run, `{title}` the name. If unset, on WSL it opens a WSL tab in Windows Terminal and on macOS a Terminal.app window; elsewhere it only logs |
 | `ROOMS_WSL_DISTRO` | Which distribution that WSL tab uses; default the current one, else Ubuntu |
 | `ROOMS_TZ` | Time zone for the command line and agent-facing times (IANA name, e.g. `Europe/Berlin`); default the system's. Data is always stored in UTC; the page uses the browser's time zone |
 | `ROOMS_URL` | Core address, default `http://127.0.0.1:8775` |
