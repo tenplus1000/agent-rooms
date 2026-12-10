@@ -78,6 +78,25 @@ class MacWindow(unittest.TestCase):
 
 
 class LocalHelperStartsWithDispatcher(unittest.TestCase):
+    def test_really_answers(self):
+        import time
+        import urllib.request
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            free = s.getsockname()[1]
+        with mock.patch.object(local, "PORT", free), mock.patch.object(dispatch, "log"), \
+                mock.patch("rooms.keyswitch.background"):
+            dispatch.start_local_helper()
+            req = urllib.request.Request(f"http://127.0.0.1:{free}/local/caps",
+                                         headers={"Origin": "http://127.0.0.1:8775", "X-Rooms-Local": "1"})
+            for _ in range(50):
+                try:
+                    got = json.loads(urllib.request.urlopen(req, timeout=2).read())
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        self.assertTrue(got["open"])
+
     def test_starts_when_port_free(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -90,7 +109,7 @@ class LocalHelperStartsWithDispatcher(unittest.TestCase):
                     break
                 import time
                 time.sleep(0.02)
-        serve.assert_called_once()
+        serve.assert_called_once_with(free)
 
     def test_skips_when_already_running(self):
         with socket.socket() as s:
