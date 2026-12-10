@@ -1296,7 +1296,7 @@ def start_local_helper():
 
     def run():
         try:
-            local.serve()
+            local.serve(local.PORT)
         except OSError as error:
             log("本機小幫手開不起來", error)
     threading.Thread(target=run, daemon=True).start()
