@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import paths
+from rooms import paths, procs
 from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -295,18 +295,11 @@ def window_holder(thread_id):
 
     有的話回那個視窗的 CODEX_HOME（看它屬於哪個帳號），沒有回 None。
     """
-    for fd_dir in glob.glob("/proc/[0-9]*/fd"):
-        proc = os.path.dirname(fd_dir)
-        try:
-            if "app-server-daemon" in os.readlink(os.path.join(proc, "exe")):
-                continue                    # 背景服務自己開著的不算視窗
-            if not any(thread_id in os.readlink(os.path.join(fd_dir, fd)) for fd in os.listdir(fd_dir)):
-                continue
-            with open(os.path.join(proc, "environ"), "rb") as fh:
-                env = dict(v.split(b"=", 1) for v in fh.read().split(b"\0") if b"=" in v)
-            return env.get(b"CODEX_HOME", b"~/.codex").decode()
-        except OSError:
-            continue
+    for pid in procs.holding(thread_id):
+        if "app-server-daemon" in (procs.exe(pid) or ""):
+            continue                        # 背景服務自己開著的不算視窗
+        env = procs.environ(pid) or {}      # macOS 讀不到別的程式的環境變數：當作預設帳號
+        return env.get("CODEX_HOME", "~/.codex")
     return None
 
 
@@ -566,20 +559,17 @@ def claude_alive(session):
                 info = json.load(fh)
             if info.get("sessionId") != session:
                 continue
-            with open(f"/proc/{info['pid']}/stat") as fh:
-                started = fh.read().rsplit(")", 1)[1].split()[19]
-            if not info.get("procStart") or str(info["procStart"]) == started:
+            if not procs.alive(info["pid"]):
+                continue
+            # Linux 上 procStart 跟 /proc 的啟動時間同一種單位，對得上才算（pid 可能被重用）；macOS 只看 pid 還在
+            started = procs.start_time(info["pid"]) if procs.LINUX else None
+            if not info.get("procStart") or started is None or str(info["procStart"]) == started:
                 return True
         except (OSError, ValueError, KeyError, IndexError):
             continue
     # 剛開的視窗停在啟動畫面（例如信任資料夾的確認）時還沒登記，但程式已經在了
-    for cmdline in glob.glob("/proc/[0-9]*/cmdline"):
-        try:
-            with open(cmdline, "rb") as fh:
-                args = fh.read().split(b"\0")
-        except OSError:
-            continue
-        if b"--resume" in args and session.encode() in args and any(a.endswith(b"claude") for a in args[:2]):
+    for _, args in procs.all_args():
+        if "--resume" in args and session in args and any(a.endswith("claude") for a in args[:2]):
             return True
     return False
 
@@ -590,7 +580,7 @@ def claude_idle(session):
         try:
             with open(path, encoding="utf-8") as fh:
                 info = json.load(fh)
-            if info.get("sessionId") == session and os.path.exists(f"/proc/{info['pid']}"):
+            if info.get("sessionId") == session and procs.alive(info["pid"]):
                 return info.get("status") == "idle"
         except (OSError, ValueError, KeyError):
             continue
@@ -603,10 +593,9 @@ def hook_waiting(session):
     try:
         with open(os.path.join(tempfile.gettempdir(), f"agent-rooms-wait-{session}")) as fh:
             pid = int(fh.read().strip())
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            return b"room" in fh.read()     # pid 可能被別的程式重用：要確定還是 room hook
     except (OSError, ValueError):
         return False
+    return any("room" in a for a in procs.args(pid) or ())    # pid 可能被別的程式重用：要確定還是 room hook
 
 
 HOOK_GRACE = 90           # 視窗閒著、訊息等了這麼久還沒有 hook 在等，就當作 hook 已經結束
@@ -687,15 +676,41 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     return launch_window(script, name)
 
 
+def _applescript(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def mac_command(script, name):
+    """macOS：叫「終端機」開一個新視窗跑這支腳本，標題設成成員名字。"""
+    run = "exec /bin/bash -l " + shlex.quote(script)
+    return ["osascript",
+            "-e", 'tell application "Terminal"',
+            "-e", "activate",
+            "-e", f"set t to do script {_applescript(run)}",
+            "-e", f"set custom title of t to {_applescript(name)}",
+            "-e", "end tell"]
+
+
+def _launch_mac(script, name):
+    try:
+        subprocess.Popen(mac_command(script, name), start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        return f"開不了終端機：{error}"
+    return None
+
+
 def launch_window(script, name):
     """在使用者的桌面開一個新終端機跑這支腳本。成功回 None，不行就回原因。"""
     if CLAUDE_OPEN:
         command = CLAUDE_OPEN.format(script=script, title=name)
         subprocess.Popen(command, shell=True, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return None
+    if sys.platform == "darwin":
+        return _launch_mac(script, name)
     home = paths.windows_home()
     if not home:
-        return "不是 WSL，也沒設 ROOMS_CLAUDE_OPEN，不知道怎麼開視窗"
+        return "不是 WSL 也不是 macOS，又沒設 ROOMS_CLAUDE_OPEN，不知道怎麼開視窗"
     wt = home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
     wsl = ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-l", script]
     command = [str(wt), "-w", "new", "--title", name] + wsl if wt.exists() else \
@@ -985,11 +1000,9 @@ def claude_running(session):
     try:
         with open(os.path.join(CLAUDE_MEMBERS, "running", session + ".pid")) as fh:
             pid = int(fh.read().strip() or 0)
-        os.kill(pid, 0)
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            return session.encode() in fh.read()
     except (OSError, ValueError):
         return False
+    return any(session in a for a in procs.args(pid) or ())
 
 
 def claude_started(member, session):
@@ -1268,8 +1281,31 @@ def hint_loop():
         time.sleep(HINT_EVERY)
 
 
+def start_local_helper():
+    """順便把本機小幫手（rooms/local.py，網頁的「開視窗」等按鈕靠它）開起來，使用者不用另外跑 `room local`。
+    那個埠已經有人在聽（另外跑著的小幫手、systemd 服務）就不開；ROOMS_LOCAL_PORT=0 關掉。"""
+    from rooms import local
+    if not local.PORT:
+        return
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", local.PORT)) == 0:
+            log("本機小幫手已經在跑（埠", local.PORT, "），不另外開")
+            return
+
+    def run():
+        try:
+            local.serve()
+        except OSError as error:
+            log("本機小幫手開不起來", error)
+    threading.Thread(target=run, daemon=True).start()
+    log("本機小幫手跟著開了，127.0.0.1:", local.PORT)
+
+
 def main():
     workers = {}
+    start_local_helper()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
     log("轉送程式啟動，核心", BASE)
