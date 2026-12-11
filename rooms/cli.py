@@ -699,6 +699,8 @@ def main(argv=None):
     s = sub.add_parser("key", help="使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案")
     s.add_argument("target"); s.add_argument("--out", help="鑰匙寫到哪個檔（權限 600）；預設 ~/.config/agent-rooms/keys/<名字>.key")
     s.add_argument("--revoke", action="store_true", help="收回這個身分的所有鑰匙")
+    s = sub.add_parser("quote", help="原話查核：查使用者某個對話、某個時間是不是真的說過這句（只回那一輪原文）")
+    s.add_argument("target_session"); s.add_argument("at", help="時間，例如 2026-12-12T00:50"); s.add_argument("text")
     s = sub.add_parser("pubkey", help="使用者登記 Ed25519 公鑰給某個身分（簽章認證；對方自己產生金鑰，只給公鑰）")
     s.add_argument("target"); s.add_argument("key", nargs="?", default="", help="公鑰（ssh-ed25519 開頭的一行，或 32 位元組 base64）；@檔名 從檔案讀")
     s.add_argument("--revoke", action="store_true", help="收回這個身分的所有公鑰")
@@ -801,6 +803,8 @@ def main(argv=None):
             fh.write(got["key"] + "\n")
         os.chmod(path, 0o600)
         return show({"identity": got["identity"], "name": got["name"], "written": path})
+    if a.cmd == "quote":
+        return show(call("GET", "/api/quote", actor, session=a.target_session, at=a.at, text=a.text))
     if a.cmd == "pubkey":
         identity = USER if a.target in ("user", USER) else agent_of(a.target)
         if a.revoke:

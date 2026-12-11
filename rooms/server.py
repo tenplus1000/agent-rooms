@@ -127,6 +127,8 @@ def make_handler(core, remote=False):
                 return core.rewind(actor, a["session"], a["room_id"], a.get("seq", 0))
             if method == "GET" and path == "/api/hosts":
                 return core.hosts(actor)
+            if method == "GET" and path == "/api/quote":
+                return core.verify_quote(actor, a.get("session", ""), a.get("at", ""), a.get("text", ""))
             if method == "GET" and path == "/api/overview":
                 return core.overview()
             if method == "POST" and path == "/api/register":

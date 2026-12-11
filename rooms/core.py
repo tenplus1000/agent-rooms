@@ -1168,6 +1168,64 @@ class Core:
     def pubkeys_for(self, identity):
         return [r["key"] for r in self.state.get("pubkeys", {}).get(identity, [])]
 
+    QUOTE_WINDOW = 600          # 引用的時間跟紀錄差這麼多秒內才算同一句
+    QUOTE_MIN = 4               # 引文至少幾個字（太短的片段到處都對得上）
+
+    def verify_quote(self, actor, session, at, text):
+        """原話查核：轉述「使用者說過某句話」的人附上對話 id、時間、引文，任何已登入的成員都能來問。
+        只在本機的 <data>/turns/ 裡找使用者那一輪的原文（要開 ROOMS_RECORD_TURNS 才有紀錄），
+        引文要逐字出現在那一輪裡（空白不計），時間差在 QUOTE_WINDOW 內。
+        對上了只回那一輪的原文、時間，加上之後同一個對話使用者又開口幾次（只給次數和最後時間，不給內容）；
+        對不上就回查無，不用相似句猜。每次查核編號、記在 <data>/quote_checks.jsonl。"""
+        import re
+        norm = lambda t: re.sub(r"\s+", "", t or "")
+        want = norm(text)
+        if len(want) < self.QUOTE_MIN:
+            raise RoomError(f"引文太短，至少 {self.QUOTE_MIN} 個字")
+        session = (session or "").strip()
+        if len(session) < 8:
+            raise RoomError("要附對話 id（至少前 8 碼）")
+        try:
+            t = datetime.datetime.fromisoformat(str(at).strip().replace(" ", "T"))
+        except ValueError:
+            raise RoomError("時間看不懂，用 2026-12-12T00:50 這種格式")
+        if t.tzinfo is None:
+            t = t.astimezone()                                # 沒寫時區就當這台機器的時區
+        rows = []
+        for path in sorted((self.data / "turns").glob("*.jsonl")):
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("who") == "user" and str(row.get("session", "")).startswith(session):
+                        try:
+                            row["_t"] = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
+                        except (KeyError, ValueError):
+                            continue
+                        rows.append(row)
+        rows.sort(key=lambda r: r["_t"])
+        hit = None
+        for row in rows:
+            if abs((row["_t"] - t).total_seconds()) <= self.QUOTE_WINDOW and want in norm(row.get("text")):
+                if hit is None or abs((row["_t"] - t).total_seconds()) < abs((hit["_t"] - t).total_seconds()):
+                    hit = row
+        with self.cond:
+            check_id = self.state.get("quote_checks", 0) + 1
+            self.state["quote_checks"] = check_id
+            self._commit()
+        result = {"check": check_id, "found": hit is not None}
+        if hit:
+            later = [r for r in rows if r["session"] == hit["session"] and r["_t"] > hit["_t"]]
+            result.update({"session": hit["session"], "at": hit["at"], "text": hit["text"], "speaker": USER_NAME,
+                           "later_count": len(later), "later_last_at": later[-1]["at"] if later else None})
+        log = {"check": check_id, "at": _now(), "by": actor, "session": session, "asked_at": str(at),
+               "quote": text[:200], "found": result["found"], "matched_at": hit["at"] if hit else None}
+        with open(self.data / "quote_checks.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(log, ensure_ascii=False) + "\n")
+        return result
+
     def identity_for_key(self, token):
         """鑰匙 → 身分；對不上回 None。"""
         if not token:
