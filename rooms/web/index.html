@@ -554,6 +554,14 @@ async function openWindow(a) {
   } catch (e) { toast(`開不了視窗：${e.message}`); }
 }
 
+// ── 房間資料夾：用這台電腦的檔案管理員（Finder／檔案總管／xdg-open）打開，本機小幫手做 ──
+async function openFolder(roomId) {
+  try {
+    const r = await local("POST", "/local/folder", { room_id: roomId });
+    toast(r.opened ? `打開了 ${roomId} 的資料夾` : r.why);
+  } catch (e) { toast(`開不了資料夾：${e.message}（本機小幫手要開著）`); }
+}
+
 // ── 整理下線的人 ─────────────────────────────────
 const offline = () => agents().filter(a => a.off && !(S.ov.globals || {})[a.session] && !a.shelved);
 function tidyPanel() {
@@ -676,6 +684,7 @@ async function openWin(roomId) {
     el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
       el("button", { text: "搜尋", title: "搜尋這間房的對話", on: { click: () => openFind(roomId) } }),
       el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
+      el("button", { text: "資料夾", title: "用檔案管理員打開這間房的資料夾（附件、成員放的檔）", on: { click: () => openFolder(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
     log);
   document.body.append(win);

@@ -129,3 +129,30 @@ class LocalHelperStartsWithDispatcher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenFolder(unittest.TestCase):
+    """房間資料夾按鈕：各系統用自己的檔案管理員打開。"""
+    def test_command_per_platform(self):
+        from rooms import local
+        self.assertEqual(local.folder_command("/d/files/R8", "darwin"), ["open", "/d/files/R8"])
+        self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=False), ["xdg-open", "/d/files/R8"])
+        self.assertEqual(local.folder_command("C:/d/files/R8", "win32")[0], "explorer")
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="\\\\wsl$\\Ubuntu\\d\\files\\R8\n")):
+            self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=True),
+                             ["explorer.exe", "\\\\wsl$\\Ubuntu\\d\\files\\R8"])
+
+    def test_creates_folder_and_rejects_bad_room(self):
+        import tempfile
+        from rooms import local
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"ROOMS_DATA_DIR": tmp}), \
+                mock.patch("rooms.local.folder_command", side_effect=lambda p: ["xdg-open", str(p)]), \
+                mock.patch("rooms.local.shutil.which", return_value="/usr/bin/x"), \
+                mock.patch("rooms.local.subprocess.Popen") as popen:
+            got = local.open_folder("R8")
+            self.assertTrue(got["opened"])
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "files", "R8")))
+            self.assertTrue(popen.called)
+            with self.assertRaises(ValueError):
+                local.open_folder("../etc")
