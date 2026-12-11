@@ -65,6 +65,8 @@ NEIGHBOR_SIDES = {"右後": (_CW * _COS, _CW * _SIN), "左前": (-_CW * _COS, -_
                   "左後": (-_CD * _COS, _CD * _SIN), "右前": (_CD * _COS, -_CD * _SIN),
                   "上": (0, -_CH), "下": (0, _CH)}
 NEIGHBOR_SLACK = 2.0
+NEW_ROOM_GAP = 340        # 新房放在現有房間群最右邊那間的右邊這麼遠（遠大於貼邊的距離，不會自動接上）
+NEW_ROOM_CLEAR = 260      # 跟任何一間在兩個方向都近於這個距離就算擠到，往下挪一格
 
 
 def gate_enforce_ready():
@@ -322,10 +324,26 @@ class Core:
             room_id = self._free_room_id()
             self.state["rooms"][room_id] = {"room_id": room_id, "name": name.strip(), "owner": owner or actor,
                                             "created_at": _now(), "whiteboard": ""}
+            pos = self._new_room_pos()
+            if pos:
+                self.state["rooms"][room_id]["pos"] = pos
             self.events[room_id] = []
             self._emit(room_id, "room_created", actor, name=name.strip())
             self._commit()
             return dict(self.state["rooms"][room_id])
+
+    def _new_room_pos(self):
+        """新房的位置：現有房間群最右邊那間的右邊，跟最上面那排同高；那裡有房就往下挪。
+        沒給位置的話畫面會照排序套固定格子，常常落在別人拖好的房間群外面、畫面看不到的地方。
+        還沒有任何房擺過位置就回 None（畫面照舊排）。"""
+        taken = [r["pos"] for r in self.state["rooms"].values() if r.get("pos") and not r.get("desk")]
+        if not taken:
+            return None
+        x = max(p[0] for p in taken) + NEW_ROOM_GAP
+        y = min(p[1] for p in taken)
+        while any(abs(px - x) < NEW_ROOM_CLEAR and abs(py - y) < NEW_ROOM_CLEAR for px, py in taken):
+            y += NEW_ROOM_GAP
+        return [float(x), float(y)]
 
     def delete_room(self, actor, room_id, evict=False):
         """刪房間（使用者或維修；常駐代理不能刪）。房裡要先沒人；紀錄搬到 rooms/deleted/ 封存，不真的刪。

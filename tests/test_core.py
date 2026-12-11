@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from rooms.core import USER, USER_NAME, Core, RoomError
+from rooms.core import NEW_ROOM_GAP, USER, USER_NAME, Core, RoomError
 
 
 class CoreTest(unittest.TestCase):
@@ -485,3 +485,28 @@ class CoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewRoomPlacement(unittest.TestCase):
+    """新房要放在現有房間群旁邊（看得到），但不能貼上別的房（會自動接上）。"""
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.core = Core(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_first_rooms_without_positions_stay_unplaced(self):
+        r = self.core.create_room(USER, "a")
+        self.assertNotIn("pos", r)
+
+    def test_new_room_goes_right_of_the_cluster_and_touches_nothing(self):
+        a = self.core.create_room(USER, "a")["room_id"]
+        b = self.core.create_room(USER, "b")["room_id"]
+        self.core.set_room_pos(USER, a, 100, 200)
+        self.core.set_room_pos(USER, b, 400, 500)
+        c = self.core.create_room(USER, "c")
+        self.assertEqual(c["pos"], [400 + NEW_ROOM_GAP, 200.0])
+        self.assertEqual(self.core.neighbors(c["room_id"]), {})
+        d = self.core.create_room(USER, "d")                   # 那個位置已經有 c：往下挪
+        self.assertEqual(d["pos"][0], c["pos"][0] + NEW_ROOM_GAP)
