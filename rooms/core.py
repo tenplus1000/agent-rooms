@@ -940,11 +940,130 @@ class Core:
             raise RoomError(f"檔案太大（上限 {self.FILE_LIMIT // 1024 // 1024} MB）")
         safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
         rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
+        if self._is_remote(actor) and Path(safe).suffix.lower() not in self.REMOTE_TYPES:
+            raise RoomError("遠端成員能放的檔案類型：" + " ".join(sorted(self.REMOTE_TYPES)))
         path = self.data / "files" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
         import mimetypes
-        return {"rel": rel, "name": name or safe, "size": len(raw), "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
+        meta = {"rel": rel, "name": name or safe, "size": len(raw), "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
+        self._file_log({"op": "put", "by": actor, **meta})
+        return meta
+
+    # 遠端成員（跑在別家伺服器的 agent）能放進房間資料夾的類型：資料、文字、圖片，不收可執行或壓縮檔
+    REMOTE_TYPES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml",
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"}
+
+    def _is_remote(self, actor):
+        """登記過遠端鑰匙或公鑰的身分，算跑在別台、別家的成員。"""
+        return actor != USER and bool(self.pubkeys_for(actor) or any(
+            k.get("identity") == actor for k in self.state.get("keys", {}).values() if isinstance(k, dict)))
+
+    def _file_log(self, row):
+        with open(self.data / "files_log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": _now(), **row}, ensure_ascii=False) + "\n")
+
+    def room_files(self, actor, room_id):
+        """房間資料夾：這間房所有附件與成員放的檔案，誰放的、多大、何時。房裡成員都看得到、都能讀；
+        檔名一律加時間與亂碼，誰都蓋不掉別人的檔；刪除只有使用者能做。"""
+        import mimetypes
+        with self.cond:
+            self._require_see(actor, room_id)
+        by = {}
+        log = self.data / "files_log.jsonl"
+        if log.exists():
+            for row in read_jsonl(log):
+                if row.get("op") == "put":
+                    by[row.get("rel")] = row.get("by")
+        folder = self.data / "files" / room_id
+        rows = []
+        if folder.is_dir():
+            for path in sorted(folder.iterdir()):
+                if path.is_file() and not path.is_symlink():
+                    rel = f"{room_id}/{path.name}"
+                    who = by.get(rel)
+                    rows.append({"rel": rel, "name": path.name.split("-", 3)[-1], "size": path.stat().st_size,
+                                 "type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                                 "by": who, "by_name": self.name_of(who) if who else None,
+                                 "at": datetime.datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")})
+        return rows
+
+    def delete_file(self, actor, rel):
+        if actor != USER:
+            raise RoomError(f"只有 {USER_NAME} 能刪房間資料夾的檔案", 403)
+        path = self._file_path(rel)
+        path.unlink()
+        self._file_log({"op": "delete", "by": actor, "rel": rel})
+        return {"deleted": rel}
+
+    # ── 個人保管區：每個 agent 把自己的設定、人設、記憶定期放一份上來，每次存新版本 ──
+    VAULT_LIMIT = 50 * 1024 * 1024
+
+    def vault_put(self, actor, name, data_b64):
+        """agent 放自己的東西進保管區。只能放自己的；同名檔每次存成新版本，內容跟上一版一樣就不另存。
+        保管區不屬於任何房間、不出現在房間資訊裡；讀取只在本機（見 server.py）。"""
+        import base64
+        import hashlib
+        if actor == USER or actor not in self.state["agents"]:
+            raise RoomError("要用登記過的 agent 身分放", 403)
+        try:
+            raw = base64.b64decode(data_b64 or "", validate=True)
+        except ValueError:
+            raise RoomError("檔案內容不是 base64")
+        if not raw:
+            raise RoomError("檔案是空的")
+        if len(raw) > self.VAULT_LIMIT:
+            raise RoomError(f"檔案太大（上限 {self.VAULT_LIMIT // 1024 // 1024} MB）")
+        safe = self._vault_name(name)
+        folder = self.data / "vault" / actor / safe
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        versions = sorted(p for p in folder.iterdir() if p.is_file())
+        if versions and hashlib.sha256(versions[-1].read_bytes()).hexdigest() == digest:
+            self._file_log({"op": "vault_same", "by": actor, "name": safe, "sha256": digest})
+            return {"name": safe, "version": versions[-1].name, "changed": False, "versions": len(versions)}
+        version = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}"   # 照名字排就是照時間排
+        (folder / version).write_bytes(raw)
+        self._file_log({"op": "vault_put", "by": actor, "name": safe, "version": version, "size": len(raw), "sha256": digest})
+        return {"name": safe, "version": version, "changed": True, "versions": len(versions) + 1}
+
+    @staticmethod
+    def _vault_name(name):
+        safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "").strip()).strip("._")[-120:]
+        if not safe:
+            raise RoomError("要給檔名")
+        return safe
+
+    def vault_list(self, actor, session=""):
+        """列出保管區：哪些 agent、哪些檔、各幾個版本、最新一版的時間與大小。"""
+        base = self.data / "vault"
+        rows = []
+        if not base.is_dir():
+            return rows
+        for agent_dir in sorted(base.iterdir()):
+            if session and agent_dir.name != session:
+                continue
+            for item in sorted(p for p in agent_dir.iterdir() if p.is_dir()):
+                versions = sorted(p for p in item.iterdir() if p.is_file())
+                if versions:
+                    rows.append({"session": agent_dir.name, "agent": self.name_of(agent_dir.name), "name": item.name,
+                                 "versions": len(versions), "latest": versions[-1].name,
+                                 "size": versions[-1].stat().st_size})
+        self._file_log({"op": "vault_list", "by": actor, "session": session})
+        return rows
+
+    def vault_read(self, actor, session, name, version=""):
+        """讀保管區的某個檔（預設最新版）；version 填 list 看到的版本名。"""
+        base = (self.data / "vault").resolve()
+        folder = (base / session / self._vault_name(name)).resolve()
+        if base not in folder.parents or not folder.is_dir():
+            raise RoomError("保管區沒有這個檔", 404)
+        versions = sorted(p for p in folder.iterdir() if p.is_file())
+        pick = [p for p in versions if p.name == version] if version else versions[-1:]
+        if not pick:
+            raise RoomError("沒有這個版本", 404)
+        self._file_log({"op": "vault_read", "by": actor, "session": session, "name": folder.name, "version": pick[0].name})
+        return pick[0].read_bytes()
 
     def _file_path(self, rel):
         base = (self.data / "files").resolve()
