@@ -71,7 +71,40 @@ def jl(*args):
 
 
 def caps():
-    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True}
+    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True}
+
+
+def folder_command(path, platform=None, wsl=None):
+    """用這台電腦的檔案管理員打開資料夾的指令：macOS 用 Finder、WSL 用 Windows 檔案總管、Windows 用 explorer、其他 Linux 用 xdg-open。"""
+    platform = platform or sys.platform
+    if platform == "darwin":
+        return ["open", str(path)]
+    if platform.startswith("win"):
+        return ["explorer", str(path)]
+    if wsl is None:
+        try:
+            wsl = "microsoft" in Path("/proc/version").read_text().lower()
+        except OSError:
+            wsl = False
+    if wsl:
+        win = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=5).stdout.strip()
+        return ["explorer.exe", win or str(path)]
+    return ["xdg-open", str(path)]
+
+
+def open_folder(room_id):
+    """房間資料夾（核心存附件與成員放的檔的地方：<data>/files/<房號>）用檔案管理員打開；還沒有就先建。"""
+    import re
+    from rooms import cli
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", room_id or ""):
+        raise ValueError("房號不對")
+    path = Path(cli.data_dir()) / "files" / room_id
+    path.mkdir(parents=True, exist_ok=True)
+    cmd = folder_command(path)
+    if not shutil.which(cmd[0]):
+        return {"opened": False, "why": f"這台電腦沒有 {cmd[0]}，資料夾在 {path}", "path": str(path)}
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return {"opened": True, "path": str(path)}
 
 
 def open_window(session):
@@ -363,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if urlparse(self.path).path == "/local/decide":
                 return self._send({"ok": True, "result": decide(data)})
+            if urlparse(self.path).path == "/local/folder":
+                return self._send(open_folder(data.get("room_id", "")))
             if urlparse(self.path).path == "/local/open":
                 return self._send(open_window(data.get("session", "")))
             if urlparse(self.path).path == "/local/tools/start":
