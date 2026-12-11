@@ -65,6 +65,7 @@ NEIGHBOR_SIDES = {"右後": (_CW * _COS, _CW * _SIN), "左前": (-_CW * _COS, -_
                   "左後": (-_CD * _COS, _CD * _SIN), "右前": (_CD * _COS, -_CD * _SIN),
                   "上": (0, -_CH), "下": (0, _CH)}
 NEIGHBOR_SLACK = 2.0
+JUDGE_LAST_CHARS = 1200   # 判官看前文時，最後一則給這麼長（其他每則 200 字）
 NEW_ROOM_GAP = 340        # 新房放在現有房間群最右邊那間的右邊這麼遠（遠大於貼邊的距離，不會自動接上）
 NEW_ROOM_CLEAR = 260      # 跟任何一間在兩個方向都近於這個距離就算擠到，往下挪一格
 
@@ -909,7 +910,9 @@ class Core:
             targets = [self.name_of(sid) for sid in members if sid != actor and sid not in mentioned
                        and not any(n != self.name_of(sid) and n.startswith(self.name_of(sid)) for n in named)]
             posts = [e for e in self.events.get(room_id, []) if e["type"] == "post"][-JUDGE_CONTEXT:]
-            context = [(e["from_name"], e["text"][:200]) for e in posts]
+            # 前文每則只取開頭 200 字；最後一則通常就是這句在回的那則，給長一點，不然它跟這句有關的段落常被切掉
+            context = [(e["from_name"], e["text"][:JUDGE_LAST_CHARS if i == len(posts) - 1 else 200])
+                       for i, e in enumerate(posts)]
             speaker, room_name = self.name_of(actor), room["name"]
         if not targets:
             return None
