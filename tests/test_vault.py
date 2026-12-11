@@ -39,10 +39,16 @@ class VaultCore(unittest.TestCase):
         rows = self.core.vault_list(USER)
         self.assertEqual([(r["agent"], r["name"], r["versions"]) for r in rows], [("小休", "soul.md", 2)])
 
-    def test_names_cannot_escape_and_user_cannot_put(self):
+    def test_folder_names_kept_and_cannot_escape(self):
+        self.core.vault_put("m1", "memory/bank/world.md", b64(b"w"))
+        self.assertEqual(self.core.vault_read(USER, "m1", "memory/bank/world.md"), b"w")
+        self.assertIn("memory/bank/world.md", [r["name"] for r in self.core.vault_list(USER, "m1")])
         got = self.core.vault_put("m1", "../../m2/evil", b64(b"x"))
+        self.assertEqual(got["name"], "m2/evil")
         self.assertEqual(self.core.vault_list(USER, "m2"), [])                # 跳不出自己的保管區
-        self.assertNotIn("/", got["name"])
+        self.assertEqual(os.listdir(os.path.join(self._tmp.name, "vault")), ["m1"])
+
+    def test_user_cannot_put(self):
         with self.assertRaises(RoomError):
             self.core.vault_read(USER, "../m1", "soul.md")
         with self.assertRaises(RoomError):

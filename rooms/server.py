@@ -190,7 +190,7 @@ def make_handler(core, remote=False):
                 if path == "/api/vault":
                     return core.vault_list(actor, a.get("session", ""))
                 from urllib.parse import unquote
-                parts = unquote(path[len("/api/vault/"):]).split("/")
+                parts = unquote(path[len("/api/vault/"):]).split("/", 1)     # 檔名可以帶資料夾
                 if len(parts) != 2:
                     raise RoomError("用 /api/vault/<session>/<檔名>", 404)
                 return core.vault_read(actor, parts[0], parts[1], a.get("version", "")), "application/octet-stream"

@@ -824,7 +824,7 @@ def main(argv=None):
             session = agent_of(a.target) if a.target else ""
             return show(call("GET", "/api/vault", actor, session=session or None))
         params = urllib.parse.urlencode({k: v for k, v in (("as", actor), ("version", a.version)) if v})
-        url = f"{BASE}/api/vault/{urllib.parse.quote(agent_of(a.target))}/{urllib.parse.quote(a.name)}?{params}"
+        url = f"{BASE}/api/vault/{urllib.parse.quote(agent_of(a.target))}/{urllib.parse.quote(a.name, safe='/')}?{params}"
         try:
             with urllib.request.urlopen(url, timeout=70) as resp:
                 raw = resp.read()
