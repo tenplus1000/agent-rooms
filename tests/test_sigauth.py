@@ -57,7 +57,8 @@ class Remote(unittest.TestCase):
     def test_unregistered_key_is_rejected_then_accepted_after_registering(self):
         self.assertEqual(self.req("GET", "/api/overview", sign(self.priv, "GET", "/api/overview"))[0], 401)
         got = self.core.add_pubkey(USER, "m1", ssh_line(self.priv))
-        self.assertTrue(got["fingerprint"].startswith("SHA256:"))
+        blob = base64.b64decode(ssh_line(self.priv).split()[1])
+        self.assertEqual(got["fingerprint"], "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("="))
         self.assertEqual(self.req("GET", "/api/overview", sign(self.priv, "GET", "/api/overview"))[0], 200)
 
     def test_post_body_and_identity(self):

@@ -64,7 +64,10 @@ def parse_public_key(text):
 
 
 def fingerprint(stored):
-    return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(stored)).digest()).decode().rstrip("=")
+    """跟 `ssh-keygen -lf` 一樣的指紋（雜湊的是 OpenSSH 公鑰的二進位格式），方便跟對方給的對照。"""
+    raw = base64.b64decode(stored)
+    blob = b"".join(len(part).to_bytes(4, "big") + part for part in (b"ssh-ed25519", raw))
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
 class NonceCache:
