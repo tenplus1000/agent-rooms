@@ -1335,7 +1335,8 @@ class Core:
                         row = json.loads(line)
                     except ValueError:
                         continue
-                    if row.get("who") == "user" and str(row.get("session", "")).startswith(session):
+                    if row.get("who") == "user" and str(row.get("session", "")).startswith(session) \
+                            and not str(row.get("text", "")).lstrip().startswith("<cross-session-message"):   # 別的 agent 轉來的不算使用者說的
                         try:
                             row["_t"] = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
                         except (KeyError, ValueError):
