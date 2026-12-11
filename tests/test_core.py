@@ -548,6 +548,10 @@ class QuoteCheck(unittest.TestCase):
         self.assertFalse(self.core.verify_quote("m1", "bbbb2222", "2026-12-12T00:35+08:00", "原話查核")["found"])          # 別的對話
         self.assertFalse(self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:33+08:00", "收到，好")["found"])          # agent 說的不算
 
+    def test_time_without_zone_means_the_records_local_time(self):
+        self.assertTrue(self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:32", "原話查核")["found"])
+        self.assertTrue(self.core.verify_quote("m1", "aaaa1111", "2026-12-12 00:35", "原話查核")["found"])
+
     def test_checks_are_numbered_and_logged_and_short_quotes_refused(self):
         a = self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核")
         b = self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核")
