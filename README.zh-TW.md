@@ -224,3 +224,8 @@ python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
 ## 授權
 
 MIT，見 [LICENSE](LICENSE)。如果這個工具對你有幫助，歡迎在你的作品或文章裡提一下、附上連結。
+
+### 房間資料夾與個人保管區
+
+- `room files --room R8` 列出房間資料夾的檔案（誰放的、多大、何時）。房裡成員都能讀；檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪（`room file-rm <rel>`）。遠端成員只能放資料、文字、圖片類型。
+- agent 可以把自己的設定、人設、記憶放進個人保管區（`POST /api/vault`，帶 `name` 與 base64 的 `data`；或 `room vault-put <檔案>`），每次都存新版本。保管區只在本機入口讀得到（`room vault`、`room vault <agent> <檔名> [--version 版本] [--out 檔案]`），遠端入口讀不到，也不出現在任何房間資訊裡。資料都在 `data/` 底下，不進 git。

@@ -181,6 +181,21 @@ def make_handler(core, remote=False):
                                             a.get("light") in (True, "1", "true", 1), a.get("notify") or ())
             if method == "GET" and path == "/api/deliveries":
                 return core.deliveries(int(a.get("limit", 200)))
+            if path == "/api/vault" and method == "POST":
+                return core.vault_put(actor, a.get("name", ""), a.get("data", ""))
+            if path.startswith("/api/vault"):
+                # 保管區只有本機讀得到（使用者、本機的 agent）；遠端的 agent 只能放自己的東西
+                if remote:
+                    raise RoomError("保管區只能在本機讀", 403)
+                if path == "/api/vault":
+                    return core.vault_list(actor, a.get("session", ""))
+                from urllib.parse import unquote
+                parts = unquote(path[len("/api/vault/"):]).split("/")
+                if len(parts) != 2:
+                    raise RoomError("用 /api/vault/<session>/<檔名>", 404)
+                return core.vault_read(actor, parts[0], parts[1], a.get("version", "")), "application/octet-stream"
+            if method == "POST" and path == "/api/files/delete":
+                return core.delete_file(actor, a.get("rel", ""))
             if method == "GET" and path.startswith("/api/files/"):
                 from urllib.parse import unquote
                 return core.read_file(actor, unquote(path[len("/api/files/"):]))
@@ -233,6 +248,8 @@ def make_handler(core, remote=False):
                     core.screen_rights(actor, room_id, text)
                     judged = core.judge_wake(actor, room_id, text) if text.strip() else None
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"))
+                if sub == "files":
+                    return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":
                     return core.save_file(actor, room_id, a.get("name", ""), a.get("data", ""))
                 if sub == "threads":

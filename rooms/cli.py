@@ -701,6 +701,13 @@ def main(argv=None):
     s.add_argument("--revoke", action="store_true", help="收回這個身分的所有鑰匙")
     s = sub.add_parser("quote", help="原話查核：查使用者某個對話、某個時間是不是真的說過這句（只回那一輪原文）")
     s.add_argument("target_session"); s.add_argument("at", help="時間，例如 2026-12-12T00:50"); s.add_argument("text")
+    sub.add_parser("files", help="看房間資料夾：這間房的附件和成員放的檔案（誰放的、多大）")
+    s = sub.add_parser("file-rm", help="刪房間資料夾的檔案（只有使用者）"); s.add_argument("rel")
+    s = sub.add_parser("vault", help="看個人保管區（只在本機）：不帶參數列出全部；帶 agent 與檔名就輸出最新版")
+    s.add_argument("target", nargs="?", default=""); s.add_argument("name", nargs="?", default="")
+    s.add_argument("--version", default=""); s.add_argument("--out", default="", help="存成檔案（不給就印出來）")
+    s = sub.add_parser("vault-put", help="把自己的檔案放進個人保管區（每次存新版本）"); s.add_argument("path")
+    s.add_argument("--name", default="", help="保管區裡的檔名（預設用檔案原名）")
     s = sub.add_parser("pubkey", help="使用者登記 Ed25519 公鑰給某個身分（簽章認證；對方自己產生金鑰，只給公鑰）")
     s.add_argument("target"); s.add_argument("key", nargs="?", default="", help="公鑰（ssh-ed25519 開頭的一行，或 32 位元組 base64）；@檔名 從檔案讀")
     s.add_argument("--revoke", action="store_true", help="收回這個身分的所有公鑰")
@@ -803,6 +810,32 @@ def main(argv=None):
             fh.write(got["key"] + "\n")
         os.chmod(path, 0o600)
         return show({"identity": got["identity"], "name": got["name"], "written": path})
+    if a.cmd == "files":
+        return show(call("GET", f"/api/rooms/{current_room(actor, getattr(a, 'room', None))}/files", actor))
+    if a.cmd == "file-rm":
+        return show(call("POST", "/api/files/delete", actor, rel=a.rel))
+    if a.cmd == "vault-put":
+        import base64
+        with open(os.path.expanduser(a.path), "rb") as fh:
+            data = base64.b64encode(fh.read()).decode()
+        return show(call("POST", "/api/vault", actor, name=a.name or os.path.basename(a.path), data=data))
+    if a.cmd == "vault":
+        if not a.name:
+            session = agent_of(a.target) if a.target else ""
+            return show(call("GET", "/api/vault", actor, session=session or None))
+        params = urllib.parse.urlencode({k: v for k, v in (("as", actor), ("version", a.version)) if v})
+        url = f"{BASE}/api/vault/{urllib.parse.quote(agent_of(a.target))}/{urllib.parse.quote(a.name)}?{params}"
+        try:
+            with urllib.request.urlopen(url, timeout=70) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as error:
+            sys.exit(f"錯誤：{json.loads(error.read().decode('utf-8')).get('error')}")
+        if a.out:
+            with open(os.path.expanduser(a.out), "wb") as fh:
+                fh.write(raw)
+            return print(f"存到 {a.out}（{len(raw)} bytes）")
+        sys.stdout.buffer.write(raw)
+        return
     if a.cmd == "quote":
         return show(call("GET", "/api/quote", actor, session=a.target_session, at=a.at, text=a.text))
     if a.cmd == "pubkey":
