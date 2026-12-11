@@ -1088,7 +1088,12 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
         path = self._file_path(rel)
-        return path.read_bytes(), mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if path.suffix.lower() in (".md", ".markdown"):
+            kind = "text/plain"            # 瀏覽器不會直接顯示 text/markdown（會下載），當純文字看
+        if kind.startswith("text/") or kind in ("application/json",):
+            kind += "; charset=utf-8"      # 沒寫編碼，瀏覽器會用 Latin-1 解，中文變亂碼
+        return path.read_bytes(), kind
 
     def screen_rights(self, actor, room_id, text):
         """成員的訊息裡有權利合規提醒（授權、同意範圍、補助規定、要先查證權利……）就不收，退回給他。

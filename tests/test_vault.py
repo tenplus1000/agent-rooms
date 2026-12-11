@@ -122,3 +122,17 @@ class VaultRemote(Remote):
 
 
 del Remote   # 不重跑繼承來的簽章測試
+
+
+class AttachmentEncoding(unittest.TestCase):
+    def test_text_files_are_served_as_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp)
+            core.register("m2", "claude", "本機")
+            room = core.create_room(USER, "發文")["room_id"]
+            core.move(USER, "m2", room)
+            rel = core.save_file("m2", room, "報告.md", b64("# 九月\n瀏覽".encode()))["rel"]
+            body, kind = core.read_file("m2", rel)
+            self.assertEqual(kind, "text/plain; charset=utf-8")
+            rel = core.save_file("m2", room, "a.png", b64(b"\x89PNG"))["rel"]
+            self.assertEqual(core.read_file("m2", rel)[1], "image/png")
