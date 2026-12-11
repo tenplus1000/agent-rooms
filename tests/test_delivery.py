@@ -51,6 +51,15 @@ class WakeTest(unittest.TestCase):
             judged = self.core.judge_wake(actor, self.room, text)
         return self.core.post(actor, self.room, text, judged=judged), ask
 
+    def test_judge_sees_the_last_post_in_full(self):
+        long_tail = "前面" * 150 + "關鍵在最後：要等 b 先關掉"           # 300 多字，關鍵句在 200 字之後
+        self.core.post("s-boss", self.room, "早一點的" + "話" * 300)
+        self.core.post("s-boss", self.room, long_tail)
+        _, ask = self.judged_post("s-a", "我關掉了", {"主持": 0.6})
+        context = ask.call_args[0][7]
+        self.assertEqual(len(context[0][1]), 200)                         # 較早的照舊只取 200 字
+        self.assertIn("關鍵在最後", context[-1][1])                       # 最後一則給完整
+
     def test_judge_wakes_whoever_the_message_is_for(self):
         self.core.set_role("s-boss", "s-b", "從尾端支援 a")
         event, ask = self.judged_post("s-a", "請 b 停止支援", {"主持": 0.55, "b": 0.93})
