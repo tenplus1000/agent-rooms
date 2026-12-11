@@ -19,6 +19,17 @@ from rooms.core import USER, Core, RoomError
 
 # 遠端的人代表自己時才能用的入口：session 參數必須是它自己（使用者例外）
 SELF_ONLY = ("/api/listen", "/api/ack", "/api/touch", "/api/register", "/api/user_here", "/api/delivery")
+def _log_rejected(path, token):
+    """遠端鑰匙不對時記一行，查「對方送來的是什麼」：只記長度和形狀，不記鑰匙內容。
+    形狀：沒帶、「前綴:」開頭（有些平台的憑證保管會先給一個代號，送出前才換成真鑰匙；
+    沒換到就會帶著代號送來）、其他。"""
+    import re
+    import sys
+    m = re.match(r"([A-Za-z][A-Za-z0-9_-]{0,15}):", token or "")
+    shape = "沒帶" if not token else (f"代號「{m.group(1)}:」開頭" if m else "一般字串")
+    print(f"遠端鑰匙不對：{path}，長度 {len(token or '')}，{shape}", file=sys.stderr, flush=True)
+
+
 LOCAL_ONLY = ("/api/keys", "/api/global")         # 發鑰匙、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
@@ -78,6 +89,7 @@ def make_handler(core, remote=False):
             token = header[7:].strip() if header.lower().startswith("bearer ") else ""
             actor = core.identity_for_key(token)
             if not actor:
+                _log_rejected(path, token)
                 raise RoomError("要鑰匙：Authorization: Bearer <鑰匙>", 401)
             if path.startswith(LOCAL_ONLY):
                 raise RoomError("這個只能在本機做", 403)
