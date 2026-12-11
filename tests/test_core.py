@@ -1,3 +1,4 @@
+import json
 import os
 os.environ["ROOMS_JUDGE"] = "off"          # 測試不打真的判官；判官另外 mock
 import tempfile
@@ -510,3 +511,48 @@ class NewRoomPlacement(unittest.TestCase):
         self.assertEqual(self.core.neighbors(c["room_id"]), {})
         d = self.core.create_room(USER, "d")                   # 那個位置已經有 c：往下挪
         self.assertEqual(d["pos"][0], c["pos"][0] + NEW_ROOM_GAP)
+
+
+class QuoteCheck(unittest.TestCase):
+    """原話查核：逐字吻合才回原文；時間、對話不對就查無；只給之後幾則，不給內容；每次都編號記錄。"""
+    def setUp(self):
+        import json as _json
+        self._tmp = tempfile.TemporaryDirectory()
+        self.core = Core(self._tmp.name)
+        turns = os.path.join(self._tmp.name, "turns")
+        os.makedirs(turns)
+        rows = [
+            {"at": "2026-12-12T00:32:46+0800", "session": "aaaa1111-x", "who": "user", "text": "好 做吧，原話查核\n先做這個"},
+            {"at": "2026-12-12T00:33:00+0800", "session": "aaaa1111-x", "who": "agent", "text": "收到，好 做吧"},
+            {"at": "2026-12-12T00:40:00+0800", "session": "aaaa1111-x", "who": "user", "text": "等等先不要"},
+            {"at": "2026-12-12T00:32:50+0800", "session": "bbbb2222-y", "who": "user", "text": "別的對話的話"},
+        ]
+        with open(os.path.join(turns, "2026-12.jsonl"), "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(_json.dumps(r, ensure_ascii=False) + "\n")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_exact_quote_found_with_later_count_only(self):
+        got = self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核 先做這個")
+        self.assertTrue(got["found"])
+        self.assertEqual(got["at"], "2026-12-12T00:32:46+0800")
+        self.assertIn("先做這個", got["text"])
+        self.assertEqual(got["later_count"], 1)
+        self.assertNotIn("等等先不要", json.dumps(got, ensure_ascii=False))
+
+    def test_not_found_cases(self):
+        self.assertFalse(self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核先做那個")["found"])   # 字不同
+        self.assertFalse(self.core.verify_quote("m1", "aaaa1111", "2026-12-12T02:00+08:00", "原話查核")["found"])          # 時間太遠
+        self.assertFalse(self.core.verify_quote("m1", "bbbb2222", "2026-12-12T00:35+08:00", "原話查核")["found"])          # 別的對話
+        self.assertFalse(self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:33+08:00", "收到，好")["found"])          # agent 說的不算
+
+    def test_checks_are_numbered_and_logged_and_short_quotes_refused(self):
+        a = self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核")
+        b = self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "原話查核")
+        self.assertEqual(b["check"], a["check"] + 1)
+        with open(os.path.join(self._tmp.name, "quote_checks.jsonl"), encoding="utf-8") as fh:
+            self.assertEqual(len(fh.readlines()), 2)
+        with self.assertRaises(RoomError):
+            self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "好")
