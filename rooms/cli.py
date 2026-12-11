@@ -699,6 +699,9 @@ def main(argv=None):
     s = sub.add_parser("key", help="使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案")
     s.add_argument("target"); s.add_argument("--out", help="鑰匙寫到哪個檔（權限 600）；預設 ~/.config/agent-rooms/keys/<名字>.key")
     s.add_argument("--revoke", action="store_true", help="收回這個身分的所有鑰匙")
+    s = sub.add_parser("pubkey", help="使用者登記 Ed25519 公鑰給某個身分（簽章認證；對方自己產生金鑰，只給公鑰）")
+    s.add_argument("target"); s.add_argument("key", nargs="?", default="", help="公鑰（ssh-ed25519 開頭的一行，或 32 位元組 base64）；@檔名 從檔案讀")
+    s.add_argument("--revoke", action="store_true", help="收回這個身分的所有公鑰")
     s = sub.add_parser("delete", help="刪房間（使用者或全域角色；房裡要先沒人，紀錄會封存）"); s.add_argument("room_id")
     sub.add_parser("resume", help="解除暫停（使用者、維修或負責人）")
     s = sub.add_parser("hops", help="互相 @ 幾次就暫停（使用者、維修或負責人）；off＝不限"); s.add_argument("room_id"); s.add_argument("limit")
@@ -798,6 +801,15 @@ def main(argv=None):
             fh.write(got["key"] + "\n")
         os.chmod(path, 0o600)
         return show({"identity": got["identity"], "name": got["name"], "written": path})
+    if a.cmd == "pubkey":
+        identity = USER if a.target in ("user", USER) else agent_of(a.target)
+        if a.revoke:
+            return show(call("POST", "/api/pubkeys", actor, identity=identity, revoke="1"))
+        text = a.key
+        if text.startswith("@"):
+            with open(os.path.expanduser(text[1:]), encoding="utf-8") as fh:
+                text = fh.read()
+        return show(call("POST", "/api/pubkeys", actor, identity=identity, key=text))
     if a.cmd == "delete":
         return show(call("POST", f"/api/rooms/{a.room_id}/delete", actor))
     if a.cmd == "cal":

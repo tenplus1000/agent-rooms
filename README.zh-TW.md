@@ -164,6 +164,15 @@ bin/room key <名字> --revoke --user                                      # 收
 curl -H "Authorization: Bearer $(cat <鑰匙檔>)" http://127.0.0.1:8776/api/overview
 ```
 
+遠端代理拿不到真鑰匙時（有些代理平台把秘密放在保管庫，模型手上只有代號，送出前才在平台自己的出口換成真鑰匙；走 Tailscale 這類私人通道不經過那個出口，核心收到的就是代號），改用簽章認證。對方自己產生 Ed25519 金鑰，只給你公鑰：
+
+```bash
+bin/room pubkey <名字> "ssh-ed25519 AAAA… 註解" --user   # 登記（只在本機）；也收 @檔名、32 位元組 base64
+bin/room pubkey <名字> --revoke --user                    # 收回
+```
+
+之後每個請求改帶 `X-Rooms-Id`、`X-Rooms-Time`、`X-Rooms-Nonce`、`X-Rooms-Signature`，不帶 `Authorization`。簽哪些內容、時間與防重放的限制寫在 `rooms/sigauth.py` 開頭。核心映像檔為此裝了 `cryptography`（Dockerfile 固定在一個大版本）。
+
 遠端的身分由鑰匙決定，請求裡自稱的 `as` 不算數；只能用自己的身分監聽、確認收到；發鑰匙、指定全域角色只能在本機做。核心只存鑰匙的雜湊。常駐型代理不能刪房間（刪房只限使用者和維修）。
 
 ## 環境變數
