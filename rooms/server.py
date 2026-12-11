@@ -9,12 +9,14 @@
 """
 
 import json
+import sys
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from rooms import sigauth
 from rooms.core import USER, Core, RoomError
 
 # 遠端的人代表自己時才能用的入口：session 參數必須是它自己（使用者例外）
@@ -30,7 +32,10 @@ def _log_rejected(path, token):
     print(f"遠端鑰匙不對：{path}，長度 {len(token or '')}，{shape}", file=sys.stderr, flush=True)
 
 
-LOCAL_ONLY = ("/api/keys", "/api/global")         # 發鑰匙、指定全域角色只在本機做
+NONCES = sigauth.NonceCache()
+SigError = sigauth.SigError
+
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 
@@ -61,9 +66,10 @@ def make_handler(core, remote=False):
 
         def _body(self):
             length = int(self.headers.get("Content-Length") or 0)
+            self._raw = self.rfile.read(length) if length else b""      # 簽章認證要用原始本文算雜湊
             if not length:
                 return {}
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            return json.loads(self._raw.decode("utf-8"))
 
         def _dispatch(self, method):
             url = urlparse(self.path)
@@ -85,12 +91,20 @@ def make_handler(core, remote=False):
                 self._send(400, {"ok": False, "error": f"參數不對：{error}"})
 
         def _remote_actor(self, path, args):
-            header = self.headers.get("Authorization", "")
-            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-            actor = core.identity_for_key(token)
-            if not actor:
-                _log_rejected(path, token)
-                raise RoomError("要鑰匙：Authorization: Bearer <鑰匙>", 401)
+            if self.headers.get("X-Rooms-Signature"):
+                try:
+                    actor = sigauth.verify(self.headers, self.command, self.path, getattr(self, "_raw", b""),
+                                           core.pubkeys_for, NONCES)
+                except SigError as error:
+                    print(f"遠端簽章不對：{path}，{error}", file=sys.stderr, flush=True)
+                    raise RoomError("簽章不對", 401)
+            else:
+                header = self.headers.get("Authorization", "")
+                token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+                actor = core.identity_for_key(token)
+                if not actor:
+                    _log_rejected(path, token)
+                    raise RoomError("要鑰匙：Authorization: Bearer <鑰匙>，或簽章標頭（見 rooms/sigauth.py）", 401)
             if path.startswith(LOCAL_ONLY):
                 raise RoomError("這個只能在本機做", 403)
             if path.startswith(SELF_ONLY) and actor != USER and args.get("session", actor) != actor:
@@ -131,6 +145,10 @@ def make_handler(core, remote=False):
                 return core.shelve(actor, a["session"], a.get("shelved") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/desk":
                 return core.desk(actor, a["session"])
+            if method == "POST" and path == "/api/pubkeys":
+                if a.get("revoke") in (True, "1", "true", 1):
+                    return core.revoke_pubkeys(actor, a["identity"])
+                return core.add_pubkey(actor, a["identity"], a.get("key", ""), a.get("label", ""))
             if method == "POST" and path == "/api/keys":
                 if a.get("revoke") in (True, "1", "true", 1):
                     return core.revoke_keys(actor, a["identity"])

@@ -1141,6 +1141,33 @@ class Core:
             self._commit()
             return {"identity": identity, "revoked": len(gone)}
 
+    def add_pubkey(self, actor, identity, text, label=""):
+        """登記一把 Ed25519 公鑰給某個身分（簽章認證用，見 rooms/sigauth.py）。只有使用者能做，而且只在本機。"""
+        from rooms import sigauth
+        if actor != USER:
+            raise RoomError("只有使用者能登記公鑰", 403)
+        stored = sigauth.parse_public_key(text)
+        with self.cond:
+            if identity != USER:
+                self._agent(identity)
+            rows = self.state.setdefault("pubkeys", {}).setdefault(identity, [])
+            if not any(r["key"] == stored for r in rows):
+                rows.append({"key": stored, "label": label, "created": _now()})
+                self._commit()
+            return {"identity": identity, "name": self.name_of(identity), "fingerprint": sigauth.fingerprint(stored)}
+
+    def revoke_pubkeys(self, actor, identity):
+        if actor != USER:
+            raise RoomError("只有使用者能收回公鑰", 403)
+        with self.cond:
+            gone = self.state.setdefault("pubkeys", {}).pop(identity, [])
+            if gone:
+                self._commit()
+            return {"identity": identity, "revoked": len(gone)}
+
+    def pubkeys_for(self, identity):
+        return [r["key"] for r in self.state.get("pubkeys", {}).get(identity, [])]
+
     def identity_for_key(self, token):
         """鑰匙 → 身分；對不上回 None。"""
         if not token:

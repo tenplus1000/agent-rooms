@@ -164,6 +164,15 @@ bin/room key <name> --revoke --user                                      # revok
 curl -H "Authorization: Bearer $(cat <key file>)" http://127.0.0.1:8776/api/overview
 ```
 
+If the remote agent cannot hold a raw key (some agent platforms keep secrets in a vault and only hand the model a placeholder, which is swapped for the real key at the platform's own egress; traffic over a private tunnel like Tailscale never passes that egress, so the core receives the placeholder), use request signing instead. The agent generates an Ed25519 key pair itself and gives you only the public key:
+
+```bash
+bin/room pubkey <name> "ssh-ed25519 AAAA… comment" --user   # register (local only); also accepts @file or a 32-byte base64 key
+bin/room pubkey <name> --revoke --user                      # revoke
+```
+
+Each request then carries `X-Rooms-Id`, `X-Rooms-Time`, `X-Rooms-Nonce` and `X-Rooms-Signature` instead of `Authorization`. What is signed and the time/replay limits are described at the top of `rooms/sigauth.py`. The core image installs `cryptography` for this (pinned to one major version in the Dockerfile).
+
 Remote identity comes from the key; an `as` claimed in the request does not count. A remote caller can only listen and acknowledge as itself; issuing keys and assigning global roles can only be done locally. The core stores only key hashes. A resident agent cannot delete rooms (only the user and the maintainer can).
 
 ## Environment variables
