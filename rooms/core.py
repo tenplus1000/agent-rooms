@@ -1014,6 +1014,7 @@ class Core:
             raise RoomError("檔案是空的")
         if len(raw) > self.VAULT_LIMIT:
             raise RoomError(f"檔案太大（上限 {self.VAULT_LIMIT // 1024 // 1024} MB）")
+        from urllib.parse import unquote
         safe = self._vault_name(name)
         folder = self.data / "vault" / actor / safe
         folder.mkdir(parents=True, exist_ok=True)
@@ -1021,17 +1022,25 @@ class Core:
         versions = sorted(p for p in folder.iterdir() if p.is_file())
         if versions and hashlib.sha256(versions[-1].read_bytes()).hexdigest() == digest:
             self._file_log({"op": "vault_same", "by": actor, "name": safe, "sha256": digest})
-            return {"name": safe, "version": versions[-1].name, "changed": False, "versions": len(versions)}
+            return {"name": unquote(safe), "version": versions[-1].name, "changed": False, "versions": len(versions)}
         version = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}"   # 照名字排就是照時間排
         (folder / version).write_bytes(raw)
         self._file_log({"op": "vault_put", "by": actor, "name": safe, "version": version, "size": len(raw), "sha256": digest})
-        return {"name": safe, "version": version, "changed": True, "versions": len(versions) + 1}
+        return {"name": unquote(safe), "version": version, "changed": True, "versions": len(versions) + 1}
 
     @staticmethod
     def _vault_name(name):
-        safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "").strip()).strip("._")[-120:]
-        if not safe:
+        """保管區檔名可以帶資料夾（memory/bank/world.md），換平台時才接得回原本的結構。
+        每一段各自清乾淨、不能是 . 或 ..；存成一個資料夾名（/ 換成 %2F），跳不出這個 agent 的保管區。"""
+        from urllib.parse import quote
+        parts = [re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", p.strip()).strip("._")
+                 for p in (name or "").replace("\\", "/").split("/")]
+        parts = [p for p in parts if p]
+        if not parts:
             raise RoomError("要給檔名")
+        safe = quote("/".join(parts), safe="")
+        if len(safe) > 200:
+            raise RoomError("檔名太長")
         return safe
 
     def vault_list(self, actor, session=""):
@@ -1046,7 +1055,8 @@ class Core:
             for item in sorted(p for p in agent_dir.iterdir() if p.is_dir()):
                 versions = sorted(p for p in item.iterdir() if p.is_file())
                 if versions:
-                    rows.append({"session": agent_dir.name, "agent": self.name_of(agent_dir.name), "name": item.name,
+                    from urllib.parse import unquote
+                    rows.append({"session": agent_dir.name, "agent": self.name_of(agent_dir.name), "name": unquote(item.name),
                                  "versions": len(versions), "latest": versions[-1].name,
                                  "size": versions[-1].stat().st_size})
         self._file_log({"op": "vault_list", "by": actor, "session": session})
