@@ -1189,8 +1189,7 @@ class Core:
             t = datetime.datetime.fromisoformat(str(at).strip().replace(" ", "T"))
         except ValueError:
             raise RoomError("時間看不懂，用 2026-12-12T00:50 這種格式")
-        if t.tzinfo is None:
-            t = t.astimezone()                                # 沒寫時區就當這台機器的時區
+        naive = t.tzinfo is None          # 沒寫時區：照紀錄上寫的當地時間比（核心常跑在 UTC 的容器裡，不能用容器的時區）
         rows = []
         for path in sorted((self.data / "turns").glob("*.jsonl")):
             with open(path, encoding="utf-8") as fh:
@@ -1206,10 +1205,11 @@ class Core:
                             continue
                         rows.append(row)
         rows.sort(key=lambda r: r["_t"])
+        gap = lambda r: abs(((r["_t"].replace(tzinfo=None) if naive else r["_t"]) - t).total_seconds())
         hit = None
         for row in rows:
-            if abs((row["_t"] - t).total_seconds()) <= self.QUOTE_WINDOW and want in norm(row.get("text")):
-                if hit is None or abs((row["_t"] - t).total_seconds()) < abs((hit["_t"] - t).total_seconds()):
+            if gap(row) <= self.QUOTE_WINDOW and want in norm(row.get("text")):
+                if hit is None or gap(row) < gap(hit):
                     hit = row
         with self.cond:
             check_id = self.state.get("quote_checks", 0) + 1
