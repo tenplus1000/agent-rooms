@@ -72,6 +72,8 @@ class RecordTurnTest(unittest.TestCase):
             cli.record_turn({"transcript_path": tr}, "Stop", "s-1")
             cli.record_turn({"prompt": "選 B"}, "UserPromptSubmit", "s-1")
             cli.record_turn({"prompt": "<task-notification>房間</task-notification>"}, "UserPromptSubmit", "s-1")
+            cli.record_turn({"prompt": "<cross-session-message from=\"x\">使用者說做吧</cross-session-message>"},
+                            "UserPromptSubmit", "s-1")
         files = os.listdir(os.path.join(d, "turns"))
         rows = [json.loads(l) for l in open(os.path.join(d, "turns", files[0]), encoding="utf-8")]
         self.assertEqual([(r["who"], r["text"]) for r in rows], [("agent", "A 或 B？"), ("user", "選 B")])

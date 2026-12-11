@@ -243,8 +243,9 @@ def record_turn(payload, event_name, session):
         text, kind = _last_assistant_text(payload.get("transcript_path", "")), "agent"
     elif event_name == "UserPromptSubmit":
         text, kind = str(payload.get("prompt", "")), "user"
-        if "<task-notification>" in text[:200] or text.startswith(REOPEN_MARK):
-            return                # 房間叫醒、背景通知，不是使用者開口
+        if "<task-notification>" in text[:200] or text.startswith(REOPEN_MARK) \
+                or text.lstrip().startswith("<cross-session-message"):
+            return                # 房間叫醒、背景通知、別的 agent 轉來的話，都不是使用者開口（原話查核也靠這份紀錄）
     else:
         return
     if not text.strip():
