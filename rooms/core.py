@@ -1448,13 +1448,17 @@ class Core:
 
     HOST_MAX_AGE = 3600         # 成員申請上任／卸任：附的原話要是使用者這麼多秒內說的
 
+    HOST_CONTEXT = 4            # 判官看原話時，一併附上那句之前幾則（「回去當主持」這類要靠前文才懂）
+
     def _recent_user_words(self, session, quote):
         """使用者最近 HOST_MAX_AGE 秒內、含這段原話（空白不計）的一句：先找他跟 session 自己的對話，
-        再找他在任何一間房裡的發言。回 {"where", "said", "at", "source"}，最新的那句；找不到回 None。"""
+        再找他在任何一間房裡的發言。回 {"where", "said", "at", "source", "context"}，最新的那句；找不到回 None。
+        context 是那句之前 HOST_CONTEXT 則 [(誰, 說了什麼)]：對話裡的是使用者和這個 agent 一來一往，房間裡的是那間房的發言。"""
         norm = lambda t: re.sub(r"\s+", "", t or "")
         want = norm(quote)
         now = datetime.datetime.now(datetime.timezone.utc)
         found = []
+        convo = []
         for path in self._turn_files():
             with open(path, encoding="utf-8") as fh:
                 for line in fh:
@@ -1463,27 +1467,36 @@ class Core:
                     except ValueError:
                         continue
                     text = str(row.get("text", ""))
-                    if row.get("who") != "user" or row.get("session") != session \
-                            or self._relayed(text) or want not in norm(text):
+                    if row.get("who") not in ("user", "agent") or row.get("session") != session \
+                            or (row.get("who") == "user" and self._relayed(text)):
                         continue
                     try:
-                        t = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
+                        row["_t"] = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
                     except (KeyError, ValueError):
                         continue
-                    if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
-                        found.append({"t": t, "at": row["at"], "said": text,
-                                      "source": "uploaded" if row.get("source") == "uploaded" else "conversation",
-                                      "where": f"跟「{self.name_of(session)}」的對話裡"})
+                    convo.append(row)
+        convo.sort(key=lambda r: r["_t"])
+        me = self.name_of(session)
+        for i, row in enumerate(convo):
+            text = str(row.get("text", ""))
+            if row["who"] == "user" and want in norm(text) and 0 <= (now - row["_t"]).total_seconds() <= self.HOST_MAX_AGE:
+                before = [(USER_NAME if r["who"] == "user" else me, str(r.get("text", ""))[:400])
+                          for r in convo[max(0, i - self.HOST_CONTEXT):i]]
+                found.append({"t": row["_t"], "at": row["at"], "said": text, "context": before,
+                              "source": "uploaded" if row.get("source") == "uploaded" else "conversation",
+                              "where": f"跟「{me}」的對話裡"})
         with self.cond:
             for rid, events in self.events.items():
-                for e in events:
-                    if e["type"] != "post" or e["from"] != USER or want not in norm(e.get("text")):
+                posts = [e for e in events if e["type"] == "post"]
+                for i, e in enumerate(posts):
+                    if e["from"] != USER or want not in norm(e.get("text")):
                         continue
                     t = datetime.datetime.fromisoformat(e["at"])
                     if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
                         name = self.state["rooms"].get(rid, {}).get("name", rid)
+                        before = [(p["from_name"], p["text"][:400]) for p in posts[max(0, i - self.HOST_CONTEXT):i]]
                         found.append({"t": t, "at": e["at"], "said": e["text"], "source": f"{rid}#{e['seq']}",
-                                      "where": f"房間「{name}」（{rid}）裡"})
+                                      "context": before, "where": f"房間「{name}」（{rid}）裡"})
         if not found:
             return None
         hit = max(found, key=lambda f: f["t"])
@@ -1530,7 +1543,7 @@ class Core:
         if not hit:
             refuse(f"查不到 {USER_NAME} 在 {self.HOST_MAX_AGE // 60} 分鐘內說過這句（找的是他跟你的對話、和各房間裡他的發言）；"
                    f"沒有他的原話就不能自己{'上任' if take else '卸任'}，請 {USER_NAME} 直接換", 403)
-        state = judge.host_state(USER_NAME, name, hit["where"], hit["said"][:1200], "、".join(hosting))
+        state = judge.host_state(USER_NAME, name, hit["where"], hit["said"][:1200], "、".join(hosting), hit.get("context"))
         prob, err = judge.host(str(self.data / "judge.jsonl"), state, name, room_name, room_id, take)
         log.update(source=hit["source"], said_at=hit["at"], prob=prob)
         if prob is None:
