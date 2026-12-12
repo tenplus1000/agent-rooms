@@ -373,11 +373,11 @@ class Worker(threading.Thread):
         self.held = None          # 這一批已經記過「等使用者那一輪」了
         self.user_seen = last_seen(session)   # 已經回報過的使用者最後一次在這個對話講話的時間
 
-    def note(self, action, detail, light=False, notify=()):
+    def note(self, action, detail, light=False, notify=(), rooms=()):
         log(self.session, action, detail)
         try:
             call("POST", "/api/delivery", session=self.session, action=action, detail=detail, light=light,
-                 notify=list(notify))
+                 notify=list(notify), rooms=list(rooms))
         except Exception as error:
             log("記錄失敗", error)
 
@@ -388,11 +388,14 @@ class Worker(threading.Thread):
             log(self.session, action, "（已通知過）", detail)
             return
         self.reported = key
-        senders = []
+        senders, rooms = [], []
         for e in events:
-            if self.session in e.get("wake", ()) and e["from"] not in senders:
-                senders.append(e["from"])
-        self.note(action, detail, light=True, notify=senders)
+            if self.session in e.get("wake", ()):
+                if e["from"] not in senders:
+                    senders.append(e["from"])
+                if e.get("room_id") and e["room_id"] not in rooms:
+                    rooms.append(e["room_id"])        # 送不到記在找他的訊息所在的房（負責人人在別間時不是同一間）
+        self.note(action, detail, light=True, notify=senders, rooms=rooms)
 
     def run(self):
         held = None

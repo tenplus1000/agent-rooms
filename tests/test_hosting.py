@@ -82,6 +82,13 @@ class HostingTest(unittest.TestCase):
         self.assertTrue(any(e["room_id"] == self.r1 and e.get("text") == "進度怎樣" for e in rows))
         self.assertEqual(len(self.core.events[self.r2]), before)
 
+    def test_undeliverable_is_noted_in_the_room_the_message_came_from(self):
+        self.core.move(USER, "s-a", self.r2)
+        before = len(self.core.events[self.r2])
+        self.core.record_delivery("s-a", "failed", "送不到", light=True, notify=[USER], rooms=[self.r1])
+        self.assertEqual(self.core.events[self.r1][-1]["type"], "delivery")
+        self.assertEqual(len(self.core.events[self.r2]), before)
+
     def test_member_who_is_not_owner_does_not_get_other_rooms(self):
         self.core.move(USER, "s-b", self.r2)
         self.core.listen("s-b", wait=0)
