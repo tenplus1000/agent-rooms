@@ -1030,6 +1030,43 @@ class Core:
     # ── 個人保管區：每個 agent 把自己的設定、人設、記憶定期放一份上來，每次存新版本 ──
     VAULT_LIMIT = 50 * 1024 * 1024
 
+    TURN_MAX = 20000            # 一則上傳的對話原文最多幾個字（跟本機 hook 記的一樣）
+
+    def turn_put(self, actor, text, said_at="", msg_id=""):
+        """跑在別家主機上的 agent（例如廠商的 app）：使用者在那邊對它說的每一句，由平台那邊的程式原文推過來，
+        原話查核和負責人申請才查得到（本機的 Claude／Codex 由 hook 記，不走這條）。
+
+        存在 <data>/turns-remote/<session>/YYYY-MM.jsonl，跟個人保管區分開；不提供讀取，只給原話查核用。
+        時間以核心收到的時間為準（said_at 只記著參考）；同一個 msg_id 只記一次。
+        這份是對方上傳的，查核結果會標 source=uploaded，跟本機 hook 記的分得出來。"""
+        if not self._is_remote(actor) or actor not in self.state["agents"]:
+            raise RoomError("只有登記過鑰匙或公鑰的遠端 agent 能上傳對話原文（本機的對話由 hook 記）", 403)
+        text = str(text or "")
+        if not text.strip():
+            raise RoomError("原文是空的")
+        if len(text) > self.TURN_MAX:
+            raise RoomError(f"一則最多 {self.TURN_MAX} 個字")
+        msg_id = str(msg_id or "").strip()[:200]
+        folder = self.data / "turns-remote" / re.sub(r"[^\w.-]", "_", actor)
+        with self.cond:
+            folder.mkdir(parents=True, exist_ok=True)
+            if msg_id:
+                for path in folder.glob("*.jsonl"):
+                    with open(path, encoding="utf-8") as fh:
+                        if any(json.loads(line).get("msg_id") == msg_id for line in fh if line.strip()):
+                            return {"stored": False, "msg_id": msg_id}
+            at = datetime.datetime.now(datetime.timezone.utc)
+            row = {"at": at.strftime("%Y-%m-%dT%H:%M:%S%z"), "session": actor, "who": "user", "text": text,
+                   "said_at": str(said_at or "")[:40], "msg_id": msg_id, "source": "uploaded"}
+            fd = os.open(folder / (at.strftime("%Y-%m") + ".jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return {"stored": True, "at": row["at"], "msg_id": msg_id}
+
+    def _turn_files(self):
+        """原話查核找的所有對話紀錄檔：本機 hook 記的，加上遠端 agent 上傳的。"""
+        return sorted((self.data / "turns").glob("*.jsonl")) + sorted((self.data / "turns-remote").glob("*/*.jsonl"))
+
     def vault_put(self, actor, name, data_b64):
         """agent 放自己的東西進保管區。只能放自己的；同名檔每次存成新版本，內容跟上一版一樣就不另存。
         保管區不屬於任何房間、不出現在房間資訊裡；讀取只在本機（見 server.py）。"""
@@ -1369,7 +1406,7 @@ class Core:
             raise RoomError("時間看不懂，用 2026-12-12T00:50 這種格式")
         naive = t.tzinfo is None          # 沒寫時區：照紀錄上寫的當地時間比（核心常跑在 UTC 的容器裡，不能用容器的時區）
         rows = []
-        for path in sorted((self.data / "turns").glob("*.jsonl")):
+        for path in self._turn_files():
             with open(path, encoding="utf-8") as fh:
                 for line in fh:
                     try:
@@ -1398,6 +1435,7 @@ class Core:
         if hit:
             later = [r for r in rows if r["session"] == hit["session"] and r["_t"] > hit["_t"]]
             result.update({"session": hit["session"], "at": hit["at"], "text": hit["text"], "speaker": USER_NAME,
+                           "source": hit.get("source", "hook"),
                            "later_count": len(later), "later_last_at": later[-1]["at"] if later else None})
         log = {"check": check_id, "at": _now(), "by": actor, "session": session, "asked_at": str(at),
                "quote": text[:200], "found": result["found"], "matched_at": hit["at"] if hit else None}
@@ -1414,7 +1452,7 @@ class Core:
         want = norm(quote)
         now = datetime.datetime.now(datetime.timezone.utc)
         found = []
-        for path in sorted((self.data / "turns").glob("*.jsonl")):
+        for path in self._turn_files():
             with open(path, encoding="utf-8") as fh:
                 for line in fh:
                     try:
@@ -1430,7 +1468,8 @@ class Core:
                     except (KeyError, ValueError):
                         continue
                     if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
-                        found.append({"t": t, "at": row["at"], "said": text, "source": "conversation",
+                        found.append({"t": t, "at": row["at"], "said": text,
+                                      "source": "uploaded" if row.get("source") == "uploaded" else "conversation",
                                       "where": f"跟「{self.name_of(session)}」的對話裡"})
         with self.cond:
             for rid, events in self.events.items():

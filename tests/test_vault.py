@@ -121,6 +121,33 @@ class VaultRemote(Remote):
             local.shutdown()
 
 
+class UploadedTurns(Remote):
+    """廠商主機上的 agent：使用者在那邊說的每一句由平台程式推過來，原話查核和負責人申請查得到。"""
+
+    def put(self, text, msg_id=""):
+        body = json.dumps({"text": text, "msg_id": msg_id}, ensure_ascii=False).encode()
+        return self.req("POST", "/api/turns", sign(self.priv, "POST", "/api/turns", body), body)
+
+    def test_uploaded_words_are_found_and_labelled(self):
+        self.core.add_pubkey(USER, "m1", ssh_line(self.priv))
+        status, out = self.put("你回 R9 當主持吧", "msg-1")
+        self.assertEqual(status, 200, out)
+        self.assertEqual(self.put("你回 R9 當主持吧", "msg-1")[1]["result"]["stored"], False)   # 同一則只記一次
+        got = self.core._recent_user_words("m1", "回 R9 當主持")            # 負責人申請查得到
+        self.assertEqual(got["source"], "uploaded")
+        self.assertIn("你回 R9 當主持吧", got["said"])
+        files = list((self.core.data / "turns-remote" / "m1").glob("*.jsonl"))
+        self.assertEqual(len(files), 1)
+        self.assertEqual(sum(1 for _ in open(files[0], encoding="utf-8")), 1)
+        self.assertFalse((self.core.data / "vault").exists() and any((self.core.data / "vault").rglob("*")))
+
+    def test_local_agents_cannot_upload(self):
+        self.core.register("m9", "claude", "本機")
+        from rooms.core import RoomError
+        with self.assertRaises(RoomError):
+            self.core.turn_put("m9", "使用者說的話")
+
+
 del Remote   # 不重跑繼承來的簽章測試
 
 
