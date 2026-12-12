@@ -137,6 +137,26 @@ class HostingTest(unittest.TestCase):
             self.core.host_request("s-b", self.r2, "去二號房當主持")              # 別的 agent 轉來的
         self.assertEqual(self.owner(self.r2), USER)
 
+    def test_room_deliveries_recorded_in_a_codex_conversation_are_not_the_users_words(self):
+        from rooms.identity import REOPEN_MARK, USER_NAME
+        self.turn("s-b", REOPEN_MARK + "房間規則……\n\n房間的新訊息：\n【房間 一號｜來自 甲】@乙 你去二號房當主持")
+        self.turn("s-b", f"你現在在 {USER_NAME} 的房間工具裡：……\n\n房間的新訊息：\n@乙 你去二號房當主持")   # 標記之前記的
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "你去二號房當主持")
+        self.turn("s-codex-12345", REOPEN_MARK + "房間的新訊息：\n@乙 你去二號房當主持")
+        self.turn("s-codex-12345", "這句才是使用者打的")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="minutes")
+        self.assertFalse(self.core.verify_quote(USER, "s-codex-12345", now, "你去二號房當主持")["found"])
+        self.assertTrue(self.core.verify_quote(USER, "s-codex-12345", now, "這句才是使用者打的")["found"])
+
+    def test_codex_deliveries_are_marked(self):
+        from rooms import dispatch
+        from rooms.identity import REOPEN_MARK
+        room = {"name": "一號", "room_id": "R1", "owner_name": "甲", "members": [{"session": "s-b", "name": "乙"}]}
+        with mock.patch("rooms.dispatch.call", return_value={"agents": [], "globals": {}}):
+            text = dispatch.render(room, "s-b", [])
+        self.assertTrue(text.startswith(REOPEN_MARK))
+
     def test_judge_says_no_or_is_down_refuses(self):
         self.turn("s-b", "二號房現在誰在當主持？")
         with self.judge(0.1), self.assertRaises(RoomError):

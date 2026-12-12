@@ -243,6 +243,7 @@ def _last_assistant_text(transcript, tail=400_000):
 def record_turn(payload, event_name, session):
     """做法點資料集的原料：每一輪 agent 最後說的話、使用者下一次開口的原文，照時間記下來。
     要在 local.env 設 ROOMS_RECORD_TURNS=1 才記（預設不記）；開了之後所有本機 Claude 對話都記（不管在不在房間），
+    Codex 對話也一樣（它的 UserPromptSubmit hook 也接到這裡；轉送程式送進去的那一輪開頭標 REOPEN_MARK，不記），
     只存在這台機器的 <data>/turns/，之後再配對、判有沒有提做法、選了哪個。"""
     if os.environ.get("ROOMS_RECORD_TURNS", "").strip().lower() not in ("1", "on", "true", "yes"):
         return
