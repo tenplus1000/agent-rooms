@@ -358,7 +358,8 @@ def render(room, session, events):
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          maintainer_line=maintainer_line(call("GET", "/api/overview")))
     lines = [line_for(e, room["name"]) for e in events]
-    return rules + "\n\n房間的新訊息：\n" + "\n".join(lines)
+    # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
+    return REOPEN_MARK + rules + "\n\n房間的新訊息：\n" + "\n".join(lines)
 
 
 class Worker(threading.Thread):

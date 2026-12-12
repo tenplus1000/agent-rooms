@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 
 from rooms import judge
-from rooms.identity import OWNER_LABEL, USER, USER_NAME
+from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME
 
 
 def read_jsonl(path):
@@ -1341,6 +1341,14 @@ class Core:
     QUOTE_WINDOW = 600          # 引用的時間跟紀錄差這麼多秒內才算同一句
     QUOTE_MIN = 4               # 引文至少幾個字（太短的片段到處都對得上）
 
+    @staticmethod
+    def _relayed(text):
+        """對話紀錄裡「使用者」那一欄其實不是使用者開口的：別的 agent 用 cross-session 轉來的、房間叫醒送進去的
+        （開頭標 REOPEN_MARK；標記加上之前記進去的 Codex 送達，開頭是房間規則）。原話查核和主持申請都不算。"""
+        head = str(text or "").lstrip()
+        return head.startswith(("<cross-session-message", REOPEN_MARK)) or \
+            head.startswith(f"你現在在 {USER_NAME} 的房間工具裡") or "\n房間的新訊息：\n" in head
+
     def verify_quote(self, actor, session, at, text):
         """原話查核：轉述「使用者說過某句話」的人附上對話 id、時間、引文，任何已登入的成員都能來問。
         只在本機的 <data>/turns/ 裡找使用者那一輪的原文（要開 ROOMS_RECORD_TURNS 才有紀錄），
@@ -1369,7 +1377,7 @@ class Core:
                     except ValueError:
                         continue
                     if row.get("who") == "user" and str(row.get("session", "")).startswith(session) \
-                            and not str(row.get("text", "")).lstrip().startswith("<cross-session-message"):   # 別的 agent 轉來的不算使用者說的
+                            and not self._relayed(row.get("text")):      # 別的 agent 轉來的、房間送進去的，不算使用者說的
                         try:
                             row["_t"] = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
                         except (KeyError, ValueError):
@@ -1415,7 +1423,7 @@ class Core:
                         continue
                     text = str(row.get("text", ""))
                     if row.get("who") != "user" or row.get("session") != session \
-                            or text.lstrip().startswith("<cross-session-message") or want not in norm(text):
+                            or self._relayed(text) or want not in norm(text):
                         continue
                     try:
                         t = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
