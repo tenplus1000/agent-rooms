@@ -1772,11 +1772,13 @@ class Core:
             self._commit()
             return event
 
-    def record_delivery(self, session, action, detail="", light=False, notify=()):
-        """每一次叫醒、插話、延後、擋下都記一筆；light=True 時在他所在的房間亮燈。
+    def record_delivery(self, session, action, detail="", light=False, notify=(), rooms=()):
+        """每一次叫醒、插話、延後、擋下都記一筆；light=True 時在房間亮燈。
 
         notify：送不到時要讓誰知道（通常是找他的人）。會在房裡留一則「送不到」並叫醒這些人，
         不然找人的那一方只會以為對方沒回。
+        rooms：送不到的那批訊息原本在哪幾間（負責人人在別間時，叫他的訊息在他負責的那間）；
+        亮燈和「送不到」記在那幾間，不記進他人在的房。沒給就是他人在的那間。
         """
         with self.cond:
             agent = self._agent(session)
@@ -1785,16 +1787,18 @@ class Core:
             with (self.data / "deliveries.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             agent["delivery"] = {"at": row["at"], "action": action, "detail": detail}
-            if light and agent.get("room_id"):
-                self._open_thread(agent["room_id"], USER, session, f"{agent['name']}：{detail}", "delivery",
-                                  ref=action)
-            if notify and agent.get("room_id"):
-                members = self._members(agent["room_id"])
-                wake = [m for m in notify if m in members and m != session]
-                for sid in self._woken_on("delivery"):  # 多半是房間工具本身的問題，維修直接修
-                    if sid != session and sid not in wake:
-                        wake.append(sid)
-                self._emit(agent["room_id"], "delivery", session, action=action, detail=detail, wake=wake)
+            targets = [r for r in dict.fromkeys(rooms) if r in self.state["rooms"]] or \
+                ([agent["room_id"]] if agent.get("room_id") else [])
+            for k, rid in enumerate(targets):
+                if light:
+                    self._open_thread(rid, USER, session, f"{agent['name']}：{detail}", "delivery", ref=action)
+                if notify:
+                    members = self._members(rid) + [self.state["rooms"][rid].get("owner")]
+                    wake = [m for m in notify if m in members and m != session]
+                    for sid in self._woken_on("delivery") if k == 0 else ():   # 多半是房間工具本身的問題，維修直接修（叫一次就好）
+                        if sid != session and sid not in wake:
+                            wake.append(sid)
+                    self._emit(rid, "delivery", session, action=action, detail=detail, wake=wake)
             self._commit()
             return row
 

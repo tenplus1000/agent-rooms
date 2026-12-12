@@ -178,7 +178,8 @@ def make_handler(core, remote=False):
                 return core.touch(a["session"], a.get("gone") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/delivery":
                 return core.record_delivery(a["session"], a["action"], a.get("detail", ""),
-                                            a.get("light") in (True, "1", "true", 1), a.get("notify") or ())
+                                            a.get("light") in (True, "1", "true", 1), a.get("notify") or (),
+                                            rooms=a.get("rooms") or ())
             if method == "GET" and path == "/api/deliveries":
                 return core.deliveries(int(a.get("limit", 200)))
             if path == "/api/vault" and method == "POST":
