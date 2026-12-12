@@ -22,7 +22,7 @@ class VaultCore(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.core = Core(self._tmp.name)
-        self.core.register("m1", "muse", "小休")
+        self.core.register("m1", "muse", "遠端助理")
         self.core.register("m2", "claude", "別人")
 
     def tearDown(self):
@@ -37,7 +37,7 @@ class VaultCore(unittest.TestCase):
         self.assertEqual(self.core.vault_read(USER, "m1", "soul.md"), b"v2")
         self.assertEqual(self.core.vault_read(USER, "m1", "soul.md", a["version"]), b"v1")   # 舊版還在
         rows = self.core.vault_list(USER)
-        self.assertEqual([(r["agent"], r["name"], r["versions"]) for r in rows], [("小休", "soul.md", 2)])
+        self.assertEqual([(r["agent"], r["name"], r["versions"]) for r in rows], [("遠端助理", "soul.md", 2)])
 
     def test_folder_names_kept_and_cannot_escape(self):
         self.core.vault_put("m1", "memory/bank/world.md", b64(b"w"))
@@ -67,7 +67,7 @@ class RoomFolderCore(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.core = Core(self._tmp.name)
-        self.core.register("m1", "muse", "小休")
+        self.core.register("m1", "muse", "遠端助理")
         self.core.register("m2", "claude", "本機")
         self.core.add_pubkey(USER, "m1", ssh_line(Ed25519PrivateKey.generate()))   # m1 是遠端成員
         self.room = self.core.create_room(USER, "發文")["room_id"]
@@ -81,7 +81,7 @@ class RoomFolderCore(unittest.TestCase):
         b = self.core.save_file("m1", self.room, "data.csv", b64(b"c,d"))
         self.assertNotEqual(a["rel"], b["rel"])
         rows = {r["rel"]: r["by_name"] for r in self.core.room_files("m1", self.room)}
-        self.assertEqual(rows, {a["rel"]: "本機", b["rel"]: "小休"})
+        self.assertEqual(rows, {a["rel"]: "本機", b["rel"]: "遠端助理"})
 
     def test_remote_member_limited_to_safe_types_local_is_not(self):
         with self.assertRaises(RoomError):

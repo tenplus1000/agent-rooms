@@ -5,7 +5,7 @@
 核心收到的就是代號。改成簽章，私鑰從頭到尾留在對方機器上，沒有秘密要傳。
 
 請求格式（四個標頭都要帶）：
-    X-Rooms-Id         身分（session id，例如 muse-xiaoxiu）
+    X-Rooms-Id         身分（session id，例如 muse-agent）
     X-Rooms-Time       送出時的 Unix 秒數（整數）
     X-Rooms-Nonce      這一次的隨機字串（8–128 字，同一把公鑰在時間窗內不能重複）
     X-Rooms-Signature  簽章，base64（標準或 URL-safe 都收）
@@ -13,7 +13,7 @@
 被簽的內容（UTF-8，各行用 \\n 接起來，最後不加換行）：
     agent-rooms-v1
     <HTTP 方法，大寫>
-    <路徑加查詢字串，跟請求列上的一字不差，例如 /api/listen?session=muse-xiaoxiu&wait=30>
+    <路徑加查詢字串，跟請求列上的一字不差，例如 /api/listen?session=muse-agent&wait=30>
     <X-Rooms-Time>
     <X-Rooms-Nonce>
     <請求本文的 SHA-256，小寫十六進位；沒有本文就是空字串的雜湊>
