@@ -226,9 +226,10 @@ class HiddenRoomTest(unittest.TestCase):
         got = self.core.post("s-a", self.r1, "@乙 接著做")
         self.assertEqual(got["wake"], [])
         self.assertTrue(got["held"])
-        got = self.core.post(USER, self.r1, "@乙 先看這個")
+        got = self.core.post(USER, self.r1, "@乙 先看這個")              # 使用者一開口就召回
         self.assertIn("s-b", got["wake"])
-        self.core.set_hidden(USER, self.r1, False)
+        self.assertFalse(self.core.room(USER, self.r1).get("hidden"))
+        self.assertEqual([e["type"] for e in self.core.events[self.r1][-2:]], ["shown", "post"])
         self.assertIn("s-b", self.core.post("s-a", self.r1, "@乙 再來")["wake"])
 
     def test_only_user_or_globals_hide(self):

@@ -129,9 +129,9 @@ def line_for(event, room_name):
     if kind == "on":
         return head + "回到線上"
     if kind == "hidden":
-        return head + "把這間房隱藏了（暫時不用：訊息照記、不叫醒人，只有使用者開口的照送）"
+        return head + f"把這間房隱藏了（暫時不用：訊息照記、不叫醒人；{USER_NAME}在這間說話就自動召回）"
     if kind == "shown":
-        return head + "把這間房召回了"
+        return head + ("在這間說話，房間自動召回了" if event.get("auto") else "把這間房召回了")
     if kind == "owner":
         line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
         q = event.get("quote")

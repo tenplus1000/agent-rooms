@@ -461,7 +461,6 @@ try:
     check("隱藏後圖上不畫", not js(f"!!document.querySelector('#svg [data-room=\"{ra}\"]')"))
     check("隱藏記在核心", bool(next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == ra).get("hidden")))
     check("左上寫出隱藏的房間數", "隱藏的房間 1" in (js("document.getElementById('hiddenRooms').textContent") or ""))
-    call("POST", f"/api/rooms/{ra}/post", text="隱藏中有人說話", **{"as": "user"}); time.sleep(0.2)
     click(*center("#hiddenRooms")); time.sleep(0.6)
     check("隱藏的房間選單列出那間", js(f"!!document.querySelector('[data-hidden-room=\"{ra}\"]')"))
     check("選單裡是那間房的縮圖（同一套畫法）", js("document.querySelectorAll('[data-hidden-room=" + json.dumps(ra) + "] .hid-thumb polygon').length") >= 5)
@@ -472,6 +471,11 @@ try:
     js("[...document.querySelectorAll('.hid-acts button')].find(b => b.textContent === '召回').click()"); time.sleep(2.8)
     check("召回後圖上又畫出來", js(f"!!document.querySelector('#svg [data-room=\"{ra}\"]')"))
     key("Escape"); time.sleep(0.3)
+    # 使用者在隱藏的房裡說話：跟暫停一樣自動召回
+    call("POST", f"/api/rooms/{ra}/hide", hidden=1); time.sleep(2.8)
+    check("再隱藏一次", not js("!!document.querySelector('#svg [data-room=" + json.dumps(ra) + "]')"))
+    call("POST", f"/api/rooms/{ra}/post", text="隱藏中說話"); time.sleep(2.8)
+    check("在隱藏的房說話就自動召回", js("!!document.querySelector('#svg [data-room=" + json.dumps(ra) + "]')") and "隱藏的房間 0" in (js("document.getElementById('hiddenRooms').textContent") or ""))
     # 對話視窗底下的輸入框：直接在這間說話
     js(f"openWin('{ra}')"); time.sleep(1.5)
     js(f"S.wins['{ra}'].el.querySelector('.wform textarea').focus()")

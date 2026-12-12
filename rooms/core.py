@@ -191,6 +191,10 @@ class Core:
 
     def _emit(self, room_id, kind, actor, **fields):
         room = self.state["rooms"].get(room_id) or {}
+        if room.get("hidden") and actor == USER and kind == "post":
+            # 使用者在隱藏的房裡開口（直接發、對話視窗、@ 轉過去的）：跟暫停一樣，他一開口就召回
+            room.pop("hidden", None)
+            self._emit(room_id, "shown", actor, auto=True)
         if room.get("hidden") and actor != USER and fields.get("wake"):
             # 隱藏的房＝暫時不用：訊息照記，不叫醒任何人（使用者自己開口的照送）
             fields = {**fields, "wake": [], "held": True, "held_hidden": True}
@@ -582,8 +586,8 @@ class Core:
             return {"room_id": room_id, "max_hops": limit, "hops": room.get("hops", 0), "paused": bool(room.get("paused"))}
 
     def set_hidden(self, actor, room_id, hidden):
-        """隱藏房間（使用者或全域角色）：畫面上不畫，也等於暫停——房裡的訊息照記、不叫醒人，
-        只有使用者自己在那間開口的照送。召回就恢復。專屬管道不能隱藏。"""
+        """隱藏房間（使用者或全域角色）：畫面上不畫，也等於暫停——房裡的訊息照記、不叫醒人。
+        跟暫停一樣，使用者在那間一開口就自動召回（見 _emit）。專屬管道不能隱藏。"""
         with self.cond:
             room = self._room(room_id)
             if not self._admin(actor):

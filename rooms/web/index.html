@@ -234,7 +234,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 <div id="top">
   <span class="title">房間</span>
   <button id="newRoom">＋ 開房間</button>
-  <button id="hiddenRooms" title="隱藏的房間：暫時不用的房（不畫在圖上、訊息照記不叫醒人），點開可以看對話、召回">隱藏的房間</button>
+  <button id="hiddenRooms" title="隱藏的房間：暫時不用的房（不畫在圖上、訊息照記不叫醒人；你在那間說話就自動召回），點開可以看對話、召回">隱藏的房間</button>
   <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
   <span class="hint" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</span>
@@ -850,7 +850,7 @@ function msgEl(e) {
       (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
-    room_created: "開了這間房", hidden: "把這間房隱藏了（暫停中：訊息照記、不叫醒人）", shown: "把這間房召回了",
+    room_created: "開了這間房", hidden: "把這間房隱藏了（暫停中：訊息照記、不叫醒人）", shown: e.auto ? "在這間說話，房間自動召回了" : "把這間房召回了",
     gate: `把工具把關切到「${GATE[e.mode] || e.mode}」`, room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}` + (e.quote ? `（憑使用者原話〔${
       e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
@@ -993,7 +993,7 @@ function placeRoombar() {
     bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
   if (r.paused) bar.append(el("button", { text: "解除暫停", on: { click: () => act(api("POST", `/api/rooms/${r.room_id}/resume`), "解除暫停了") } }));
   bar.append(gateSwitch(r));
-  bar.append(el("button", { text: "隱藏", title: "暫時不用：不畫在圖上，訊息照記、不叫醒人（你自己在那間說的照送）；左上「隱藏的房間」可以召回",
+  bar.append(el("button", { text: "隱藏", title: "暫時不用：不畫在圖上，訊息照記、不叫醒人；你在那間說話就自動召回，或從左上「隱藏的房間」召回",
     on: { click: () => hideRoom(r, true) } }));
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
 }
@@ -1057,7 +1057,7 @@ function hiddenPanel() {
     const old = pop.querySelector(".hid-list"), keep = old ? old.scrollTop : 0;
     const list = hiddenRooms().sort((a, b) => String(b.last_at || "").localeCompare(String(a.last_at || "")));
     pop.replaceChildren(el("div", { class: "name", text: `隱藏的房間（${list.length}）` }),
-      el("div", { class: "sub", text: "暫時不用的房：不畫在圖上，訊息照記、不叫醒人（你自己在那間說的照送）。點一間看操作。" }));
+      el("div", { class: "sub", text: "暫時不用的房：不畫在圖上，訊息照記、不叫醒人；你在那間說話就會自動召回。點一間看操作。" }));
     const box = el("div", { class: "hid-list" });
     for (const r of list) {
       const online = r.members.filter(m => !m.off).length, n = unread(r);
