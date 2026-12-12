@@ -89,17 +89,12 @@ class CoreTest(unittest.TestCase):
         self.assertIn("判官的題目怎麼存", state)
         self.assertNotIn("@codex-1", state)
 
-    def test_host_of_several_rooms_gets_it_where_they_last_spoke(self):
-        # 台文主持開了幾間對唱房、自己人不在任何一間：別房用名字找他，要送到他最近講話的主房，不是最後開的那間
+    def test_host_of_a_new_room_gives_the_old_one_back(self):
+        # 一個對話只負責一間：開新房當負責人，原本負責的交還使用者；別房找他，送到新的那間
         main = self.other_room()
-        self.core.post("s-cx1", main, f"@{self.room} 想問你們判官的事")
         side = self.core.create_room(USER, "對唱一", owner="s-cx1")["room_id"]
-        self.core.move("s-cx1", "s-cx1", side)
-        self.core.move("s-cx1", "s-cx1", None)
+        self.assertEqual(self.core.state["rooms"][main]["owner"], USER)
         got = self.core.post("s-claude", self.room, "@codex-1 回你三題")
-        self.assertEqual(got["relayed"], [f"codex-1（{main}）"])
-        self.core.move("s-cx1", "s-cx1", side)                                    # 人坐在哪間就先送那間
-        got = self.core.post("s-claude", self.room, "@codex-1 再補一題")
         self.assertEqual(got["relayed"], [f"codex-1（{side}）"])
 
     def test_tools_are_registered_by_the_user_and_linked_to_rooms(self):

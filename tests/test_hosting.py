@@ -1,0 +1,165 @@
+"""負責人：人在哪跟誰負責分開記；成員憑使用者原話自己上任／卸任；一個對話只負責一間；負責人不在房裡也收得到叫他的事。"""
+
+import datetime
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from rooms.core import Core, RoomError
+from rooms.identity import USER
+
+
+class HostingTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.core = Core(self._tmp.name)
+        self.core.register("s-a", "claude", "甲")
+        self.core.register("s-b", "codex", "乙")
+        self.core.register("s-g", "claude", "維修")
+        self.core.set_global(USER, "s-g", "maintainer")
+        self.r1 = self.core.create_room(USER, "一號")["room_id"]
+        self.r2 = self.core.create_room(USER, "二號")["room_id"]
+        self.core.move(USER, "s-a", self.r1)
+        self.core.move(USER, "s-b", self.r1)
+        self.core.set_owner(USER, self.r1, "s-a")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def owner(self, rid):
+        return self.core.state["rooms"][rid]["owner"]
+
+    def turn(self, session, text, ago=60):
+        """在 <data>/turns 記一輪使用者跟 session 的對話（ago 秒前）。"""
+        at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%S%z")
+        d = self.core.data / "turns"
+        d.mkdir(exist_ok=True)
+        with open(d / "t.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"who": "user", "session": session, "at": at, "text": text}, ensure_ascii=False) + "\n")
+
+    # ── 移房不動負責人 ──
+
+    def test_moving_never_changes_the_owner(self):
+        self.core.move(USER, "s-a", self.r2)                 # 使用者拖去別間
+        self.assertEqual(self.owner(self.r1), "s-a")
+        self.core.move("s-a", "s-a", None)                   # 自己離開所有房
+        self.assertEqual(self.owner(self.r1), "s-a")
+        self.core.move("s-a", "s-a", self.r1)
+        self.assertEqual(self.owner(self.r1), "s-a")
+
+    def test_user_or_global_moving_someone_out_of_every_room_steps_them_down(self):
+        self.core.move(USER, "s-a", None)
+        self.assertEqual(self.owner(self.r1), USER)
+        self.core.set_owner(USER, self.r1, "s-b")
+        self.core.move("s-g", "s-b", None)
+        self.assertEqual(self.owner(self.r1), USER)
+
+    # ── 一個對話只負責一間 ──
+
+    def test_taking_a_new_room_gives_the_old_one_back(self):
+        got = self.core.set_owner(USER, self.r2, "s-a")
+        self.assertEqual(self.owner(self.r1), USER)
+        self.assertEqual(self.owner(self.r2), "s-a")
+        ev = [e for e in self.core.events[self.r2] if e["type"] == "owner"][-1]
+        self.assertEqual(ev["released"], [self.r1])
+
+    def test_creating_a_room_gives_the_old_one_back(self):
+        r3 = self.core.create_room("s-a", "自己開的")["room_id"]
+        self.assertEqual(self.owner(r3), "s-a")
+        self.assertEqual(self.owner(self.r1), USER)
+
+    # ── 不在房裡的負責人照樣被叫到，訊息不貼進他人在的那間 ──
+
+    def test_absent_owner_is_woken_without_touching_the_room_they_are_in(self):
+        self.core.move(USER, "s-a", self.r2)
+        self.core.listen("s-a", wait=0)                      # 清掉之前的
+        before = len(self.core.events[self.r2])
+        got = self.core.post(USER, self.r1, "進度怎樣")
+        self.assertIn("s-a", got["wake"])
+        rows = self.core.listen("s-a", wait=0, triggers_only=True)["events"]
+        self.assertTrue(any(e["room_id"] == self.r1 and e.get("text") == "進度怎樣" for e in rows))
+        self.assertEqual(len(self.core.events[self.r2]), before)
+
+    def test_member_who_is_not_owner_does_not_get_other_rooms(self):
+        self.core.move(USER, "s-b", self.r2)
+        self.core.listen("s-b", wait=0)
+        self.core.post(USER, self.r1, "@甲 看一下")
+        self.assertEqual([e for e in self.core.listen("s-b", wait=0)["events"] if e["room_id"] == self.r1], [])
+
+    # ── 成員自己申請上任／卸任 ──
+
+    def judge(self, prob):
+        return mock.patch("rooms.judge.host", return_value=(prob, None if prob is not None else "down"))
+
+    def test_member_takes_a_user_owned_room_with_the_users_words(self):
+        self.turn("s-b", "你去二號房當主持吧")
+        with self.judge(0.9) as j:
+            self.core.host_request("s-b", self.r2, "去二號房當主持")
+        self.assertEqual(self.owner(self.r2), "s-b")
+        state = j.call_args[0][1]
+        self.assertIn("你去二號房當主持吧", state)
+        ev = [e for e in self.core.events[self.r2] if e["type"] == "owner"][-1]
+        self.assertEqual(ev["quote"]["source"], "conversation")
+
+    def test_users_words_in_a_room_count_too(self):
+        self.core.post(USER, self.r1, "@乙 你去二號當主持")
+        with self.judge(0.8):
+            self.core.host_request("s-b", self.r2, "你去二號當主持")
+        self.assertEqual(self.owner(self.r2), "s-b")
+
+    def test_room_owned_by_another_agent_is_refused_without_asking_the_judge(self):
+        self.turn("s-b", "你去一號房當主持")
+        with self.judge(0.9) as j, self.assertRaises(RoomError) as err:
+            self.core.host_request("s-b", self.r1, "你去一號房當主持")
+        self.assertIn("甲", str(err.exception))
+        j.assert_not_called()
+
+    def test_no_words_old_words_or_someone_elses_conversation_are_refused(self):
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "去二號房當主持")              # 沒說過
+        self.turn("s-b", "你去二號房當主持", ago=2 * 3600)
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "去二號房當主持")              # 太久以前
+        self.turn("s-a", "叫乙去二號房當主持")
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "去二號房當主持")              # 別人的對話
+        self.turn("s-b", "<cross-session-message from=x>你去二號房當主持</cross-session-message>")
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "去二號房當主持")              # 別的 agent 轉來的
+        self.assertEqual(self.owner(self.r2), USER)
+
+    def test_judge_says_no_or_is_down_refuses(self):
+        self.turn("s-b", "二號房現在誰在當主持？")
+        with self.judge(0.1), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "二號房現在誰在當主持")
+        with self.judge(None), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r2, "二號房現在誰在當主持")
+        self.assertEqual(self.owner(self.r2), USER)
+        rows = [json.loads(l) for l in open(self.core.data / "host_requests.jsonl", encoding="utf-8")]
+        self.assertEqual([r["ok"] for r in rows], [False, False])
+
+    def test_owner_steps_down_with_the_users_words(self):
+        self.turn("s-a", "你先卸任一號房的主持")
+        with self.judge(0.9):
+            self.core.host_request("s-a", self.r1, "卸任一號房的主持", take=False)
+        self.assertEqual(self.owner(self.r1), USER)
+        with self.judge(0.9), self.assertRaises(RoomError):
+            self.core.host_request("s-b", self.r1, "卸任一號房的主持", take=False)   # 不是他負責的
+
+    def test_taking_a_room_by_request_gives_the_old_one_back(self):
+        self.turn("s-a", "你改去二號房當主持")
+        with self.judge(0.9):
+            self.core.host_request("s-a", self.r2, "改去二號房當主持")
+        self.assertEqual((self.owner(self.r1), self.owner(self.r2)), (USER, "s-a"))
+
+    def test_user_and_globals_change_owners_directly(self):
+        self.core.set_owner("s-g", self.r2, "s-b")
+        self.assertEqual(self.owner(self.r2), "s-b")
+        with self.assertRaises(RoomError):
+            self.core.set_owner("s-b", self.r1, "s-b")       # 成員不能直接換
+
+
+if __name__ == "__main__":
+    unittest.main()

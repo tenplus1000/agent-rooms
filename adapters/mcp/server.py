@@ -47,6 +47,11 @@ TOOLS = [
     tool('room_whiteboard_set', '設定白板。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
     tool('room_neighbor_boards', '讀取畫面上跟這間接上的房的白板（只能看，不能改）。', {'room_id': ROOM}),
     tool('room_hosts', '列出各房的負責人；負責人在 room_say 裡 @對方名字（或房號）會送到對方房。'),
+    tool('room_host', '自己上任或卸任某間房的負責人。一定要附使用者一小時內對你（或在房間裡）說的原話，逐字；'
+         '上任只限現在由使用者負責的房（已有別人負責會被擋），卸任只限你自己負責的房。核心查原話、判官判意思，都過才換。'
+         '一個 agent 只負責一間：上任新房時，原本負責的那間交還使用者。',
+         {'room_id': field('string', '房號，例如 R9。'), 'quote': field('string', '使用者的原話，逐字（至少 4 個字）。'),
+          'off': field('boolean', 'true 是卸任；不填或 false 是上任。')}, ('room_id', 'quote')),
     tool('room_tools', '這間房接上的本機工具：網址、repo、怎麼啟動。使用者說「房間接的那個」就是指這些。', {'room_id': ROOM}),
     tool('room_tool_map', '印出某個接上的工具的程式圖（repo 裡每個檔在做什麼、用到哪些檔），讀程式前先看。',
          {'tool_id': field('string', '工具代號，例如 K1（room_tools 列出的）。'), 'room_id': ROOM}, ('tool_id',)),
@@ -162,6 +167,9 @@ def invoke(name, arguments):
         return codemap.write(tool['id'], tool['repo'])[1]
     if name == 'room_hosts':
         return http('GET', '/api/hosts', **actor)
+    if name == 'room_host':
+        room_id = urllib.parse.quote(params['room_id'], safe='')
+        return http('POST', f'/api/rooms/{room_id}/host', quote=params.get('quote', ''), take=not params.get('off'), **actor)
     if name == 'room_calendar':
         return http('GET', '/api/calendar', **actor)
     if name == 'room_calendar_add':

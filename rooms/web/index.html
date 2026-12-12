@@ -435,7 +435,10 @@ function drawRoom(svg, overlay, r, [px, py]) {
   const seated = r.members.some(m => m.session === r.owner);
   g.append(el("ellipse", { cx: sx, cy: sy, rx: 24, ry: 13, fill: seated ? "rgba(240,183,47,0.04)" : "rgba(240,183,47,0.08)",
     stroke: seated ? "none" : "var(--warn)", "stroke-dasharray": "3 3", "data-seat": r.room_id }));
-  if (!seated) g.append(el("text", { x: sx, y: sy + 4, class: "room-sub", "text-anchor": "middle", fill: "var(--warn)", text: "★ " + OWNER(), "pointer-events": "none" }));
+  // 負責人暫時去了別間：★ 空著，寫他在哪（叫他的訊息照樣送得到）
+  const away = !seated && r.owner !== S.ov.user.id ? agentBy(r.owner) : null;
+  if (!seated) g.append(el("text", { x: sx, y: sy + 4, class: "room-sub", "text-anchor": "middle", fill: "var(--warn)", "pointer-events": "none",
+    text: away ? `★ ${r.owner_name}（${away.room_id ? "在 " + away.room_id : "房外"}）` : "★ " + OWNER() }));
   // 前面兩面牆（透明）
   g.append(el("polygon", { points: pts([[0,D,0],[W,D,0],[W,D,H],[0,D,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none" }));
   g.append(el("polygon", { points: pts([[W,0,0],[W,D,0],[W,D,H],[W,0,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none" }));
@@ -1124,12 +1127,16 @@ function startDotDrag(e, m, room) {
     const target = seat ? seat.getAttribute("data-seat") : cube ? cube.getAttribute("data-room") : null;
     const from = room ? room.room_id : null;
     const wasOwner = room && room.owner === m.session;
+    // 移房跟換負責人分開：拖到別間只是移房（負責人身分留著，叫他的訊息照樣送到）；
+    // 拖上 ★ 是上任；從 ★ 拖回同一間的地板是卸任；拖回上方欄（不在任何房）由核心一併卸任
+    const stepDown = wasOwner && target === from && !seat;
     try {
       if (target !== from) await api("POST", "/api/move", { session: m.session, room_id: target || "" });
       if (seat) await api("POST", `/api/rooms/${target}/owner`, { session: m.session });
-      else if (wasOwner) await api("POST", `/api/rooms/${from}/owner`, { session: S.ov.user.id });   // 拖離 ★：卸任
-      toast(seat ? `${m.name} 當 ${target} 的${OWNER()}` : wasOwner && target === from ? `${m.name} 卸下${OWNER()}`
-            : target ? `${m.name} 移到 ${target}` : `${m.name} 離開房間`);
+      else if (stepDown) await api("POST", `/api/rooms/${from}/owner`, { session: S.ov.user.id });
+      toast(seat ? `${m.name} 當 ${target} 的${OWNER()}` : stepDown ? `${m.name} 卸下${OWNER()}`
+            : target ? `${m.name} 移到 ${target}` + (wasOwner ? `（還是 ${from} 的${OWNER()}）` : "")
+            : `${m.name} 離開房間` + (wasOwner ? `，卸下 ${from} 的${OWNER()}` : ""));
     } catch (err) { toast(err.message); }
     refresh();
   };

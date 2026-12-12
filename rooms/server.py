@@ -221,6 +221,9 @@ def make_handler(core, remote=False):
                     return core.set_room_pos(actor, room_id, a["x"], a["y"])
                 if sub == "owner" and method == "POST":
                     return core.set_owner(actor, room_id, a["session"])
+                if sub == "host" and method == "POST":
+                    return core.host_request(actor, room_id, a.get("quote", ""),
+                                             take=a.get("take", True) not in (False, 0, "0", "false"))
                 if sub == "delete" and method == "POST":
                     return core.delete_room(actor, room_id, evict=a.get("evict") in (True, 1, "1", "true"))
                 if sub == "hops" and method == "POST":

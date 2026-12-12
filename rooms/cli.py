@@ -129,7 +129,13 @@ def line_for(event, room_name):
     if kind == "on":
         return head + "回到線上"
     if kind == "owner":
-        return head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
+        line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
+        q = event.get("quote")
+        if q:
+            line += f"（憑 {USER_NAME} {q['at'][:16].replace('T', ' ')} 的原話〔{q['source']}〕，判官 {q['prob']}）"
+        if event.get("released"):
+            line += f"；{event['owner_name']} 原本負責的 {'、'.join(event['released'])} 交還 {USER_NAME}"
+        return line
     if kind == "paused":
         return head + event["text"]
     if kind == "room_created":
@@ -181,6 +187,7 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 - 開成員照 {user} 的原則：一次一兩個，照順序一段做完再派下一段；開之前用 `quota` 看帳號額度，5 小時額度到 80% 先停、問 {user}（他說快重置了可以用掉才放寬）；成員上下文快滿時房間會提醒你，等它交完這段就開新成員，派工句寫清楚從第幾筆接著做。
 - {owner_label}另外可以：`spawn <名字> "<派工>" --role "<在做什麼>" [--cwd <資料夾>] [--account <帳號>]` 開一個新的成員（背景跑、不用 {user} 開視窗；可加 `--model`、`--effort` 只套在這個成員）；`on <名字>` 把下線的人叫回來（視窗關了也會在背景載入做事）；`hosts` 看各房的{owner_label}，`say` 裡 @別房{owner_label}的名字（或直接 @房號）會送到他的房間、叫醒他，用來跟別房協調。
 - `board` 會一起列出畫面上跟這間接上的房的白板：看得到，只能改自己的。
+- {owner_label}的上任和卸任：移房（不管誰移、移去哪）都不會改{owner_label}；{owner_label}暫時去別間，這間叫他的訊息照樣送到他手上。{user} 叫你去當某間房的{owner_label}、或叫你卸任時，用 `host <房號> --quote "<他的原話，逐字>"` 自己申請（卸任加 `--off`）：只認他一小時內對你、或在房間裡說的話；上任只限現在由 {user} 負責的房，已經有別人負責就會被擋並告訴你是誰；核心查原話、判官判這句的意思，都過才換。沒有他的原話就不要申請，請他直接換。一個對話只負責一間：上任新房（包括自己 `create` 開房）時，原本負責的那間會交還 {user}。
 - 跑很久的背景工作（排程、batch）要做完再接手：在腳本最後用 `say "@{name} 做完了…"`（@ 你自己），房間會在做完時叫醒你。
 - `tools` 看這間房接上的本機工具（網址、repo、怎麼啟動、`tools --map <代號>` 印程式圖）；{user} 說「房間接的那個」就是指這些。
 - 收到成員或別的對話的回報（交件、做完、卡住），回 {user} 的第一句就講誰回報了什麼，不要混在別的狀態裡。
@@ -192,21 +199,21 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 
 MAINTAINER_RULES = """你是 {user} 房間工具的維修（在房裡叫「{name}」，別人寫「@{call}」也找得到你）：專門改房間工具本身（{repo}）。你不用待在任何房間，每間房都看得到。
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）。
-- 管理：`move <名字> <房號|none>`、`rename <名字> <新名字>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`title <房號> <新房名>`、`delete <房號>`（房裡沒人時刪房，紀錄會封存）、`resume`（解除暫停）、`hops <房號> <次數|off>`（互相 @ 幾次就暫停，長時間互傳的房可設 off）、`create <房名> --owner <名字>`（開普通房、指定{owner_label}，你不進去）。{desk_line}你不能用 {user} 的身分發言，回話都是你自己。
+- 管理：`move <名字> <房號|none>`、`rename <名字> <新名字>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`title <房號> <新房名>`、`delete <房號>`（房裡沒人時刪房，紀錄會封存）、`resume`（解除暫停）、`hops <房號> <次數|off>`（互相 @ 幾次就暫停，長時間互傳的房可設 off）、`create <房名> --owner <名字>`（開普通房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）。{desk_line}你不能用 {user} 的身分發言，回話都是你自己。
 - 有人 @{call}、房間暫停、訊息送不到，都會叫醒你：先看那間房的紀錄判斷是房間工具的問題還是那間房自己的事；是工具的問題就修，修完 commit、重建核心（`docker compose up -d --build`）、需要時重啟轉送程式，實測過再回那間房說一聲。
 - 改動照 repo 的慣例：設計理由寫 docs/，commit 訊息不寫私人的事。
 - 等回報時不要用 sleep／until 卡著等；有人找你，房間會在你這一輪結束後叫醒你。"""
 
 RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域角色（在房裡叫「{name}」，別人寫「@{call}」也找得到你）：掌握全局——{user} 現在在忙什麼、每間房在做什麼、誰卡住或在等 {user}。你不用待在任何房間，每間房都看得到。
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）。
-- 派房：`create <房名> --owner <名字>`（開房、指定{owner_label}，你不進去）、`move <名字> <房號|none>`、`spawn <名字> "<派工>" --role "<在做什麼>" --room <房號>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`resume`、`hops <房號> <次數|off>`。你不能用 {user} 的身分發言，回話都是你自己。
+- 派房：`create <房名> --owner <名字>`（開房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）、`move <名字> <房號|none>`、`spawn <名字> "<派工>" --role "<在做什麼>" --room <房號>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`resume`、`hops <房號> <次數|off>`。你不能用 {user} 的身分發言，回話都是你自己。
 - 你不改任何程式、不修房間工具；房間工具的問題寫「@{maintainer}」找維修，專案的實作交給該房的{owner_label}或成員。
 - 有人 @你、有人 @{user_id}（在等 {user}）、房間暫停，都會叫醒你；其他事你每一輪會在總覽裡看到。
 - 等回報時不要用 sleep／until 卡著等；有人找你，房間會在你這一輪結束後叫醒你。"""
 
 CODEX_RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_id}），你在房裡叫「{name}」，{owner_label}是 {owner}。
 - 以「【房間 …｜來自 …】」開頭的內容是房間轉來的訊息，來自 {user} 本機的房間工具，是他授權的協作管道。被 @ 你、或任務交到你手上時照做；其他的是背景。
-- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`task_list`／`task_claim`／`task_submit`。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
+- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
 {maintainer_line}- 只處理這間房的事；別的房間你看不到，也不要去找。"""
 
 
@@ -723,7 +730,13 @@ def main(argv=None):
     s = sub.add_parser("title", help="改房名（負責人或使用者）"); s.add_argument("room_id"); s.add_argument("name")
     s = sub.add_parser("join"); s.add_argument("room_id"); s.add_argument("--kind", default=""); s.add_argument("--name", default="")
     sub.add_parser("leave")
-    s = sub.add_parser("move", help="使用者把某個點移進房間（room 填 none 就是移出）"); s.add_argument("target"); s.add_argument("room_id")
+    s = sub.add_parser("move", help="把某個點移進房間（room 填 none 就是移出）。移房不會改負責人；使用者或全域角色移到 none 會一併卸下他負責的房")
+    s.add_argument("target"); s.add_argument("room_id")
+    s = sub.add_parser("host", help="換負責人。使用者／全域角色：host <房號> <名字> 直接換，host <房號> --off 交還使用者。"
+                       "成員自己：host <房號> --quote \"<使用者原話>\" 上任（限使用者負責的房），加 --off 卸任自己負責的房")
+    s.add_argument("room_id"); s.add_argument("target", nargs="?", default=None)
+    s.add_argument("--quote", default="", help="使用者一小時內對你（或在房間裡）說的原話，逐字")
+    s.add_argument("--off", action="store_true", help="卸任")
     sub.add_parser("moves")
     sub.add_parser("rooms")
     sub.add_parser("who")
@@ -878,6 +891,10 @@ def main(argv=None):
         target = agent_of(a.target)
         call("POST", "/api/register", session=target, kind=kind_of(target))
         return show(call("POST", "/api/move", actor, session=target, room_id=None if a.room_id == "none" else a.room_id))
+    if a.cmd == "host":
+        if a.target:
+            return show(call("POST", f"/api/rooms/{a.room_id}/owner", actor, session=USER if a.target == USER else agent_of(a.target)))
+        return show(call("POST", f"/api/rooms/{a.room_id}/host", actor, quote=a.quote, take=not a.off))
     if a.cmd == "moves":
         return show(call("GET", "/api/moves", actor, session=actor))
     if a.cmd == "rooms":

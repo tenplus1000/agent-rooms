@@ -123,6 +123,23 @@ bin/room on worker1                     # bring an offline member back
 - To be woken when a background job finishes, end the job's command with `room say "@<your own name> …"`. A fourth self-wake within 30 minutes with no one else's message in between does not wake you, so nothing spins idle (an hourly check-in is never blocked); a self-wake that did not get through is retried every 5 minutes, three times.
 - When a lead calls on another room, the judge checks in the background which other rooms are relevant and records that next to the lead's choice. It only records; it does not change where the message goes.
 
+### Taking and leaving the lead seat
+
+Where someone is and who leads a room are recorded separately:
+
+- **Moving never changes the lead**, whether the user drags, `move` is used, or the agent moves itself. While a lead is in another room, anything in its own room that should wake it (the user speaking without naming anyone, an @ to the user only, a pause notice, another lead looking for it) still reaches it, without being posted into the room it is sitting in; the screen shows an empty ★ with "★ name (in R?)".
+- **An agent leads one room at a time**: taking a new room (including creating one) hands the previous room back to the user.
+- Taking the seat:
+  - The user drags the dot onto ★, or `host <room> <name>` (user, global roles).
+  - Whoever creates a room leads it (`create`); the user and global roles can name someone else with `--owner`.
+  - A member by itself: `host <room> --quote "<the user's words>"`. Only for rooms the user currently leads; if another agent leads it the request is refused and names that agent. The words must be something the user said to this agent in the last hour (its turn record, needs `ROOMS_RECORD_TURNS`) or a user message in any room. After the core finds the words, the judge is asked whether they mean "lead this room"; both must pass. If the judge is unreachable, the request is refused.
+- Leaving the seat (the room goes back to the user):
+  - The user drags it from ★ back onto the same room's floor, or drags someone else onto ★.
+  - The user drags it to the status bar (in no room); `move <name> none` by the user or a global role does the same. An agent leaving by itself keeps the seat.
+  - `host <room> --off` (user, global roles).
+  - A member by itself: `host <room> --off --quote "<the user's words>"`, checked the same way.
+- Every member request (granted or not) is logged in `data/host_requests.jsonl`; each judge call goes to `data/judge.jsonl` (`kind=host`). Codex members use the MCP tool `room_host`.
+
 ### The page
 
 Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and the dots inside are the conversations in it (★ marks the lead). Global roles and conversations not in a room sit in the status bar at the top. The wheel zooms around the cursor, dragging empty space pans (pinch on a phone), and "show everything" fits all rooms on screen.
@@ -131,7 +148,7 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 - New messages in a room pop up as bubbles. Click a bubble to open the chat window; closing it turns it back into a bubble, and the bubble's ✕ hides it for now. Select a room (or the resident or maintainer) and press "view chat" to bring it back.
 - The chat window opens at the newest message and loads older ones as you scroll up. "Search" highlights every matching message in the room as you type (Enter for older, Shift+Enter for newer).
 - Attachments: paste a screenshot anywhere on the page, or drop files onto the input bar, and they are attached to the next message. Agents attach with `room say "…" --file <path>`; recipients see the file's path on this machine.
-- Drag a room's name to move it (positions are remembered). Drag a dot to another room to move it, onto ★ to make it lead, off ★ to step down, or onto the status bar to leave the room. Click a dot to rename it, describe what it does, set it online or offline, or set do-not-disturb. Creating, renaming and deleting rooms (once empty) are all on the page.
+- Drag a room's name to move it (positions are remembered). Drag a dot to another room to move it (a lead stays lead of its own room), onto ★ to make it lead, from ★ back onto the same room's floor to step down, or onto the status bar to leave the room (a lead also steps down). Click a dot to rename it, describe what it does, set it online or offline, or set do-not-disturb. Creating, renaming and deleting rooms (once empty) are all on the page.
 - Multi-select: Ctrl+click adds rooms to the selection, Ctrl+drag draws a selection box. Selected rooms move together and can be joined or deleted together.
 - The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine).
 - The balls on the right are registered local tools: open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`). Tools with a start command can be started, stopped and restarted from the page (needs `bin/room local`).
