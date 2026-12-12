@@ -146,6 +146,18 @@ class UploadedTurns(Remote):
         self.core.turn_put("m1", "好，我這就去 R9 當主持", msg_id="r-1", who="agent")
         self.assertIsNone(self.core._recent_user_words("m1", "去 R9 當主持"))
 
+    def test_uploaded_words_can_back_a_lead_request_and_are_labelled(self):
+        from unittest import mock
+        from rooms import cli
+        self.core.add_pubkey(USER, "m1", ssh_line(self.priv))
+        room = self.core.create_room(USER, "發文")["room_id"]
+        self.core.turn_put("m1", "你去發文房當主持", msg_id="u-1")
+        with mock.patch("rooms.judge.host", return_value=(0.9, None)):
+            self.core.host_request("m1", room, "你去發文房當主持")
+        ev = [e for e in self.core.events[room] if e["type"] == "owner"][-1]
+        self.assertEqual(ev["quote"]["source"], "uploaded")
+        self.assertIn("對方上傳的紀錄", cli.line_for(ev, "發文"))
+
     def test_local_agents_cannot_upload(self):
         self.core.register("m9", "claude", "本機")
         from rooms.core import RoomError
