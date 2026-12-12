@@ -182,6 +182,8 @@ def make_handler(core, remote=False):
                                             rooms=a.get("rooms") or ())
             if method == "GET" and path == "/api/deliveries":
                 return core.deliveries(int(a.get("limit", 200)))
+            if path == "/api/turns" and method == "POST":
+                return core.turn_put(actor, a.get("text", ""), a.get("said_at", ""), a.get("msg_id", ""))
             if path == "/api/vault" and method == "POST":
                 return core.vault_put(actor, a.get("name", ""), a.get("data", ""))
             if path.startswith("/api/vault"):
