@@ -132,7 +132,8 @@ def line_for(event, room_name):
         line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
         q = event.get("quote")
         if q:
-            line += f"（憑 {USER_NAME} {local_time(q['at'])} 的原話〔{q['source']}〕，判官 {q['prob']}）"
+            where = {"conversation": "對話紀錄", "uploaded": "對方上傳的紀錄，未經本機驗證"}.get(q["source"], f"房間 {q['source']}")
+            line += f"（憑 {USER_NAME} {local_time(q['at'])} 的原話〔{where}〕，判官 {q['prob']}）"
         if event.get("released"):
             line += f"；{event['owner_name']} 原本負責的 {'、'.join(event['released'])} 交還 {USER_NAME}"
         return line

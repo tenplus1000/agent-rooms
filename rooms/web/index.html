@@ -784,7 +784,8 @@ function msgEl(e) {
       (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
-    room_created: "開了這間房", room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}`,
+    room_created: "開了這間房", room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}` + (e.quote ? `（憑使用者原話〔${
+      e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
     notice: e.text, tool_linked: `把本機工具 ${e.tool_name} 接到這間房`, tool_unlinked: `把本機工具 ${e.tool_name} 從這間房拿掉`,
     paused: e.text, delivery: `〔送不到〕${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
