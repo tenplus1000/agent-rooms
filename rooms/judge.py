@@ -223,3 +223,48 @@ def relay_rooms(log_path, state, rooms, meta):
     except OSError:
         pass
     return probs, error
+
+
+# 成員自己申請上任／卸任負責人：原話查核只證明使用者講過這句，這句是不是「要他當（或不當）那間房的負責人」由這題判。
+# 17 組只差一處的配對驗過（當主持／進房看看、去幫忙；@他／@別人；回去當主持／回去；帶他們做／跟他們一起做；別當主持／去別間幫忙；卸任／休息）：該過最低 0.53、該擋最高 0.26。
+HOST_TAKE = "{user} 這段話是不是明確要「{x}」本人當房間「{room}」（{rid}）的主持？主持是負責那間房、帶房裡成員做事的角色。只叫他進那間房、去幫忙、去看看，叫別人當主持，或只是提到、問起那間房，都不算。"
+HOST_DROP = "{user} 這段話是不是明確要「{x}」本人不再當房間「{room}」（{rid}）的主持？只叫他離開那間房、去別間幫忙或忙別的、沒說不當主持，或只是提到、問起那間房，都不算。"
+HOST_THRESHOLD = 0.5
+
+
+def host_state(speaker, x, where, said, hosting):
+    """where：這段話在哪說的；hosting：x 現在負責哪間（沒有就空字串）。"""
+    lines = [f"「{x}」是房間工具裡的一個 AI 對話。" + (f"他現在是{hosting}的主持。" if hosting else "他現在沒有負責任何房間。"),
+             "", f"{speaker} 在{where}說了這段話（訊息裡的 @名字 是他點名的對象）：", f"「{said}」"]
+    return "\n".join(lines)
+
+
+def host(log_path, state, x, room, rid, take):
+    """回 (機率, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
+    q = (HOST_TAKE if take else HOST_DROP).format(user=USER_NAME, x=x, room=room, rid=rid)
+    questions = {"host": {"type": "noul", "instructions": q}}
+    model = os.environ.get("ROOMS_JUDGE_MODEL", "").strip() or MODEL
+    row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": "host",
+           "take": take, "room_id": rid, "requested_model": model, "state": state, "questions": questions}
+    started = time.time()
+    prob, error = None, None
+    try:
+        headers = {"Content-Type": "application/json"}
+        if _key() and "openrouter.ai" in _url():
+            headers["Authorization"] = f"Bearer {_key()}"
+        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+            got = json.loads(resp.read().decode("utf-8"))
+        prob = float(got["answers"]["host"]["noul"])
+        row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
+    except Exception as exc:          # 叫不到就擋：換負責人等得起，不能放錯
+        error = f"{type(exc).__name__}: {exc}"
+        row["error"] = error
+    row["elapsed"] = round(time.time() - started, 2)
+    try:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return prob, error

@@ -349,8 +349,8 @@ class WakeTest(unittest.TestCase):
         with self.assertRaises(Exception):
             self.core.set_owner("s-b", self.room, "s-b")                    # 成員不能自己當主持
         self.core.register("s-x", "codex", "外人")
-        with self.assertRaises(Exception):
-            self.core.set_owner(USER, self.room, "s-x")                     # 不在房裡
+        self.core.set_owner(USER, self.room, "s-x")                          # 人在哪跟誰負責分開記：不在房裡也能當
+        self.assertEqual(self.core.room(USER, self.room)["owner"], "s-x")
 
     def test_resume_clears_the_pause(self):
         self.pause()

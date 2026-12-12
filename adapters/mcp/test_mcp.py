@@ -15,7 +15,7 @@ import urllib.request
 REPO = Path(__file__).resolve().parents[2]
 EXPECTED = {
     'room_join', 'room_leave', 'room_who', 'room_read', 'room_say',
-    'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
+    'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_host', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
     'room_moves', 'room_calendar', 'room_calendar_add', 'room_calendar_remove', 'room_dnd', 'task_new', 'task_list', 'task_claim', 'task_submit',
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
 }
@@ -130,7 +130,7 @@ def main():
         assert init['capabilities'] == {'tools': {'listChanged': False}}
         client.write({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
         listed = client.rpc('tools/list')['tools']
-        assert len(listed) == 27 and {tool['name'] for tool in listed} == EXPECTED
+        assert len(listed) == 28 and {tool['name'] for tool in listed} == EXPECTED
         for tool in listed:
             assert 'session' in tool['inputSchema']['required']
             assert 'as' not in tool['inputSchema']['properties']
@@ -166,6 +166,7 @@ def main():
         assert client.tool('room_whiteboard_get', 'mcp-b', room_id=room_id) == '白板\nMCP'
         assert client.tool('room_neighbor_boards') == []          # 沒有接上的房
         assert any(h['room_id'] == room_id for h in client.tool('room_hosts'))
+        assert client.tool('room_host', 'mcp-b', fail=True, room_id=room_id, quote='沒有人說過這句話')   # 沒有使用者的原話：擋
         # 使用者登記一個本機工具、接到這間房：成員看得到它和它的程式圖
         def as_user(path, **body):
             req = urllib.request.Request(base_url + path, data=json.dumps(dict(body, **{'as': 'user'})).encode(),

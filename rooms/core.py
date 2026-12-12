@@ -330,6 +330,10 @@ class Core:
                 self.state["rooms"][room_id]["pos"] = pos
             self.events[room_id] = []
             self._emit(room_id, "room_created", actor, name=name.strip())
+            new_owner = owner or actor
+            if new_owner != USER:
+                # 一個 agent 只負責一間：開新房當負責人，原本負責的那間交還使用者
+                self.state["rooms"][room_id]["released"] = self._release_hosting(actor, new_owner, keep=room_id)
             self._commit()
             return dict(self.state["rooms"][room_id])
 
@@ -475,19 +479,43 @@ class Core:
             return [dict(t) for t in self.state.get("tools", {}).values() if room_id in t.get("rooms", [])]
 
     def set_owner(self, actor, room_id, session):
-        """換負責人：使用者或全域角色；新的負責人要在房裡。"""
+        """換負責人：使用者或全域角色直接換（成員自己要走 host_request）。
+
+        人在哪跟誰是負責人分開記：負責人可以暫時不在房裡，叫他的事照樣送得到（見 pending）。
+        一個 agent 只負責一間：上任這間，他原本負責的那間交還使用者。"""
         with self.cond:
             if not self._admin(actor):
-                raise RoomError("只有使用者或全域角色能換負責人", 403)
+                raise RoomError(f"只有{USER_NAME}或全域角色能直接換{OWNER_LABEL}；"
+                                f"成員自己要上任／卸任，用 host（附 {USER_NAME} 的原話）", 403)
             room = self._room(room_id)
-            if session != USER and session not in self._members(room_id):
-                raise RoomError(f"{self.name_of(session)} 不在這間房，先把他移進來")
-            before = room["owner"]
-            room["owner"] = session
-            self._emit(room_id, "owner", actor, owner=session, owner_name=self.name_of(session),
-                       before_name=self.name_of(before), wake=[session] if session not in (actor, USER) else [])
+            if room.get("desk"):
+                raise RoomError("專屬管道的負責人跟著全域角色走，不能換")
+            if session != USER:
+                self._agent(session)
+            self._assign_owner(actor, room_id, session)
             self._commit()
             return self._room_view(room_id)
+
+    def _assign_owner(self, actor, room_id, session, **extra):
+        """換負責人並記事件（拿著鎖時呼叫）。session 是 agent 時，他其他負責的房交還使用者。"""
+        room = self.state["rooms"][room_id]
+        before = room["owner"]
+        released = self._release_hosting(actor, session, keep=room_id) if session != USER else []
+        room["owner"] = session
+        wake = [s for s in (session, before) if s not in (actor, USER) and s in self.state["agents"]]
+        self._emit(room_id, "owner", actor, owner=session, owner_name=self.name_of(session),
+                   before_name=self.name_of(before), released=released, wake=list(dict.fromkeys(wake)), **extra)
+
+    def _release_hosting(self, actor, session, keep=None):
+        """session 負責的房（keep 那間除外、專屬管道除外）交還使用者，回房號清單（拿著鎖時呼叫）。"""
+        released = []
+        for rid, r in self.state["rooms"].items():
+            if rid != keep and not r.get("desk") and r.get("owner") == session and session != USER:
+                r["owner"] = USER
+                self._emit(rid, "owner", actor, owner=USER, owner_name=self.name_of(USER),
+                           before_name=self.name_of(session), wake=[])
+                released.append(rid)
+        return released
 
     def _adopt_desks(self):
         """專屬管道跟著角色走：持有人已經不是全域角色的那間，交給現在同一種角色的人。
@@ -599,6 +627,9 @@ class Core:
                 self._answered(before, session, "離開房間")
                 self._emit(before, "leave", session)
             agent["room_id"] = room_id
+            if room_id is None and actor != session and self._admin(actor):
+                # 使用者（或全域角色）把人移出所有房間、放回上方欄：同時卸下他負責的房
+                self._release_hosting(actor, session)
             if room_id:
                 if room_id not in agent["cursor"] and (agent.get("headless") or {}).get("spawned"):
                     # 房間臨時開的背景成員只需要接下來的派工；把整間房的舊對話塞進
@@ -1129,6 +1160,8 @@ class Core:
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
             self._answered(room_id, actor, "發言")
             members = [m for m in self._members(room_id) if m != actor]
+            # 這間的負責人（agent；人在不在房裡都算）。使用者自己負責的房沒有
+            host = room["owner"] if room["owner"] in self.state["agents"] and room["owner"] != USER else None
             everyone = any(n.lower() in EVERYONE for n in MENTION.findall(text))
             wake = [m for m in members if everyone or m in mentions]
             for m in members:
@@ -1157,8 +1190,8 @@ class Core:
             if actor == USER:
                 room["hops"] = 0
                 room["paused"] = False
-                if not mentions and not everyone and room["owner"] in members:
-                    wake.append(room["owner"])       # 使用者沒點名就是對負責人說
+                if not mentions and not everyone and host:
+                    wake.append(host)                # 使用者沒點名就是對負責人說（他暫時在別間也叫得到）
                 elif not mentions and not everyone and not desk:
                     # 負責人不在房裡（例如使用者自己開的房）：判官判過就照判官，叫不到就叫房裡還在線上的人
                     if judged and judged.get("probs") is not None:
@@ -1171,10 +1204,10 @@ class Core:
                     # 判官判過：被 @ 的照叫，其他人過門檻的也叫（例如派工的人、事情會碰到的人）
                     wake += [m for m in members if m not in wake
                              and judged["probs"].get(self.name_of(m), 0) >= judge.THRESHOLD]
-                elif not named and not everyone and USER not in mentions and room["owner"] in members:
-                    wake.append(room["owner"])       # 判官叫不到：退回對負責人說，不然負責人看不到
-                if USER in mentions and not named and room["owner"] in members and room["owner"] not in wake:
-                    wake.append(room["owner"])       # 只 @使用者：使用者不在房裡，要靠負責人轉給他
+                elif not named and not everyone and USER not in mentions and host and host != actor:
+                    wake.append(host)                # 判官叫不到：退回對負責人說，不然負責人看不到
+                if USER in mentions and not named and host and host != actor and host not in wake:
+                    wake.append(host)                # 只 @使用者：使用者不在房裡，要靠負責人轉給他
             if USER in mentions:                     # 等使用者的事：常駐型代理要知道
                 wake += [sid for sid in self._woken_on("user") if sid != actor and sid not in wake]
             just_paused = False
@@ -1205,10 +1238,10 @@ class Core:
                                  held=False, via=room_id)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
                 relayed.append(f"{self.name_of(target)}（{other}）")
-            if just_paused and (room["owner"] in members or self._woken_on("paused")):
+            if just_paused and (host or self._woken_on("paused")):
                 # 負責人要知道房間停了（發話的人收到的 notice 不會轉告別人），由他告訴使用者；只叫這一次
                 self._emit(room_id, "paused", actor, text=paused_text(limit),
-                           wake=[w for w in [room["owner"]] + self._woken_on("paused") if w])
+                           wake=[w for w in [host] + self._woken_on("paused") if w])
             self._commit()
             if relayed:
                 event = dict(event, relayed=relayed)
@@ -1363,6 +1396,108 @@ class Core:
         with open(self.data / "quote_checks.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(log, ensure_ascii=False) + "\n")
         return result
+
+    HOST_MAX_AGE = 3600         # 成員申請上任／卸任：附的原話要是使用者這麼多秒內說的
+
+    def _recent_user_words(self, session, quote):
+        """使用者最近 HOST_MAX_AGE 秒內、含這段原話（空白不計）的一句：先找他跟 session 自己的對話，
+        再找他在任何一間房裡的發言。回 {"where", "said", "at", "source"}，最新的那句；找不到回 None。"""
+        norm = lambda t: re.sub(r"\s+", "", t or "")
+        want = norm(quote)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        found = []
+        for path in sorted((self.data / "turns").glob("*.jsonl")):
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    text = str(row.get("text", ""))
+                    if row.get("who") != "user" or row.get("session") != session \
+                            or text.lstrip().startswith("<cross-session-message") or want not in norm(text):
+                        continue
+                    try:
+                        t = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
+                    except (KeyError, ValueError):
+                        continue
+                    if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
+                        found.append({"t": t, "at": row["at"], "said": text, "source": "conversation",
+                                      "where": f"跟「{self.name_of(session)}」的對話裡"})
+        with self.cond:
+            for rid, events in self.events.items():
+                for e in events:
+                    if e["type"] != "post" or e["from"] != USER or want not in norm(e.get("text")):
+                        continue
+                    t = datetime.datetime.fromisoformat(e["at"])
+                    if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
+                        name = self.state["rooms"].get(rid, {}).get("name", rid)
+                        found.append({"t": t, "at": e["at"], "said": e["text"], "source": f"{rid}#{e['seq']}",
+                                      "where": f"房間「{name}」（{rid}）裡"})
+        if not found:
+            return None
+        hit = max(found, key=lambda f: f["t"])
+        hit.pop("t")
+        return hit
+
+    def host_request(self, actor, room_id, quote, take=True):
+        """成員自己上任（take）或卸任某間房的負責人，要附使用者的原話。
+
+        上任：那間現在要是使用者負責的（已經有別的 agent 負責就直接擋，告訴他是誰）。
+        卸任：他要是那間的負責人。
+        兩種都要：原話是使用者 HOST_MAX_AGE 內說的（他跟這個成員的對話，或任何一間房裡的發言），
+        而且判官判這段話的意思就是要他上任／卸任這間。判官叫不到就擋。
+        使用者或全域角色不用走這條，直接 set_owner。每次申請記在 <data>/host_requests.jsonl。"""
+        quote = (quote or "").strip()
+        with self.cond:
+            if actor == USER or self._admin(actor):
+                return self.set_owner(actor, room_id, actor if take else USER)
+            me = self._agent(actor)
+            room = self._room(room_id)
+            if room.get("desk"):
+                raise RoomError("專屬管道的負責人跟著全域角色走，不能申請")
+            owner = room["owner"]
+            if take and owner == actor:
+                raise RoomError(f"你已經是 {room_id} 的{OWNER_LABEL}")
+            if take and owner != USER:
+                raise RoomError(f"{room_id} 已經由 {self.name_of(owner)} 負責；要換人只能由 {USER_NAME} 或全域角色換", 409)
+            if not take and owner != actor:
+                raise RoomError(f"你不是 {room_id} 的{OWNER_LABEL}（現在是 {self.name_of(owner)}）", 409)
+            hosting = [f"房間「{r['name']}」（{rid}）" for rid, r in self.state["rooms"].items()
+                       if r.get("owner") == actor and not r.get("desk")]
+            name, room_name = me["name"], room["name"]
+        log = {"at": _now(), "by": actor, "room_id": room_id, "take": take, "quote": quote[:200]}
+
+        def refuse(msg, status, **more):
+            log.update(ok=False, reason=msg, **more)
+            with open(self.data / "host_requests.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(log, ensure_ascii=False) + "\n")
+            raise RoomError(msg, status)
+
+        if len(re.sub(r"\s+", "", quote)) < self.QUOTE_MIN:
+            refuse(f"要附 {USER_NAME} 的原話（逐字，至少 {self.QUOTE_MIN} 個字）", 400)
+        hit = self._recent_user_words(actor, quote)
+        if not hit:
+            refuse(f"查不到 {USER_NAME} 在 {self.HOST_MAX_AGE // 60} 分鐘內說過這句（找的是他跟你的對話、和各房間裡他的發言）；"
+                   f"沒有他的原話就不能自己{'上任' if take else '卸任'}，請 {USER_NAME} 直接換", 403)
+        state = judge.host_state(USER_NAME, name, hit["where"], hit["said"][:1200], "、".join(hosting))
+        prob, err = judge.host(str(self.data / "judge.jsonl"), state, name, room_name, room_id, take)
+        log.update(source=hit["source"], said_at=hit["at"], prob=prob)
+        if prob is None:
+            refuse(f"判官現在叫不到（{err}），先擋下；稍後再試，或請 {USER_NAME} 直接換", 503)
+        if prob < judge.HOST_THRESHOLD:
+            refuse(f"判官判 {USER_NAME} 這句不是要你{'當' if take else '卸下'} {room_id} 的{OWNER_LABEL}（{prob:.2f}），擋下", 403)
+        with self.cond:
+            room = self._room(room_id)
+            if (take and room["owner"] != USER) or (not take and room["owner"] != actor):
+                refuse(f"{room_id} 的{OWNER_LABEL}剛剛換成 {self.name_of(room['owner'])}，這次申請不算", 409)
+            proof = {"quote": {"source": hit["source"], "at": hit["at"], "prob": round(prob, 2)}}
+            self._assign_owner(actor, room_id, actor if take else USER, **proof)
+            log.update(ok=True)
+            with open(self.data / "host_requests.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(log, ensure_ascii=False) + "\n")
+            self._commit()
+            return self._room_view(room_id)
 
     def identity_for_key(self, token):
         """鑰匙 → 身分；對不上回 None。"""
@@ -1520,9 +1655,13 @@ class Core:
                     and (e["from"] != session or session in e.get("wake", ()))]     # 自己的訊息只有 @自己 的才送
         if session in self._globals():
             # 全域角色不用待在房裡：別的房間裡找它的事件（被 @、暫停、送不到……）也算它的
-            for other, events in self.events.items():
-                if other == room_id:
-                    continue
+            elsewhere = [rid for rid in self.events if rid != room_id]
+        else:
+            # 負責人暫時去了別間：他負責的那間裡叫他的事件照樣送到他手上（不貼進他人在的那間）
+            elsewhere = [rid for rid, r in self.state["rooms"].items() if rid != room_id and r.get("owner") == session]
+        if elsewhere:
+            for other in elsewhere:
+                events = self.events.get(other, [])
                 cursor = agent["cursor"].get(other, 0)
                 rows += [e for e in events if e["seq"] > cursor and session in e.get("wake", ())]
         return room_id, rows
