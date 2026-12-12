@@ -141,6 +141,11 @@ class UploadedTurns(Remote):
         self.assertEqual(sum(1 for _ in open(files[0], encoding="utf-8")), 1)
         self.assertFalse((self.core.data / "vault").exists() and any((self.core.data / "vault").rglob("*")))
 
+    def test_agent_replies_are_kept_but_never_count_as_the_users_words(self):
+        self.core.add_pubkey(USER, "m1", ssh_line(self.priv))
+        self.core.turn_put("m1", "好，我這就去 R9 當主持", msg_id="r-1", who="agent")
+        self.assertIsNone(self.core._recent_user_words("m1", "去 R9 當主持"))
+
     def test_local_agents_cannot_upload(self):
         self.core.register("m9", "claude", "本機")
         from rooms.core import RoomError
