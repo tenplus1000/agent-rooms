@@ -61,6 +61,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .hid-list { max-height: min(60vh, 520px); overflow: auto; }
 .hid-row { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; }
 .hid-row:hover, .hid-row.open { background: rgba(108,182,255,0.08); }
+.hid-thumb { flex: none; pointer-events: none; }
 .hid-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hid-row .who small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hid-row .new { color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -1033,14 +1034,13 @@ async function hideRoom(r, hidden) {
   if (hidden && S.sel === r.room_id) { S.sel = null; render(); }
 }
 // ── 隱藏的房間：左上的按鈕＋選單 ───────────────────
-function cubeIcon() {
-  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", "26"); svg.setAttribute("height", "26"); svg.setAttribute("viewBox", "0 0 26 26");
-  for (const [pts, fill] of [["13,2 24,8 13,14 2,8", "rgba(108,182,255,0.30)"], ["2,8 13,14 13,25 2,19", "rgba(108,182,255,0.14)"],
-                             ["24,8 13,14 13,25 24,19", "rgba(108,182,255,0.22)"]]) {
-    const p = document.createElementNS(ns, "polygon"); p.setAttribute("points", pts); p.setAttribute("fill", fill);
-    p.setAttribute("stroke", "var(--cube-line)"); p.setAttribute("stroke-width", "1"); svg.append(p);
-  }
+// 隱藏的房在選單裡的縮圖：用畫大圖的同一支 drawRoom 畫（看得到誰在裡面、主持坐哪），縮小、不能點
+function roomThumb(r) {
+  const x0 = -10, y0 = -120, w = (W + D) * COS + 20, h = H + (W + D) * SIN + 140;
+  const svg = el("svg", { width: "96", height: String(Math.round(96 * h / w)), viewBox: `${x0} ${y0} ${w} ${h}`, class: "hid-thumb" });
+  drawRoom(svg, el("div"), { ...r, neighbors: {} }, [0, 0]);
+  for (const n of svg.querySelectorAll("[data-room],[data-seat],[data-session],[data-room-tool],[data-linked]"))
+    for (const a of ["data-room", "data-seat", "data-session", "data-room-tool", "data-linked"]) n.removeAttribute(a);
   return svg;
 }
 function drawHiddenButton() {
@@ -1062,7 +1062,7 @@ function hiddenPanel() {
     for (const r of list) {
       const online = r.members.filter(m => !m.off).length, n = unread(r);
       const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : ""), "data-hidden-room": r.room_id },
-        cubeIcon(),
+        roomThumb(r),
         el("span", { class: "who" }, el("b", { text: `${r.name}（${r.room_id}）` }),
           el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${r.members.length}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
         n ? el("span", { class: "new", text: `新 ${n}` }) : null);

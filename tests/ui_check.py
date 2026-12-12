@@ -464,6 +464,7 @@ try:
     call("POST", f"/api/rooms/{ra}/post", text="隱藏中有人說話", **{"as": "user"}); time.sleep(0.2)
     click(*center("#hiddenRooms")); time.sleep(0.6)
     check("隱藏的房間選單列出那間", js(f"!!document.querySelector('[data-hidden-room=\"{ra}\"]')"))
+    check("選單裡是那間房的縮圖（同一套畫法）", js("document.querySelectorAll('[data-hidden-room=" + json.dumps(ra) + "] .hid-thumb polygon').length") >= 5)
     js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.4)
     acts = js("[...document.querySelectorAll('.hid-acts button')].map(b => b.textContent.split('：')[0])")
     check("選單裡點一間：看對話、改名、工具把關、召回、刪除", acts == ["看對話", "改名", "工具把關", "召回", "刪除"])
