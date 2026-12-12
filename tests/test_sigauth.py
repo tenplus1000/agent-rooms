@@ -33,7 +33,7 @@ class Remote(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.core = Core(self._tmp.name)
-        self.core.register("m1", "muse", "小休")
+        self.core.register("m1", "muse", "遠端助理")
         self.priv = Ed25519PrivateKey.generate()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.core, remote=True))
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
