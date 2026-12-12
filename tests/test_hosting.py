@@ -110,6 +110,21 @@ class HostingTest(unittest.TestCase):
         ev = [e for e in self.core.events[self.r2] if e["type"] == "owner"][-1]
         self.assertEqual(ev["quote"]["source"], "conversation")
 
+    def test_judge_sees_the_conversation_before_the_words(self):
+        self.turn("s-b", "你先卸任二號房", ago=120)
+        d = self.core.data / "turns"
+        import json as _j
+        with open(d / "t.jsonl", "a", encoding="utf-8") as fh:
+            at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%S%z")
+            fh.write(_j.dumps({"who": "agent", "session": "s-b", "at": at, "text": "卸任好了"}, ensure_ascii=False) + "\n")
+        self.turn("s-b", "那再回去當主持", ago=60)
+        with self.judge(0.9) as j:
+            self.core.host_request("s-b", self.r2, "再回去當主持")
+        state = j.call_args[0][1]
+        self.assertIn("你先卸任二號房", state)
+        self.assertIn("卸任好了", state)
+        self.assertLess(state.index("卸任好了"), state.index("那再回去當主持"))
+
     def test_users_words_in_a_room_count_too(self):
         self.core.post(USER, self.r1, "@乙 你去二號當主持")
         with self.judge(0.8):
