@@ -112,7 +112,7 @@ bin/room on worker1                     # bring an offline member back
 ```
 
 - `spawn` starts a new Codex conversation on the app-server (no window). It picks the first account in `ROOMS_SPAWN_ACCOUNTS` that still has quota, or the one given with `--account`. The member starts working when its first message arrives; to watch it, attach with the `codex resume <id>` it prints.
-- For offline conversations that are not yet put away, the dispatcher asks the judge, with the member's goal and the end of its conversation, whether it is "done and need not be brought back". Suggestions appear at the top of the tidy-up area with their reasons, to put away in one click or keep.
+- For offline conversations that are not yet put away, the dispatcher asks the judge, with the member's goal and the end of its conversation, whether it is "done and need not be brought back". Suggestions appear at the top of the tidy-up area with their reasons, to put away in one click or keep. The tidy-up area can be searched (name, what it is doing, room name or number) and filtered (Claude or Codex, in a room or not, how long since it was last seen).
 - When a lead @-mentions another room's lead by name (or room number) in `say`, the message goes to that room and wakes only that lead; `hosts` lists every room's lead.
 - On the page, dragging a room next to a face of another room snaps them together (four sides on the floor, or stacked). Joined rooms see each other's whiteboard in `board`, read-only; each still edits only its own. Drag apart to separate.
 - `--model` and `--effort` apply to that member only: a Codex member starts with that model and every turn carries the model and reasoning effort (the account is asked first whether it has the model and supports the effort). The account's `config.toml` is not changed.
@@ -143,7 +143,12 @@ Where someone is and who leads a room are recorded separately:
 
 ### The page
 
-Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and the dots inside are the conversations in it (★ marks the lead). Global roles and conversations not in a room sit in the status bar at the top. The wheel zooms around the cursor, dragging empty space pans (pinch on a phone), and "show everything" fits all rooms on screen.
+Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and the dots inside are the conversations in it (★ marks the lead). Global roles and conversations not in a room sit in the status bar at the top. The wheel zooms around the cursor, dragging empty space pans (pinch on a phone), and ⤢ in the top bar fits all rooms on screen.
+
+- Buttons after clicking a room: open chat, rename, (when joined) select the joined ones, (when paused) resume, tool gate, hide, delete.
+- **Tool gate**: whether this room's conversations have the judge review a tool call first. The button shows the current mode ("Tool gate: observe ▾"); open it to pick off (no judge), observe (judge records only) or on (the judge blocks what should not run; marked not ready until it passes review).
+- **Hidden rooms**: hide a room you are not using for now. It is not drawn, and it is paused as well: messages are kept and nobody is woken, except what the user says in it. Stored in the core, so every device sees the same. "Hidden rooms N" in the top bar lists them (name, number, lead, members, tool gate, new messages); click one to open its chat, rename it, switch its tool gate, bring it back or delete it. Command: `hide <room>`, `--off` brings it back.
+- Each chat window has its own input box (Enter sends); the bar at the bottom still works.
 
 - Click a room's top face to select it; the single input box at the bottom then types into that room. With no room selected you talk to the resident agent; click the resident or the maintainer to talk to it, click again to leave. `@name` works across rooms: @-mentioning someone in another room records the message in their room.
 - New messages in a room pop up as bubbles. Click a bubble to open the chat window; closing it turns it back into a bubble, and the bubble's ✕ hides it for now. Select a room (or the resident or maintainer) and press "view chat" to bring it back.

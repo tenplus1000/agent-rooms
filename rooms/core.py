@@ -190,6 +190,10 @@ class Core:
                     cursor[room_id] = len(self.events.get(room_id, []))
 
     def _emit(self, room_id, kind, actor, **fields):
+        room = self.state["rooms"].get(room_id) or {}
+        if room.get("hidden") and actor != USER and fields.get("wake"):
+            # 隱藏的房＝暫時不用：訊息照記，不叫醒任何人（使用者自己開口的照送）
+            fields = {**fields, "wake": [], "held": True, "held_hidden": True}
         rows = self.events.setdefault(room_id, [])
         event = {"seq": len(rows) + 1, "at": _now(), "room_id": room_id, "type": kind,
                  "from": actor, "from_name": self.name_of(actor), **fields}
@@ -576,6 +580,25 @@ class Core:
                         thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 調整上限")
             self._commit()
             return {"room_id": room_id, "max_hops": limit, "hops": room.get("hops", 0), "paused": bool(room.get("paused"))}
+
+    def set_hidden(self, actor, room_id, hidden):
+        """隱藏房間（使用者或全域角色）：畫面上不畫，也等於暫停——房裡的訊息照記、不叫醒人，
+        只有使用者自己在那間開口的照送。召回就恢復。專屬管道不能隱藏。"""
+        with self.cond:
+            room = self._room(room_id)
+            if not self._admin(actor):
+                raise RoomError("只有使用者或全域角色能隱藏房間", 403)
+            if room.get("desk"):
+                raise RoomError("專屬管道不能隱藏")
+            hidden = bool(hidden)
+            if bool(room.get("hidden")) != hidden:
+                if hidden:
+                    room["hidden"] = _now()
+                else:
+                    room.pop("hidden", None)
+                self._emit(room_id, "hidden" if hidden else "shown", actor)
+            self._commit()
+            return self._room_view(room_id)
 
     def set_gate(self, actor, room_id, mode):
         """授權判官的房間模式：只有使用者和維修能切；開（enforce）要等判官驗收過才放行。"""

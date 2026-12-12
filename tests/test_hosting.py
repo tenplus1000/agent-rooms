@@ -205,3 +205,32 @@ class HostingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HiddenRoomTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.core = Core(self._tmp.name)
+        self.core.register("s-a", "claude", "甲")
+        self.core.register("s-b", "codex", "乙")
+        self.r1 = self.core.create_room(USER, "一號")["room_id"]
+        self.core.move(USER, "s-a", self.r1)
+        self.core.move(USER, "s-b", self.r1)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_hidden_room_records_but_wakes_nobody_except_the_users_words(self):
+        self.core.set_hidden(USER, self.r1, True)
+        self.assertTrue(self.core.room(USER, self.r1)["hidden"])
+        got = self.core.post("s-a", self.r1, "@乙 接著做")
+        self.assertEqual(got["wake"], [])
+        self.assertTrue(got["held"])
+        got = self.core.post(USER, self.r1, "@乙 先看這個")
+        self.assertIn("s-b", got["wake"])
+        self.core.set_hidden(USER, self.r1, False)
+        self.assertIn("s-b", self.core.post("s-a", self.r1, "@乙 再來")["wake"])
+
+    def test_only_user_or_globals_hide(self):
+        with self.assertRaises(RoomError):
+            self.core.set_hidden("s-a", self.r1, True)

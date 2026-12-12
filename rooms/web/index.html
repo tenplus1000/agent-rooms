@@ -54,6 +54,22 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .tchip:hover { color: var(--text); }
 .tidy-pop { width: min(370px, calc(100vw - 16px)); }
 .tidy-list { max-height: min(60vh, 520px); overflow: auto; }
+.tidy-tools { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
+.tidy-tools input { flex: 1 1 100%; box-sizing: border-box; }
+.tidy-tools select { flex: 1; min-width: 0; font-size: 12px; }
+.hid-pop { width: min(400px, calc(100vw - 16px)); }
+.hid-list { max-height: min(60vh, 520px); overflow: auto; }
+.hid-row { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; }
+.hid-row:hover, .hid-row.open { background: rgba(108,182,255,0.08); }
+.hid-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hid-row .who small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hid-row .new { color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.hid-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 36px; }
+.menu-pop { width: min(300px, calc(100vw - 16px)); }
+.menu-pop button { display: block; width: 100%; text-align: left; margin: 0 0 4px; }
+.menu-pop button.on { border-color: var(--accent); }
+.menu-pop button small { display: block; color: var(--dim); font-size: 11px; font-weight: 400; }
+#fit.iconbtn { padding: 2px 8px; font-size: 15px; }
 .tidy-h { display: flex; align-items: center; gap: 6px; margin: 10px 0 4px; color: var(--dim); font-size: 12px; }
 .tidy-h button { margin-left: auto; font-size: 11px; padding: 1px 8px; }
 .tidy-h button + button { margin-left: 0; }
@@ -157,6 +173,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
   user-select: none; }
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
+.win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
+.win .wform textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
 .msg { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; }
 .msg .meta { color: var(--dim); font-size: 11px; }
 .msg .meta b { color: var(--text); }
@@ -215,7 +233,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 <div id="top">
   <span class="title">房間</span>
   <button id="newRoom">＋ 開房間</button>
-  <button id="fit" title="把所有房間放進畫面">全部看得到</button>
+  <button id="hiddenRooms" title="隱藏的房間：暫時不用的房（不畫在圖上、訊息照記不叫醒人），點開可以看對話、召回">隱藏的房間</button>
+  <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
   <span class="hint" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</span>
 </div>
@@ -360,7 +379,8 @@ function toast(text) { const t = $("toast"); t.textContent = text; t.style.displ
 const agents = () => S.ov ? S.ov.agents : [];
 const agentBy = sid => agents().find(a => a.session === sid);
 const nameOf = sid => sid === S.ov.user.id ? S.ov.user.name : (agentBy(sid) || {}).name || sid.slice(0, 8);
-const rooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk) : [];
+const rooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && !r.hidden) : [];
+const hiddenRooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && r.hidden) : [];
 const globals = () => S.ov ? Object.entries(S.ov.globals || {}).map(([sid, g]) => ({ sid, ...g, name: nameOf(sid) })) : [];
 const callOf = g => g.alias || g.name;
 const OWNER = () => (S.ov && S.ov.labels && S.ov.labels.owner) || "負責人";        // 房間負責人的叫法（設定的）
@@ -583,15 +603,45 @@ function tidyPanel() {
     return r;
   };
   const btn = (text, fn) => el("button", { text, on: { click: e => { e.stopPropagation(); fn(); } } });
+  // 搜尋與篩選：固定在最上面（每次更新只重畫底下的列表，打字不會被打斷）
+  const F = S.tidyF = S.tidyF || { q: "", kind: "all", where: "all", age: "all" };
+  const sel = (key, opts) => {
+    const box = el("select", { on: { change: () => { F[key] = box.value; fill(); } } },
+      ...opts.map(([v, t]) => el("option", { value: v, text: t })));
+    box.value = F[key];
+    return box;
+  };
+  const search = el("input", { type: "search", placeholder: "搜尋名字、在做什麼、房名、房號", value: F.q });
+  search.addEventListener("input", () => { F.q = search.value; fill(); });
+  const title = el("div", { class: "name" }), count = el("div", { class: "sub" });
+  const tools = el("div", { class: "tidy-tools" }, search,
+    sel("kind", [["all", "全部種類"], ["claude", "Claude"], ["codex", "Codex"]]),
+    sel("where", [["all", "房裡和房外"], ["room", "在房裡"], ["loose", "沒進房"]]),
+    sel("age", [["all", "不限時間"], ["1d", "一天內上線過"], ["7d", "一週內"], ["old", "超過一週"]]));
+  const body = el("div");
+  pop.append(title, el("div", { class: "sub", text: "拖名字進房間就是進房；收起來的不再出現在狀態列和 @ 名單，回到線上會自己拿出來" }),
+    tools, count, body);
+  const match = a => {
+    const q = F.q.trim().toLowerCase(), days = (Date.now() / 1000 - (a.seen || 0)) / 86400;
+    if (F.kind !== "all" && a.kind !== F.kind) return false;
+    if (F.where === "room" && !a.room_id) return false;
+    if (F.where === "loose" && a.room_id) return false;
+    if (F.age === "1d" && !(a.seen && days <= 1)) return false;
+    if (F.age === "7d" && !(a.seen && days <= 7)) return false;
+    if (F.age === "old" && a.seen && days <= 7) return false;
+    if (!q) return true;
+    const room = S.ov.rooms.find(r => r.room_id === a.room_id);
+    return [a.name, a.role, a.session, a.room_id, room && room.name].some(v => v && String(v).toLowerCase().includes(q));
+  };
   function fill() {
     const old = pop.querySelector(".tidy-list"), keep = [old ? old.scrollTop : 0, pop.scrollTop];   // 每次更新都重畫：捲到哪裡要留著
-    pop.replaceChildren();
-    const all = offline(), hinted = all.filter(a => (a.shelve_hint || {}).suggest);
+    const every = offline(), all = every.filter(match), hinted = all.filter(a => (a.shelve_hint || {}).suggest);
     const off = all.filter(a => !hinted.includes(a)), loose = off.filter(a => !a.room_id), inRoom = off.filter(a => a.room_id);
     const judged = all.filter(a => a.shelve_hint && !a.shelve_hint.error).length;
-    const shelved = agents().filter(a => a.shelved);
-    pop.append(el("div", { class: "name", text: `下線的人（${all.length}）` }),
-      el("div", { class: "sub", text: "拖名字進房間就是進房；收起來的不再出現在狀態列和 @ 名單，回到線上會自己拿出來" }));
+    const shelved = agents().filter(a => a.shelved).filter(match);
+    const filtering = F.q.trim() || F.kind !== "all" || F.where !== "all" || F.age !== "all";
+    title.textContent = `下線的人（${every.length}）`;
+    count.textContent = filtering ? `符合 ${all.length}／${every.length}${shelved.length ? `，收起來的符合 ${shelved.length}` : ""}` : "";
     const list = el("div", { class: "tidy-list" });
     // 判官建議收起的：做完了、沒有要叫回來接著做的（在房裡的先移出再收）
     const shelveOne = a => (a.room_id ? api("POST", "/api/move", { session: a.session, room_id: "" }) : Promise.resolve())
@@ -641,8 +691,8 @@ function tidyPanel() {
       if (open) for (const a of shelved.sort((x, y) => (y.seen || 0) - (x.seen || 0)))
         list.append(row(a, btn("拿出來", () => call(api("POST", "/api/shelve", { session: a.session, shelved: 0 }), `${a.name} 拿出來了`))));
     }
-    if (!list.children.length) list.append(el("div", { class: "sub", text: "沒有下線的人" }));
-    pop.append(list);
+    if (!list.children.length) list.append(el("div", { class: "sub", text: filtering ? "沒有符合的" : "沒有下線的人" }));
+    body.replaceChildren(list);
     list.scrollTop = keep[0]; pop.scrollTop = keep[1];
   }
   fill();
@@ -676,6 +726,21 @@ function drawBubble(overlay, r, x, y, fixed) {
   });
   overlay.append(b);
 }
+// 對話視窗底下的輸入框：直接在這間說話（底下那欄照樣能用）
+function winForm(roomId) {
+  const box = el("textarea", { rows: "1", placeholder: "在這間說話（Enter 送出，Shift＋Enter 換行）" });
+  const go = async () => {
+    const text = box.value.trim();
+    if (!text) return;
+    box.disabled = true;
+    try { const sent = await deliver(roomId, text, false); box.value = ""; toast("送到 " + sent.join("、")); refresh(); }
+    catch (e) { toast(e.message); }
+    box.disabled = false; box.focus();
+  };
+  box.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } });
+  box.addEventListener("pointerdown", e => e.stopPropagation());        // 視窗本身可以拖，點輸入框不要變成拖
+  return el("div", { class: "wform" }, box, el("button", { text: "送出", on: { click: go } }));
+}
 async function openWin(roomId) {
   if (S.wins[roomId]) { S.wins[roomId].el.style.zIndex = 31 + Object.keys(S.wins).length; return; }
   let r = S.ov.rooms.find(x => x.room_id === roomId);
@@ -689,7 +754,7 @@ async function openWin(roomId) {
       el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
       el("button", { text: "資料夾", title: "用檔案管理員打開這間房的資料夾（附件、成員放的檔）", on: { click: () => openFolder(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
-    log);
+    log, winForm(roomId));
   document.body.append(win);
   dragWin(win);
   S.wins[roomId] = { el: win, log, last: 0, first: 1 };
@@ -784,7 +849,8 @@ function msgEl(e) {
       (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
-    room_created: "開了這間房", room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}` + (e.quote ? `（憑使用者原話〔${
+    room_created: "開了這間房", hidden: "把這間房隱藏了（暫停中：訊息照記、不叫醒人）", shown: "把這間房召回了",
+    gate: `把工具把關切到「${GATE[e.mode] || e.mode}」`, room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}` + (e.quote ? `（憑使用者原話〔${
       e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
     notice: e.text, tool_linked: `把本機工具 ${e.tool_name} 接到這間房`, tool_unlinked: `把本機工具 ${e.tool_name} 從這間房拿掉`,
@@ -896,7 +962,7 @@ function placeRoombar() {
     bar.append(el("button", { text: "看對話", on: { click: async () => {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
-    if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "判官（全域）"));   // 沒進房的對話都跟著這個開關
+    if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "工具把關（全域）"));   // 沒進房的對話都跟著這個開關
     return;
   }
   if (S.multi.size > 1) {                          // 選了好幾間：放在這幾間底下，一起接上或刪掉
@@ -926,20 +992,101 @@ function placeRoombar() {
     bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
   if (r.paused) bar.append(el("button", { text: "解除暫停", on: { click: () => act(api("POST", `/api/rooms/${r.room_id}/resume`), "解除暫停了") } }));
   bar.append(gateSwitch(r));
+  bar.append(el("button", { text: "隱藏", title: "暫時不用：不畫在圖上，訊息照記、不叫醒人（你自己在那間說的照送）；左上「隱藏的房間」可以召回",
+    on: { click: () => hideRoom(r, true) } }));
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
 }
-// 授權判官的房間模式：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，按鈕標未就緒）
-function gateSwitch(r, label = "判官") {
+// 工具把關（授權判官的房間模式）：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，標未就緒）
+const GATE_HELP = { off: "不送判官，工具照常用", observe: "每次用工具前送判官判，只記錄、不攔", enforce: "判官判不該做的就攔下工具" };
+function gateSwitch(r, label = "工具把關") {
+  const now = r.gate || "off";
+  const b = el("button", { text: `${label}：${GATE[now] || now} ▾`,
+    title: label === "工具把關" ? "這間房的對話用工具前要不要先給判官審" : "沒進任何房間的對話，用工具前要不要先給判官審" });
+  b.addEventListener("click", e => { e.stopPropagation(); gateMenu(r, b, label); });
+  return b;
+}
+function gateMenu(r, anchor, label) {
   const now = r.gate || "off", ready = !!S.ov.gate_enforce_ready;
-  return el("span", { class: "seg", title: label === "判官" ? "授權判官：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具"
-    : "全域授權判官：沒進任何房間的對話都照這個開關（關／觀察／開）" },
-    el("span", { class: "cnt", text: label }),
-    ...Object.entries(GATE).map(([mode, label]) => {
-      const blocked = mode === "enforce" && !ready;
-      return el("button", { class: now === mode ? "on" : null, disabled: blocked ? "" : null,
-        text: blocked ? `${label}（未就緒）` : label, title: blocked ? "判官還沒驗收，先不能切到「開」" : null,
-        on: { click: () => { if (!blocked && now !== mode) act(api("POST", `/api/rooms/${r.room_id}/gate`, { mode }), `判官切到「${label}」了`); } } });
-    }));
+  popMenu(anchor, `${label}（${r.desk ? "全域" : r.name}）`, Object.entries(GATE).map(([mode, name]) => {
+    const blocked = mode === "enforce" && !ready;
+    return { text: blocked ? `${name}（未就緒）` : name, sub: blocked ? "判官還沒驗收，先不能切到「開」" : GATE_HELP[mode],
+      on: now === mode, disabled: blocked,
+      click: () => { if (now !== mode) act(api("POST", `/api/rooms/${r.room_id}/gate`, { mode }), `工具把關切到「${name}」了`); } };
+  }));
+}
+// 小選單：點按鈕跳出，選一個就關掉
+function popMenu(anchor, title, items) {
+  const pop = el("div", { class: "pop menu-pop" }, el("div", { class: "name", text: title }));
+  const layer = el("div", { style: "position:fixed;inset:0;z-index:39" });
+  layer.addEventListener("pointerdown", () => closeTop());
+  for (const it of items)
+    pop.append(el("button", { class: it.on ? "on" : null, disabled: it.disabled ? "" : null,
+      on: { click: () => { closeTop(); it.click(); } } }, document.createTextNode((it.on ? "● " : "") + it.text), it.sub ? el("small", { text: it.sub }) : null));
+  const b = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(b.left, innerWidth - 310)) + "px"; pop.style.top = Math.min(b.bottom + 6, innerHeight - 240) + "px";
+  document.body.append(layer, pop);
+  pushLayer(() => { pop.remove(); layer.remove(); });
+}
+async function hideRoom(r, hidden) {
+  await act(api("POST", `/api/rooms/${r.room_id}/hide`, { hidden: hidden ? 1 : 0 }),
+    hidden ? `${r.name} 隱藏了（暫停中），左上「隱藏的房間」可以召回` : `${r.name} 召回了`);
+  if (hidden && S.sel === r.room_id) { S.sel = null; render(); }
+}
+// ── 隱藏的房間：左上的按鈕＋選單 ───────────────────
+function cubeIcon() {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "26"); svg.setAttribute("height", "26"); svg.setAttribute("viewBox", "0 0 26 26");
+  for (const [pts, fill] of [["13,2 24,8 13,14 2,8", "rgba(108,182,255,0.30)"], ["2,8 13,14 13,25 2,19", "rgba(108,182,255,0.14)"],
+                             ["24,8 13,14 13,25 24,19", "rgba(108,182,255,0.22)"]]) {
+    const p = document.createElementNS(ns, "polygon"); p.setAttribute("points", pts); p.setAttribute("fill", fill);
+    p.setAttribute("stroke", "var(--cube-line)"); p.setAttribute("stroke-width", "1"); svg.append(p);
+  }
+  return svg;
+}
+function drawHiddenButton() {
+  const list = hiddenRooms(), news = list.filter(r => unread(r)).length;
+  $("hiddenRooms").textContent = `隱藏的房間 ${list.length}` + (news ? `・新 ${news}` : "");
+}
+function hiddenPanel() {
+  if (S.hidClose) return S.hidClose();
+  const pop = el("div", { class: "pop hid-pop" });
+  const layer = el("div", { style: "position:fixed;inset:0;z-index:39" });
+  layer.addEventListener("pointerdown", () => closeTop());
+  const btn = (text, fn, cls) => el("button", { class: cls || null, text, on: { click: e => { e.stopPropagation(); fn(); } } });
+  function fill() {
+    const old = pop.querySelector(".hid-list"), keep = old ? old.scrollTop : 0;
+    const list = hiddenRooms().sort((a, b) => String(b.last_at || "").localeCompare(String(a.last_at || "")));
+    pop.replaceChildren(el("div", { class: "name", text: `隱藏的房間（${list.length}）` }),
+      el("div", { class: "sub", text: "暫時不用的房：不畫在圖上，訊息照記、不叫醒人（你自己在那間說的照送）。點一間看操作。" }));
+    const box = el("div", { class: "hid-list" });
+    for (const r of list) {
+      const online = r.members.filter(m => !m.off).length, n = unread(r);
+      const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : ""), "data-hidden-room": r.room_id },
+        cubeIcon(),
+        el("span", { class: "who" }, el("b", { text: `${r.name}（${r.room_id}）` }),
+          el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${r.members.length}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
+        n ? el("span", { class: "new", text: `新 ${n}` }) : null);
+      row.addEventListener("click", () => { S.hidOpen = S.hidOpen === r.room_id ? null : r.room_id; fill(); });
+      box.append(row);
+      if (S.hidOpen === r.room_id)
+        box.append(el("div", { class: "hid-acts" },
+          btn("看對話", () => { closeTop(); hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); }),
+          btn("改名", () => renameRoom(r)),
+          gateSwitch(r),
+          btn("召回", () => hideRoom(r, false).then(fill)),
+          btn("刪除", () => { closeTop(); deleteRoom(r); }, "danger")));
+    }
+    if (!list.length) box.append(el("div", { class: "sub", text: "沒有隱藏的房間。點一間房，按「隱藏」就會收到這裡。" }));
+    pop.append(box);
+    box.scrollTop = keep;
+  }
+  fill();
+  const b = $("hiddenRooms").getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(b.left, innerWidth - 410)) + "px"; pop.style.top = (b.bottom + 8) + "px";
+  document.body.append(layer, pop);
+  const id = pushLayer(() => { pop.remove(); layer.remove(); S.hidClose = null; S.hidFill = null; });
+  S.hidClose = () => { S.layers = S.layers.filter(l => l.id !== id); pop.remove(); layer.remove(); S.hidClose = null; S.hidFill = null; };
+  S.hidFill = fill;
 }
 async function renameRoom(r) {
   const name = await dialog({ title: "改房名", input: "新的房名", value: r.name, ok: "改名" });
@@ -1018,7 +1165,8 @@ function setMulti(ids) {
 function cluster(id) {                       // 跟這間相連（共用白板）的整串房
   const seen = new Set([id]), todo = [id];
   while (todo.length) {
-    const r = S.ov.rooms.find(x => x.room_id === todo.pop());
+    const cur = todo.pop();                   // 先取出來：寫在 find 的比對函式裡會每比一間就彈一次
+    const r = S.ov.rooms.find(x => x.room_id === cur);
     for (const n of Object.keys((r && r.neighbors) || {})) if (!seen.has(n)) { seen.add(n); todo.push(n); }
   }
   return seen;
@@ -1782,6 +1930,30 @@ async function uploadAll(roomId) {
   for (const a of S.attach) out.push(await api("POST", `/api/rooms/${roomId}/upload`, { name: a.name, data: await b64(a.file) }));
   return out;
 }
+// 送一則訊息到 here（底下那欄和對話視窗的輸入框共用）；withAttach：連同底下那欄附的檔一起送
+async function deliver(here, text, withAttach) {
+  if (!S.ov.rooms.find(r => r.room_id === here)) S.ov = await api("GET", "/api/overview");
+  const hereName = (S.ov.rooms.find(r => r.room_id === here) || {}).name || here;
+  // @ 不限房：@ 到別房的人，訊息記在對方的房
+  const names = [...text.matchAll(/@([\w\-.㐀-鿿]+)/g)].map(x => x[1]);
+  const foreign = new Set(), local = [];
+  for (const n of names) {
+    const a = agents().find(x => x.name === n);
+    if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
+  }
+  const attach = withAttach && S.attach.length;
+  const sent = [];
+  if (!foreign.size || local.length || attach) {
+    const files = attach ? await uploadAll(here) : undefined;
+    await api("POST", `/api/rooms/${here}/post`, { text, files }); sent.push(hereName);
+    if (attach) { S.attach.forEach(a => a.url && URL.revokeObjectURL(a.url)); S.attach = []; drawAttach(); }
+  }
+  for (const rid of foreign) {
+    await api("POST", `/api/rooms/${rid}/post`, { text: `〔從 ${hereName} 發〕${text}` });
+    sent.push((S.ov.rooms.find(r => r.room_id === rid) || {}).name || rid);
+  }
+  return sent;
+}
 async function send() {
   const text = $("input").value.trim();
   if (!text && !S.attach.length) return;
@@ -1789,25 +1961,7 @@ async function send() {
   if (t.kind === "none") return toast("先點一間房，或點常駐／維修");
   try {
     const here = t.kind === "desk" ? await deskRoom(t.sid) : t.room;
-    if (!S.ov.rooms.find(r => r.room_id === here)) S.ov = await api("GET", "/api/overview");
-    const hereName = (S.ov.rooms.find(r => r.room_id === here) || {}).name || here;
-    // @ 不限房：@ 到別房的人，訊息記在對方的房
-    const names = [...text.matchAll(/@([\w\-.㐀-鿿]+)/g)].map(x => x[1]);
-    const foreign = new Set(), local = [];
-    for (const n of names) {
-      const a = agents().find(x => x.name === n);
-      if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
-    }
-    const sent = [];
-    if (!foreign.size || local.length || S.attach.length) {
-      const files = S.attach.length ? await uploadAll(here) : undefined;
-      await api("POST", `/api/rooms/${here}/post`, { text, files }); sent.push(hereName);
-      S.attach.forEach(a => a.url && URL.revokeObjectURL(a.url)); S.attach = []; drawAttach();
-    }
-    for (const rid of foreign) {
-      await api("POST", `/api/rooms/${rid}/post`, { text: `〔從 ${hereName} 發〕${text}` });
-      sent.push((S.ov.rooms.find(r => r.room_id === rid) || {}).name || rid);
-    }
+    const sent = await deliver(here, text, true);
     $("input").value = ""; hideSuggest();
     toast("送到 " + sent.join("、"));
     if (t.kind === "desk") openWin(here);
@@ -1900,8 +2054,11 @@ async function refresh() {
       if (!(r.room_id in seenSeq)) { seenSeq[r.room_id] = last ? last.seq : 0; first = true; }
     }
     if (first) store.set("seen", seenSeq);
-    for (const id of [...S.multi]) if (!S.ov.rooms.find(r => r.room_id === id)) S.multi.delete(id);
+    for (const id of [...S.multi]) if (!rooms().find(r => r.room_id === id)) S.multi.delete(id);
+    if (S.sel && !rooms().find(r => r.room_id === S.sel)) S.sel = null;     // 選著的房被隱藏（或刪了）
     render();
+    drawHiddenButton();
+    if (S.hidFill) S.hidFill();
     if (firstLoad && !store.get("viewSet", false)) { fitAll(); store.set("viewSet", true); }
     if (S.tidyFill) S.tidyFill();
     offerCleanup();
@@ -1936,6 +2093,7 @@ $("input").addEventListener("keydown", e => {
 });
 addEventListener("keydown", e => { if (e.key === "Escape") { if (sugg.length) hideSuggest(); else closeTop(); } });
 $("fit").addEventListener("click", fitAll);
+$("hiddenRooms").addEventListener("click", hiddenPanel);
 setupView();
 refresh();
 setInterval(refresh, 2500);

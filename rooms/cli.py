@@ -128,6 +128,10 @@ def line_for(event, room_name):
         return head + f"下線了（{event['by_name']} 標的{why}），不會被叫醒，訊息留著"
     if kind == "on":
         return head + "回到線上"
+    if kind == "hidden":
+        return head + "把這間房隱藏了（暫時不用：訊息照記、不叫醒人，只有使用者開口的照送）"
+    if kind == "shown":
+        return head + "把這間房召回了"
     if kind == "owner":
         line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
         q = event.get("quote")
@@ -734,6 +738,8 @@ def main(argv=None):
     sub.add_parser("leave")
     s = sub.add_parser("move", help="把某個點移進房間（room 填 none 就是移出）。移房不會改負責人；使用者或全域角色移到 none 會一併卸下他負責的房")
     s.add_argument("target"); s.add_argument("room_id")
+    s = sub.add_parser("hide", help="使用者／全域角色：隱藏房間（畫面上不畫、訊息照記不叫醒人）；加 --off 召回")
+    s.add_argument("room_id"); s.add_argument("--off", action="store_true", help="召回")
     s = sub.add_parser("host", help="換負責人。使用者／全域角色：host <房號> <名字> 直接換，host <房號> --off 交還使用者。"
                        "成員自己：host <房號> --quote \"<使用者原話>\" 上任（限使用者負責的房），加 --off 卸任自己負責的房")
     s.add_argument("room_id"); s.add_argument("target", nargs="?", default=None)
@@ -893,6 +899,8 @@ def main(argv=None):
         target = agent_of(a.target)
         call("POST", "/api/register", session=target, kind=kind_of(target))
         return show(call("POST", "/api/move", actor, session=target, room_id=None if a.room_id == "none" else a.room_id))
+    if a.cmd == "hide":
+        return show(call("POST", f"/api/rooms/{a.room_id}/hide", actor, hidden=not a.off))
     if a.cmd == "host":
         if a.target:
             return show(call("POST", f"/api/rooms/{a.room_id}/owner", actor, session=USER if a.target == USER else agent_of(a.target)))
