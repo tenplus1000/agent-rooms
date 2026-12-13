@@ -1318,8 +1318,9 @@ def main():
     while True:
         try:
             agents = call("GET", "/api/overview")["agents"]
-            wanted = {a["session"]: a["kind"] for a in agents if a.get("room_id") and
-                      (a["kind"] in ("codex", "claude") or a["session"] in slack_members)}
+            # Slack 成員不在房裡也要替它看頻道（它可以自己開口、自己進房）
+            wanted = {a["session"]: a["kind"] for a in agents if
+                      (a.get("room_id") and a["kind"] in ("codex", "claude")) or a["session"] in slack_members}
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
                 if session in slack_members:

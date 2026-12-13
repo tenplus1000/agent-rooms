@@ -19,6 +19,7 @@ class FakeSlack:
         self.replies = {}        # ts -> [msg]
         self.fail = None
         self.uploads = []
+        self.channel = []        # 頻道裡的頂層訊息（舊到新）
         self.shared = {}
 
     def __call__(self, method, token, params=None, body=None):
@@ -39,6 +40,8 @@ class FakeSlack:
             return {"ok": True}
         if method == "files.info":
             return {"ok": True, "file": {"shares": {"public": {"C1": [{"ts": self.shared[params["file"]]}]}}}}
+        if method == "conversations.history":
+            return {"ok": True, "messages": [m for m in reversed(self.channel) if float(m["ts"]) > float(params["oldest"])]}
         if method == "conversations.replies":
             ts = params["ts"]
             return {"ok": True, "messages": [{"ts": ts, "user": "UBOT"}] + self.replies.get(ts, [])}
@@ -216,6 +219,40 @@ class SlackMemberTest(unittest.TestCase):
     def test_command_errors_are_told_back(self):
         self.reply("/room move R99")
         self.assertIn("沒做成", self.fake.posts[-1][1])
+
+    def test_it_can_speak_first_from_the_channel(self):
+        other = self.core.create_room(USER, "別間")["room_id"]
+        self.core.move(USER, "dots-x", None)                      # 不在任何房
+        self.worker.watch_channel()                               # 第一次：從現在起算
+        start = float(self.worker.state["channel_ts"])
+        self.fake.channel += [{"ts": f"{start + 1:.6f}", "user": "UDOT", "text": "還沒進房就講話"}]
+        self.worker.watch_channel()
+        self.assertIn("不在任何房間", self.fake.posts[-1][1])     # 告訴它先進房
+        self.fake.channel += [{"ts": f"{start + 2:.6f}", "user": "UDOT", "text": f"/room move {other}\n@甲 規格好了",
+                               "files": [{"name": "spec.md", "size": 3, "url_private_download": "https://f/spec"}]},
+                              {"ts": f"{start + 3:.6f}", "user": "UOTHER", "text": "路人"},
+                              {"ts": f"{start + 4:.6f}", "user": "UDOT", "text": "回在串裡的", "thread_ts": "1.0"}]
+        self.worker.watch_channel()
+        me = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
+        self.assertEqual(me["room_id"], other)
+        posts = [e for e in self.core.history(USER, other) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual([e["text"] for e in posts], ["@甲 規格好了"])
+        self.assertEqual([f["name"] for f in posts[0]["files"]], ["spec.md"])
+        self.worker.watch_channel()                               # 同一則不會貼兩次
+        self.assertEqual(len([e for e in self.core.history(USER, other) if e["type"] == "post" and e["from"] == "dots-x"]), 1)
+
+    def test_old_threads_are_still_read_slowly(self):
+        self.core.post("s-a", self.room, "@小點 在嗎")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts = self.fake.posts[0][0]
+        row = self.worker.state["sent"][ts]
+        row["replied"] = row["at"] = row["at"] - slack.WATCH - 10     # 回過、而且超過半小時
+        row["polled"] = 0
+        self.fake.replies[ts] = [{"ts": "4000.1", "user": "UDOT", "text": "隔很久才回"}]
+        self.worker.poll()
+        posts = [e["text"] for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual(posts, ["隔很久才回"])
 
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")

@@ -29,7 +29,8 @@ API = "https://slack.com/api/"
 TOKEN_FILE = os.path.expanduser(os.environ.get("ROOMS_SLACK_TOKEN_FILE", "~/.config/agent-rooms/slack-bot.token"))
 STATE_DIR = os.path.expanduser("~/.local/state/agent-rooms/slack")
 NO_REPLY = 300            # 送出後這麼久沒回，告訴找它的人
-WATCH = 1800              # 回過之後再看這麼久（它可能分幾則回）
+WATCH = 1800              # 回過之後這段時間內照常每 POLL 秒看（它可能分幾則回）
+SLOW = 120                # 之後改成這麼久看一次，一直看到 KEEP（它隔很久才回舊串，也收得到）
 KEEP = 86400              # 沒回的最多看一天
 POLL = 10                 # 多久看一次討論串
 SEND_GAP = 1.2
@@ -39,7 +40,8 @@ CLIP = 500               # 前情每則最多幾個字            # 連發時每
 FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
 FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字。"
           "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
-          "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你）；指令那行不會貼進房間）")
+          "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你）；指令那行不會貼進房間。"
+          "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
 COMMAND = re.compile(r"^\s*/room\s+(\w+)\s*(.*?)\s*$")
 FILES_SHOWN = 50          # /room files 最多列幾個（新的在前）
 
@@ -175,6 +177,7 @@ class SlackWorker(dispatch.Worker):
                         self.deliver(got["room_id"], got["events"])
                 if time.time() - last_poll >= POLL:
                     self.poll()
+                    self.watch_channel()
                     last_poll = time.time()
             except Exception as error:
                 log(self.session, "Slack 成員出錯", error)
@@ -295,11 +298,13 @@ class SlackWorker(dispatch.Worker):
         now = time.time()
         changed = False
         for ts, row in list(self.state["sent"].items()):
-            done = row["replied"] and now - row["replied"] > WATCH
-            if done or now - row["at"] > KEEP:
+            if now - row["at"] > KEEP:
                 del self.state["sent"][ts]
                 changed = True
                 continue
+            if row["replied"] and now - row["replied"] > WATCH and now - row.get("polled", 0) < SLOW:
+                continue
+            row["polled"] = now
             try:
                 got = slack("conversations.replies", self.get_token(),
                             params={"channel": self.conf["channel"], "ts": ts, "limit": 100})
@@ -333,6 +338,48 @@ class SlackWorker(dispatch.Worker):
                 self.fail("no_reply", f"#{row['seq']} 發到 Slack {NO_REPLY // 60} 分鐘了還沒回（回了還是會貼回來）",
                           [{"seq": row["seq"], "from": row["from"], "room_id": row["room_id"], "wake": [self.session]}])
         if changed:
+            self.save()
+
+    def watch_channel(self):
+        """它自己在頻道發的新訊息（不是回在房間那一串）：先做 /room 指令，再以它的身分貼進它現在的房。
+        這樣它不用等房間先找它，就能自己進房、開口、交檔案。"""
+        start = self.state.get("channel_ts")
+        if not start:
+            self.state["channel_ts"] = f"{time.time():.6f}"       # 第一次跑：從現在起算，不補舊的
+            self.save()
+            return
+        try:
+            got = slack("conversations.history", self.get_token(),
+                        params={"channel": self.conf["channel"], "oldest": start, "limit": 100})
+        except Exception as error:
+            log(self.session, "讀不到 Slack 頻道", error)
+            return
+        rows = sorted(got.get("messages", []), key=lambda m: float(m["ts"]))
+        for msg in rows:
+            self.state["channel_ts"] = msg["ts"]
+            if msg.get("user") != self.conf["user"] or msg.get("subtype") in ("message_changed", "message_deleted"):
+                continue
+            if msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]:
+                continue                        # 回在某一串裡的，由 poll 照那一串處理
+            text, commands = split_commands(unescape(msg.get("text", "")))
+            for name, arg in commands:
+                self.command(name, arg)
+            files = []
+            for f in msg.get("files") or ():
+                try:
+                    files.append(self.fetch(f))
+                except Exception as error:
+                    log(self.session, "下載它附的檔案失敗", f.get("name"), error)
+                    files.append((f.get("name") or "file", None))
+            if not (text or files):
+                continue
+            room_id = self.here()
+            if not room_id:
+                self.tell(None, "你現在不在任何房間，這則沒有貼出去。先單獨一行寫 /room move <房號> 進房，再說一次。")
+                continue
+            if self.relay(room_id, text, files):
+                self.note("slack_spoke", f"它在 Slack 主動發言，已貼進 {room_id}")
+        if rows:
             self.save()
 
     def here(self):
