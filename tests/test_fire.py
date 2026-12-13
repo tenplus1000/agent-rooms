@@ -103,6 +103,16 @@ class FireMemberTest(unittest.TestCase):
         self.fail = None
         self.assertEqual(self.step(1015), "fired")
 
+    def test_done_after_ack_clears_waiting(self):
+        self.core.post("s-a", self.room, "@雲雲 看一下")
+        self.step(1000)
+        self.assertTrue(self.worker.waiting)
+        self.ack_all()
+        self.worker.done()
+        agent = next(a for a in self.core.overview()["agents"] if a["session"] == "cloud-x")
+        self.assertEqual(agent["delivery"]["action"], "fired_done")
+        self.assertFalse(self.worker.waiting)
+
     def test_seq_is_per_room(self):
         """另一間房的流水號比較大，不能擋住這間房的新訊息。"""
         self.worker.state = {"R99": {"seq": 500, "at": 1000, "silent": 0}}

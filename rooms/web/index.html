@@ -393,9 +393,9 @@ function stateOf(m) {
   const d = (a.delivery || {}).action;
   if (m.off) return ["下線", "var(--off)"];
   if (m.dnd) return ["勿擾", "var(--dnd)"];
-  if (["uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed"].includes(d)) return ["送不到", "var(--bad)"];
+  if (["uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed", "fire_failed"].includes(d)) return ["送不到", "var(--bad)"];
   if (d === "no_reply") return ["沒回應", "var(--bad)"];
-  if (d === "slack_sent") return ["等回覆", "var(--dnd)"];
+  if (d === "slack_sent" || d === "fired") return ["等回覆", "var(--dnd)"];
   if (m.online) return ["線上", "var(--ok)"];
   return ["閒著", "var(--idle)"];
 }

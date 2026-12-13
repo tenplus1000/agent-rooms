@@ -61,6 +61,7 @@ class FireWorker(dispatch.Worker):
         self.trigger = trigger
         self.token = token
         self.path = os.path.join(STATE_DIR, session.replace("/", "_") + ".json")
+        self.waiting = False           # 按過門鈴、還沒看到它處理完（畫面上顯示「等回覆」）
         self.state = self.load()       # {房號: {"seq": 上次按門鈴時最新的那則, "at": 按的時間, "silent": 已報過沒回應的 seq}}
                                        # 每間房分開記：seq 是每間房自己的流水號，不同房不能比
 
@@ -92,6 +93,8 @@ class FireWorker(dispatch.Worker):
                 if got["events"] and not self.stop:
                     self.step(got["room_id"], got["events"])
                     time.sleep(POLL)                   # 有待處理的就會立刻回，不睡會空轉
+                elif self.waiting:
+                    self.done()
             except Exception as error:
                 log(self.session, "網址成員出錯", error)
                 time.sleep(dispatch.BACKOFF["error"])
@@ -127,5 +130,11 @@ class FireWorker(dispatch.Worker):
         self.sent.append(now)
         mark.update(seq=newest, at=now)
         self.save()
+        self.waiting = True
         self.note("fired", f"#{newest} 已叫醒它（{run_id}），等它自己來拿")
         return "fired"
+
+    def done(self):
+        """叫醒它的訊息都 ack 掉了：記一筆，畫面上的「等回覆」換掉。"""
+        self.waiting = False
+        self.note("fired_done", "找它的訊息都處理完了")
