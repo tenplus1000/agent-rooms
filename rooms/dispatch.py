@@ -1307,13 +1307,13 @@ def start_local_helper():
     log("本機小幫手跟著開了，127.0.0.1:", local.PORT)
 
 
-def targets(agents, slack_members):
-    """要替誰開長連線：房裡、沒標下線的 Codex／Claude，加上 Slack 成員（不在房裡也要替它看頻道）。
+def targets(agents, slack_members, fire_members=()):
+    """要替誰開長連線：房裡、沒標下線的 Codex／Claude，加上 Slack 成員（不在房裡也要替它看頻道）和用網址叫醒的成員。
     下線的不開：核心本來就不叫醒下線的人，替它們掛著連線只是空等（2026-12-13 房裡 715 個有 691 個下線，
     撐爆核心的檔案上限）。回傳 (要開的 {session: kind}, 要看使用者回來沒的下線 Codex {session: off})。"""
     wanted, watch = {}, {}
     for a in agents:
-        if a["session"] in slack_members:
+        if a["session"] in slack_members or a["session"] in fire_members:
             wanted[a["session"]] = a["kind"]
         elif a.get("room_id") and a["kind"] in ("codex", "claude"):
             if not a.get("off"):
@@ -1339,14 +1339,16 @@ def main():
     start_local_helper()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
-    from rooms import slack
+    from rooms import fire, slack
     slack_members = slack.members()
-    log("轉送程式啟動，核心", BASE, f"，Slack 成員 {len(slack_members)} 位" if slack_members else "")
+    fire_members = fire.members()
+    log("轉送程式啟動，核心", BASE, f"，Slack 成員 {len(slack_members)} 位" if slack_members else "",
+        f"，網址成員 {len(fire_members)} 位" if fire_members else "")
     revived = 0.0
     while True:
         try:
             agents = call("GET", "/api/overview")["agents"]
-            wanted, watch = targets(agents, slack_members)
+            wanted, watch = targets(agents, slack_members, fire_members)
             if time.time() - revived > 15:
                 revived = time.time()
                 revive(watch)
@@ -1354,6 +1356,8 @@ def main():
                 kind = wanted[session]
                 if session in slack_members:
                     workers[session] = slack.SlackWorker(session, slack_members[session])
+                elif session in fire_members:
+                    workers[session] = fire.FireWorker(session, fire_members[session])
                 else:
                     workers[session] = (Worker if kind == "codex" else
                                         HeadlessClaudeWorker if claude_member(session) else ClaudeWorker)(session)
