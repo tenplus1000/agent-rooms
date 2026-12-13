@@ -352,6 +352,20 @@ class WakeTest(unittest.TestCase):
         self.core.set_owner(USER, self.room, "s-x")                          # 人在哪跟誰負責分開記：不在房裡也能當
         self.assertEqual(self.core.room(USER, self.room)["owner"], "s-x")
 
+    def test_resume_releases_what_was_held(self):
+        self.pause()
+        self.core.resume("s-boss", self.room)
+        released = self.core.events[self.room][-1]
+        self.assertEqual(released["type"], "released")
+        self.assertEqual(released["wake"], ["s-b"])
+        self.assertIn("再換你", released["text"])
+
+    def test_user_speaking_releases_what_was_held(self):
+        self.pause()
+        self.core.post(USER, self.room, "好了，b 繼續")
+        types = [e["type"] for e in self.core.events[self.room][-2:]]
+        self.assertEqual(types, ["released", "post"])
+
     def test_resume_clears_the_pause(self):
         self.pause()
         self.assertTrue(self.core.resume("s-boss", self.room)["resumed"])

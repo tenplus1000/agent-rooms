@@ -161,7 +161,7 @@ def line_for(event, room_name):
         if event.get("released"):
             line += f"；{event['owner_name']} 原本負責的 {'、'.join(event['released'])} 交還 {USER_NAME}"
         return line
-    if kind == "paused":
+    if kind in ("paused", "released"):
         return head + event["text"]
     if kind == "room_created":
         return head + f"開了這間房：{event['name']}"

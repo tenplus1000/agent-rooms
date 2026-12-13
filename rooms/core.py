@@ -195,9 +195,10 @@ class Core:
             # 使用者在隱藏的房裡開口（直接發、對話視窗、@ 轉過去的）：跟暫停一樣，他一開口就召回
             room.pop("hidden", None)
             self._emit(room_id, "shown", actor, auto=True)
+            self._release_held(room_id, actor)
         if room.get("hidden") and actor != USER and fields.get("wake"):
             # 隱藏的房＝暫時不用：訊息照記，不叫醒任何人（使用者自己開口的照送）
-            fields = {**fields, "wake": [], "held": True, "held_hidden": True}
+            fields = {**fields, "wake": [], "held": True, "held_hidden": True, "held_wake": list(fields["wake"])}
         rows = self.events.setdefault(room_id, [])
         event = {"seq": len(rows) + 1, "at": _now(), "room_id": room_id, "type": kind,
                  "from": actor, "from_name": self.name_of(actor), **fields}
@@ -585,6 +586,7 @@ class Core:
             room["max_hops"] = limit
             if room.get("paused") and (not limit or room.get("hops", 0) <= limit):
                 room["paused"] = False
+                self._release_held(room_id, actor)
                 for thread in self.state["threads"].values():
                     if thread["room_id"] == room_id and thread["kind"] == "paused" and not thread.get("closed"):
                         thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 調整上限")
@@ -607,6 +609,8 @@ class Core:
                 else:
                     room.pop("hidden", None)
                 self._emit(room_id, "hidden" if hidden else "shown", actor)
+                if not hidden:
+                    self._release_held(room_id, actor)
             self._commit()
             return self._room_view(room_id)
 
@@ -1263,7 +1267,9 @@ class Core:
                     wake.append(sid)                  # 全域角色不在房裡，@ 它照樣叫醒
             if actor == USER:
                 room["hops"] = 0
-                room["paused"] = False
+                if room.get("paused"):
+                    room["paused"] = False
+                    self._release_held(room_id, actor)
                 if not mentions and not everyone and host:
                     wake.append(host)                # 使用者沒點名就是對負責人說（他暫時在別間也叫得到）
                 elif not mentions and not everyone and not desk:
@@ -1285,6 +1291,7 @@ class Core:
             if USER in mentions:                     # 等使用者的事：常駐型代理要知道
                 wake += [sid for sid in self._woken_on("user") if sid != actor and sid not in wake]
             just_paused = False
+            held_wake = []
             if actor != USER and wake:
                 room["hops"] = room.get("hops", 0) + 1
                 limit = room.get("max_hops", MAX_HOPS)
@@ -1292,9 +1299,11 @@ class Core:
                     room["paused"] = just_paused = True
                     self._open_thread(room_id, USER, actor, paused_text(limit), "paused")
                 if room.get("paused"):
-                    wake = []                       # 暫停中：訊息照記，不叫醒人
+                    held_wake, wake = wake, []      # 暫停中：訊息照記，不叫醒人；解除時補送給這些人
             held = bool(room.get("paused")) and actor != USER
             extra = {"judged": judged} if judged else {}
+            if held and held_wake:
+                extra["held_wake"] = held_wake
             if self_call and not held:
                 wake.append(actor)
                 extra["self_call"] = True
@@ -1612,6 +1621,8 @@ class Core:
             was = bool(room.get("paused"))
             room["hops"] = 0
             room["paused"] = False
+            if was:
+                self._release_held(room_id, actor)
             for thread in self.state["threads"].values():
                 if thread["room_id"] == room_id and thread["kind"] == "paused" and not thread.get("closed"):
                     thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 解除暫停")
@@ -1628,11 +1639,42 @@ class Core:
             was_paused = bool(room.get("paused"))
             room["hops"] = 0
             room["paused"] = False
+            if was_paused:
+                self._release_held(room["room_id"], USER)
             for thread in self.state["threads"].values():     # 只收掉「暫停」那條；@使用者的問題他還沒回
                 if thread["room_id"] == room["room_id"] and thread["kind"] == "paused" and not thread.get("closed"):
                     thread.update(closed=_now(), closed_by=USER, note=f"使用者在 {agent['name']} 的對話裡講話")
             self._commit()
             return {"room_id": room["room_id"], "resumed": was_paused}
+
+    RELEASE_CLIP = 2000         # 補送時每則最多附幾個字（全文在房間紀錄）
+
+    def _release_held(self, room_id, actor):
+        """暫停或隱藏解除：那段時間記下、沒叫醒人的訊息，補送給當時要叫醒的人（2026-12-14 使用者：要補送）。
+        合成一則「補送」事件，叫醒的人是那些訊息原本要叫的人的聯集；已經補送過的（released_seq 之前）不再送。
+        房間還在暫停或隱藏就不送（例如解除暫停但還隱藏著）。"""
+        room = self.state["rooms"][room_id]
+        if room.get("paused") or room.get("hidden"):
+            return None
+        done = room.get("released_seq", 0)
+        held = [e for e in self.events.get(room_id, [])
+                if e["seq"] > done and e.get("type") == "post" and e.get("held_wake")]
+        if not held:
+            return None
+        wake = []
+        for e in held:
+            wake += [m for m in e["held_wake"] if m not in wake and m in self.state["agents"]]
+        lines = []
+        for e in held:
+            text = e.get("text", "")
+            if len(text) > self.RELEASE_CLIP:
+                text = text[:self.RELEASE_CLIP] + f"…（全文看房間紀錄 #{e['seq']}）"
+            who = "、".join(self.name_of(m) for m in e["held_wake"])
+            files = "".join(f"\n〔附件〕{f.get('name')}" for f in e.get("files") or [])
+            lines.append(f"#{e['seq']} {e['from_name']}（找 {who}）：{text}{files}")
+        room["released_seq"] = held[-1]["seq"]
+        text = "房間恢復了。暫停或隱藏的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n" + "\n".join(lines)
+        return self._emit(room_id, "released", actor, text=text, wake=wake, released=[e["seq"] for e in held])
 
     def _open_thread(self, room_id, whose, opener, text, kind, ref=None):
         # 同一個人、同一種、同一個來源只留一條，新的蓋舊的
