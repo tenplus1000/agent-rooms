@@ -313,6 +313,22 @@ class SlackMemberTest(unittest.TestCase):
             self.worker.poll(); self.worker.poll()
         self.assertEqual(len(reads), slack.BUDGET)
 
+    def test_one_message_of_commands_wakes_it_once(self):
+        # 每發一則就用掉它一次觸發（每小時約 30 次）：同一則的指令結果合成一則，成功的動作不另外回
+        import subprocess
+        def fake_run(argv, input=None, **kw):
+            failed = argv[1] == "board"
+            return subprocess.CompletedProcess(argv, 1 if failed else 0, stdout="輸出：" + argv[1], stderr="")
+        before = len(self.fake.posts)
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            self.reply("/room role 甲 寫角色\n/room who\n/room task claim T1\n/room board --set - 新白板")
+        new = self.fake.posts[before + 1:]                            # 第一則是房間找它的那則
+        self.assertEqual(len(new), 1)
+        self.assertIn("輸出：who", new[0][1])                          # 查詢類要回
+        self.assertIn("board", new[0][1])                             # 失敗的要回
+        self.assertNotIn("輸出：role", new[0][1])                      # 成功的動作不回
+        self.assertNotIn("輸出：task", new[0][1])
+
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
         got = self.pending()

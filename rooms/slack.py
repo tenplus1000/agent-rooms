@@ -47,6 +47,8 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你），"
           "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
           "task list|claim|submit|close、off、on、role、create、hosts、spawn、quota；指令那行不會貼進房間。"
+          "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
+          "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
 # 轉給 room 指令跑的（它的身分、核心判權限）。不放：host（要使用者原話，它拿不出可查證的）、
 # 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
@@ -99,6 +101,17 @@ def bare_dash(arg):
         elif ch == "-" and (i == 0 or arg[i - 1].isspace()) and (i + 1 == len(arg) or arg[i + 1].isspace()):
             return i
     return None
+
+
+def informative(name, words):
+    """這個指令的結果它要看（查詢類）；其他的是動作，成功就不用回。"""
+    if name in ("read", "who", "threads", "hosts", "quota"):
+        return True
+    if name == "board":
+        return "--set" not in words
+    if name == "task":
+        return not words or words[0] == "list"
+    return False
 
 
 def split_commands(text):
@@ -390,8 +403,10 @@ class SlackWorker(dispatch.Worker):
                 changed = True
                 if text or files:
                     self.note("slack_replied", f"#{row['seq']} 它在 Slack 回了，已貼回房間")
+                self.batch = []
                 for name, arg, given in commands:
                     self.command(name, arg, given)
+                self.flush()
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
                 changed = True
@@ -422,6 +437,7 @@ class SlackWorker(dispatch.Worker):
             if msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]:
                 continue                        # 回在某一串裡的，由 poll 照那一串處理
             text, commands = split_commands(unescape(msg.get("text", "")))
+            self.batch = []
             for name, arg, given in commands:
                 self.command(name, arg, given)
             files = []
@@ -431,14 +447,13 @@ class SlackWorker(dispatch.Worker):
                 except Exception as error:
                     log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                     files.append((f.get("name") or "file", None))
-            if not (text or files):
-                continue
-            room_id = self.here()
-            if not room_id:
-                self.tell(None, "你現在不在任何房間，這則沒有貼出去。先單獨一行寫 /room move <房號> 進房，再說一次。")
-                continue
-            if self.relay(room_id, text, files):
-                self.note("slack_spoke", f"它在 Slack 主動發言，已貼進 {room_id}")
+            if text or files:
+                room_id = self.here()
+                if not room_id:
+                    self.tell(None, "你現在不在任何房間，這則沒有貼出去。先單獨一行寫 /room move <房號> 進房，再說一次。")
+                elif self.relay(room_id, text, files):
+                    self.note("slack_spoke", f"它在 Slack 主動發言，已貼進 {room_id}")
+            self.flush()
         if rows:
             self.save()
 
@@ -502,10 +517,13 @@ class SlackWorker(dispatch.Worker):
             done = subprocess.run(argv, input=given or "", capture_output=True, text=True, timeout=180,
                                   cwd=os.path.expanduser("~"))
             out = (done.stdout + ("\n" + done.stderr if done.stderr.strip() else "")).strip() or "（沒有輸出）"
-            status = "完成" if done.returncode == 0 else f"沒做成（代碼 {done.returncode}）"
+            ok = done.returncode == 0
+            status = "完成" if ok else f"沒做成（代碼 {done.returncode}）"
         except subprocess.TimeoutExpired:
-            out, status = "三分鐘沒跑完，停掉了", "沒做成"
+            ok, out, status = False, "三分鐘沒跑完，停掉了", "沒做成"
         log(self.session, "指令結果", name, status)
+        if ok and not informative(name, words):
+            return                          # 成功的動作不另外叫醒它：房間紀錄看得到，觸發次數留給要看結果的
         head = f"/room {name} {arg}：{status}\n"
         if len(out) > LONG:
             fname = f"room-{name}-結果.txt"
@@ -513,8 +531,19 @@ class SlackWorker(dispatch.Worker):
                              [{"name": fname, "data": out.encode("utf-8")}])
         self.tell(room_id, head + out)
 
+    def flush(self):
+        """同一則裡的指令結果合成一則送出：每發一則就用掉它一次觸發（平台每小時約 30 次，用完就叫不醒）。"""
+        batch, self.batch = self.batch, None
+        if batch:
+            room_id = next((r for r, _, _ in batch if r), None)
+            self.tell(room_id, "\n\n".join(t for _, t, _ in batch), [f for _, _, fs in batch for f in fs])
+
     def tell(self, room_id, text, files=()):
-        """發一則新的給它（會叫醒它）；它在那則底下回的貼回 room_id（沒有就貼到它現在的房）。"""
+        """發一則新的給它（會叫醒它）；它在那則底下回的貼回 room_id（沒有就貼到它現在的房）。
+        正在處理同一則裡的指令時先收著，處理完由 flush 合成一則。"""
+        if getattr(self, "batch", None) is not None:
+            self.batch.append((room_id, text, list(files)))
+            return
         body = escape(text) + "\n" + FOOTER
         ts = self.upload(body, files) if files else slack(
             "chat.postMessage", self.get_token(), body={"channel": self.conf["channel"], "text": body})["ts"]
