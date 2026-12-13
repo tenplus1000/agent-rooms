@@ -2,13 +2,16 @@
 
 它連不到核心，所以轉送程式替它在房間裡收訊息、回話：
 - 房間有叫醒它的訊息 → 機器人在指定的 Slack 頻道各發一則（不合併，一則對一則，看得到每則有沒有送出）。
+  那一則自己帶的附件一起傳上去；前情裡別人貼的檔只給檔名。
   不 @ 它：那類助手只有擁有者本人 @ 才會醒，別的機器人 @ 叫不醒；要靠它自己設的「頻道新訊息」觸發。
-- 它在那一則的討論串回覆 → 以它的身分貼回房間（只收設定的那個 Slack 使用者寫的）。
+- 它在那一則的討論串回覆 → 以它的身分貼回房間（只收設定的那個 Slack 使用者寫的）；它附的檔案
+  下載進那間房的資料夾、附在那則訊息上（類型限制跟遠端成員一樣）。
 - 一直沒回 → 在房裡告訴找它的人。
 
 設定（local.env，不進 git）：
   ROOMS_SLACK_MEMBERS="<房間身分>=<頻道 ID>:<它的 Slack 使用者 ID>"，多個用逗號分隔
-  ROOMS_SLACK_TOKEN_FILE  機器人的 token 檔（預設 ~/.config/agent-rooms/slack-bot.token），需要 chat:write、channels:history
+  ROOMS_SLACK_TOKEN_FILE  機器人的 token 檔（預設 ~/.config/agent-rooms/slack-bot.token），
+                          需要 chat:write、channels:history、files:write、files:read
 """
 import html
 import json
@@ -31,6 +34,7 @@ POLL = 10                 # 多久看一次討論串
 SEND_GAP = 1.2
 CONTEXT = 8              # 前情最多帶幾則
 CLIP = 500               # 前情每則最多幾個字            # 連發時每則間隔（Slack 發文限制約每秒一則）
+FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
 FOOTER = "（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字）"
 
 
@@ -64,6 +68,17 @@ def slack(method, token, params=None, body=None):
     return got
 
 
+def put(url, data):
+    """把檔案內容傳到 Slack 給的上傳網址。"""
+    with urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST"), timeout=120) as resp:
+        resp.read()
+
+
+def download(url, token):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + token}), timeout=120) as resp:
+        return resp.read()
+
+
 def escape(text):
     """Slack 只要跳脫這三個字元；房間裡寫的 <@U…> 這類不能變成真的 @。"""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -73,16 +88,18 @@ def unescape(text):
     return html.unescape(text)
 
 
-def render(event, room_name, before=()):
-    """一則叫醒它的訊息；before 是同一批裡在它前面、沒叫醒它的對話，附在前面當前情。"""
+def render(event, room_name, before=(), attached=()):
+    """一則叫醒它的訊息；before 是同一批裡在它前面、沒叫醒它的對話，附在前面當前情。
+    attached：跟這則一起傳到 Slack 的附件（rel）；其他附件（含前情裡的）只給檔名。"""
     from rooms.cli import line_for
 
     def one(e):
         line = line_for(e, room_name)
         if e.get("files"):
-            # 附件是本機路徑，它讀不到：只留檔名
-            line = line.split("\n〔附件〕")[0] + "".join(f"\n〔附件〕{f.get('name')}（在房間資料夾，Slack 這邊讀不到）"
-                                                        for f in e["files"])
+            # 附件在本機：叫醒它的那則自己帶的才傳過去，其他只給檔名
+            line = line.split("\n〔附件〕")[0] + "".join(
+                f"\n〔附件〕{f.get('name')}（" + ("附在這則）" if f.get("rel") in attached else "沒有傳過來）")
+                for f in e["files"])
         return line
     parts = []
     if before:
@@ -153,10 +170,14 @@ class SlackWorker(dispatch.Worker):
             if not first:
                 time.sleep(SEND_GAP)
             first = False
-            text = render(event, room["name"], before)
+            files = self.sendable(event)
+            text = render(event, room["name"], before, attached=[f["rel"] for f in files])
             try:
-                got = slack("chat.postMessage", self.get_token(),
-                            body={"channel": self.conf["channel"], "text": text, "unfurl_links": False})
+                if files:
+                    got = {"ts": self.upload(text, files)}
+                else:
+                    got = slack("chat.postMessage", self.get_token(),
+                                body={"channel": self.conf["channel"], "text": text, "unfurl_links": False})
             except SlackError as error:
                 self.fail("unavailable", f"Slack 拒絕發文（{error}），#{event['seq']} 起的訊息留著，之後會再試", events[k:])
                 time.sleep(dispatch.BACKOFF["unavailable"] if str(error) != "ratelimited" else 30)
@@ -170,13 +191,57 @@ class SlackWorker(dispatch.Worker):
             call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
             call("POST", "/api/touch", session=self.session)
             before = []
+            if not got["ts"]:
+                self.fail("uncertain", f"#{event['seq']} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", [event])
+                continue
             self.state["sent"][got["ts"]] = {"room_id": room_id, "seq": event["seq"], "from": event.get("from"),
                                              "at": time.time(), "replied": None, "seen": [], "warned": False}
             self.save()
             self.last_sent = time.time()
             self.sent.append(self.last_sent)
             self.reported = None
-            self.note("slack_sent", f"#{event['seq']} 已發到 Slack，等它回覆")
+            self.note("slack_sent", f"#{event['seq']} 已發到 Slack" + (f"（附 {len(files)} 個檔）" if files else "") + "，等它回覆")
+
+    def sendable(self, event):
+        """叫醒它的這則自己帶的附件，在上限內、這台找得到的才傳。"""
+        from rooms.cli import file_path
+        found = []
+        for f in event.get("files") or ():
+            path = file_path(f.get("rel", ""))
+            try:
+                if os.path.getsize(path) <= FILE_LIMIT:
+                    found.append({**f, "path": path})
+            except OSError:
+                pass
+        return found
+
+    def upload(self, text, files):
+        """附件傳到 Slack，連同文字發成頻道裡的一則；回那一則的 ts（找不到回 None）。"""
+        token, ids = self.get_token(), []
+        for f in files:
+            with open(f["path"], "rb") as fh:
+                data = fh.read()
+            got = slack("files.getUploadURLExternal", token, params={"filename": f.get("name") or "file", "length": len(data)})
+            put(got["upload_url"], data)
+            ids.append({"id": got["file_id"], "title": f.get("name") or "file"})
+        slack("files.completeUploadExternal", token,
+              body={"files": ids, "channel_id": self.conf["channel"], "initial_comment": text})
+        for _ in range(10):                     # 那一則的 ts 要等 Slack 把檔案分享進頻道才查得到
+            info = slack("files.info", token, params={"file": ids[0]["id"]})["file"]
+            for kind in ("public", "private"):
+                for share in (info.get("shares", {}).get(kind, {}).get(self.conf["channel"]) or ()):
+                    return share["ts"]
+            time.sleep(1)
+        return None
+
+    def fetch(self, f):
+        """它在討論串附的檔案：下載下來，回 (名字, 內容)；不收的類型或太大回 (名字, None)。"""
+        from rooms.core import Core
+        name = f.get("name") or f.get("title") or "file"
+        url = f.get("url_private_download") or f.get("url_private")
+        if not url or (f.get("size") or 0) > FILE_LIMIT or os.path.splitext(name)[1].lower() not in Core.REMOTE_TYPES:
+            return name, None
+        return name, download(url, self.get_token())
 
     def poll(self):
         """看每一則送出去的討論串，有它的新回覆就以它的身分貼回房間。"""
@@ -199,7 +264,14 @@ class SlackWorker(dispatch.Worker):
                 if msg.get("user") != self.conf["user"] or msg["ts"] in row["seen"]:
                     continue
                 text = unescape(msg.get("text", "")).strip()
-                if text and self.relay(row["room_id"], text):
+                files = []
+                for f in msg.get("files") or ():
+                    try:
+                        files.append(self.fetch(f))
+                    except Exception as error:
+                        log(self.session, "下載它附的檔案失敗", f.get("name"), error)
+                        files.append((f.get("name") or "file", None))
+                if (text or files) and self.relay(row["room_id"], text, files):
                     row["seen"].append(msg["ts"])
                     row["replied"] = row["replied"] or now
                     changed = True
@@ -212,8 +284,10 @@ class SlackWorker(dispatch.Worker):
         if changed:
             self.save()
 
-    def relay(self, room_id, text):
-        """貼回原本那間房；它已經換房就貼到它現在的房。"""
+    def relay(self, room_id, text, files=()):
+        """貼回原本那間房；它已經換房就貼到它現在的房。files：[(名字, 內容或 None)]，
+        有內容的放進那間房的資料夾附在訊息上，收不下來的在訊息後面註明。"""
+        import base64
         for target in (room_id, None):
             try:
                 if target is None:
@@ -221,7 +295,16 @@ class SlackWorker(dispatch.Worker):
                     target = me.get("room_id")
                     if not target or target == room_id:
                         break
-                call("POST", f"/api/rooms/{target}/post", text=text, **{"as": self.session})
+                saved, skipped = [], []
+                for name, data in files:
+                    if data is None:
+                        skipped.append(name)
+                        continue
+                    saved.append(call("POST", f"/api/rooms/{target}/upload", name=name,
+                                      data=base64.b64encode(data).decode("ascii"), **{"as": self.session}))
+                if skipped:
+                    text += "".join(f"\n〔附件〕{n}（類型不收或太大，留在 Slack）" for n in skipped)
+                call("POST", f"/api/rooms/{target}/post", text=text, files=saved, **{"as": self.session})
                 return True
             except Exception as error:
                 log(self.session, "貼回房間失敗", target, error)

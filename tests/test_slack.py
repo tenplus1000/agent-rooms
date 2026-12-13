@@ -18,6 +18,8 @@ class FakeSlack:
         self.posts = []          # [(ts, text)]
         self.replies = {}        # ts -> [msg]
         self.fail = None
+        self.uploads = []
+        self.shared = {}
 
     def __call__(self, method, token, params=None, body=None):
         if method == "chat.postMessage":
@@ -26,6 +28,17 @@ class FakeSlack:
             ts = f"{1000 + len(self.posts)}.000100"
             self.posts.append((ts, body["text"]))
             return {"ok": True, "ts": ts}
+        if method == "files.getUploadURLExternal":
+            fid = f"F{len(self.uploads)}"
+            self.uploads.append({"id": fid, "name": params["filename"]})
+            return {"ok": True, "upload_url": "https://up/" + fid, "file_id": fid}
+        if method == "files.completeUploadExternal":
+            ts = f"{1000 + len(self.posts)}.000100"
+            self.posts.append((ts, body["initial_comment"]))
+            self.shared = {f["id"]: ts for f in body["files"]}
+            return {"ok": True}
+        if method == "files.info":
+            return {"ok": True, "file": {"shares": {"public": {"C1": [{"ts": self.shared[params["file"]]}]}}}}
         if method == "conversations.replies":
             ts = params["ts"]
             return {"ok": True, "messages": [{"ts": ts, "user": "UBOT"}] + self.replies.get(ts, [])}
@@ -43,7 +56,11 @@ class SlackMemberTest(unittest.TestCase):
         self.patches = [mock.patch.object(cli, "BASE", base), mock.patch.object(dispatch, "BASE", base),
                         mock.patch.object(slack, "slack", self.fake),
                         mock.patch.object(slack, "STATE_DIR", os.path.join(self._tmp.name, "slack")),
-                        mock.patch.object(slack, "SEND_GAP", 0)]
+                        mock.patch.object(slack, "SEND_GAP", 0),
+                        mock.patch.dict(os.environ, {"ROOMS_DATA_DIR": self._tmp.name}),
+                        mock.patch.object(slack, "put", lambda url, data: self.put.append((url, data))),
+                        mock.patch.object(slack, "download", lambda url, token: b"from-slack:" + url.encode())]
+        self.put = []
         for p in self.patches:
             p.start()
         self.core.register("s-a", "claude", "甲")
@@ -99,6 +116,35 @@ class SlackMemberTest(unittest.TestCase):
                  if e["type"] == "post" and e["from"] == "dots-x"]
         self.assertEqual([e["text"] for e in posts], ["看好了 <3 @甲"])
         self.assertIn("s-a", posts[0].get("wake", []))                # 回覆裡 @ 人照常叫醒
+
+    def test_own_attachments_go_with_the_post_context_ones_do_not(self):
+        import base64
+        up = lambda name: self.core.save_file("s-a", self.room, name, base64.b64encode(b"data-" + name.encode()).decode())
+        self.core.post("s-a", self.room, "前面貼的", files=[up("old.txt")])
+        self.core.post("s-a", self.room, "@小點 看這個", files=[up("new.png")])
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        self.assertEqual([u["name"] for u in self.fake.uploads], ["new.png"])      # 只傳它自己那則的
+        self.assertEqual(self.put[0][1], b"data-new.png")
+        ts, text = self.fake.posts[0]
+        self.assertIn("new.png（附在這則）", text)
+        self.assertIn("old.txt（沒有傳過來）", text)
+        self.assertIn(ts, self.worker.state["sent"])                               # 回覆照樣追得到
+
+    def test_reply_files_land_in_the_room_folder(self):
+        self.core.post("s-a", self.room, "@小點 回個檔")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts = self.fake.posts[0][0]
+        self.fake.replies[ts] = [{"ts": "2000.3", "user": "UDOT", "text": "給你", "files": [
+            {"name": "back.txt", "size": 4, "url_private_download": "https://f/back"},
+            {"name": "tool.exe", "size": 4, "url_private_download": "https://f/exe"}]}]
+        self.worker.poll()
+        post = [e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"][-1]
+        self.assertEqual([f["name"] for f in post["files"]], ["back.txt"])
+        self.assertIn("tool.exe（類型不收或太大，留在 Slack）", post["text"])
+        with open(cli.file_path(post["files"][0]["rel"]), "rb") as fh:
+            self.assertEqual(fh.read(), b"from-slack:https://f/back")
 
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
