@@ -33,6 +33,7 @@ KEEP = 86400              # 沒回的最多看一天
 POLL = 10                 # 多久看一次討論串
 SEND_GAP = 1.2
 CONTEXT = 8              # 前情最多帶幾則
+BOARD_CLIP = 2000         # 白板最多附幾個字
 CLIP = 500               # 前情每則最多幾個字            # 連發時每則間隔（Slack 發文限制約每秒一則）
 FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
 FOOTER = "（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字）"
@@ -164,6 +165,10 @@ class SlackWorker(dispatch.Worker):
         room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
         before, first = [], True
         for k, event in enumerate(events):
+            if event.get("from") == self.session:
+                # 它自己的話（回覆裡提到自己的名字會被當成 @自己）：不送回去給它
+                call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
+                continue
             if self.session not in event.get("wake", ()):
                 before.append(event)
                 continue
@@ -172,6 +177,9 @@ class SlackWorker(dispatch.Worker):
             first = False
             files = self.sendable(event)
             text = render(event, room["name"], before, attached=[f["rel"] for f in files])
+            board = self.board(room_id)
+            if board:
+                text += "\n" + escape(board)
             try:
                 if files:
                     got = {"ts": self.upload(text, files)}
@@ -201,6 +209,21 @@ class SlackWorker(dispatch.Worker):
             self.sent.append(self.last_sent)
             self.reported = None
             self.note("slack_sent", f"#{event['seq']} 已發到 Slack" + (f"（附 {len(files)} 個檔）" if files else "") + "，等它回覆")
+
+    def board(self, room_id):
+        """這間房的白板：跟上次給它看的不一樣才附上（它沒辦法自己去讀）。"""
+        import hashlib
+        try:
+            text = call("GET", f"/api/rooms/{room_id}/whiteboard", **{"as": self.session}) or ""
+        except Exception as error:
+            log(self.session, "讀不到白板", room_id, error)
+            return ""
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()
+        seen = self.state.setdefault("boards", {})
+        if not text.strip() or seen.get(room_id) == digest:
+            return ""
+        seen[room_id] = digest
+        return "〔這間房的白板，有更新才附〕\n" + (text if len(text) <= BOARD_CLIP else text[:BOARD_CLIP] + "…")
 
     def sendable(self, event):
         """明確 @ 它的這則自己帶的附件，在上限內、這台找得到的才傳。

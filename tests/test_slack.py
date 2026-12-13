@@ -169,6 +169,21 @@ class SlackMemberTest(unittest.TestCase):
         self.worker.poll()
         self.assertEqual(self.worker.state["sent"][ts]["seen"], ["2000.9"])
 
+    def test_own_words_are_not_sent_back(self):
+        self.core.post("dots-x", self.room, "請 @小點 重貼")          # 回覆裡提到自己
+        got = self.core.listen("dots-x", wait=0, consume=False, heartbeat=False)
+        self.worker.deliver(got["room_id"], got["events"])
+        self.assertEqual(self.fake.posts, [])
+
+    def test_whiteboard_goes_along_when_it_changed(self):
+        self.core.set_whiteboard(USER, self.room, "白板暗號 7")
+        for text in ("@小點 一", "@小點 二"):
+            self.core.post("s-a", self.room, text)
+            got = self.pending()
+            self.worker.deliver(got["room_id"], got["events"])
+        self.assertIn("白板暗號 7", self.fake.posts[0][1])
+        self.assertNotIn("白板暗號 7", self.fake.posts[1][1])         # 沒改就不再附
+
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
         got = self.pending()
