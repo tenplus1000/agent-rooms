@@ -16,6 +16,7 @@
 import html
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -36,7 +37,11 @@ CONTEXT = 8              # 前情最多帶幾則
 BOARD_CLIP = 2000         # 白板最多附幾個字
 CLIP = 500               # 前情每則最多幾個字            # 連發時每則間隔（Slack 發文限制約每秒一則）
 FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
-FOOTER = "（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字）"
+FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字。"
+          "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
+          "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你）；指令那行不會貼進房間）")
+COMMAND = re.compile(r"^\s*/room\s+(\w+)\s*(.*?)\s*$")
+FILES_SHOWN = 50          # /room files 最多列幾個（新的在前）
 
 
 def members():
@@ -67,6 +72,22 @@ def slack(method, token, params=None, body=None):
     if not got.get("ok"):
         raise SlackError(got.get("error") or "unknown")
     return got
+
+
+def split_commands(text):
+    """回覆裡單獨一行的 /room 指令拿出來，其他照原樣當發言。"""
+    lines, commands = [], []
+    for line in text.splitlines():
+        m = COMMAND.match(line)
+        if m:
+            commands.append((m.group(1).lower(), m.group(2)))
+        else:
+            lines.append(line)
+    return "\n".join(lines).strip(), commands
+
+
+def size_text(n):
+    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
 def put(url, data):
@@ -289,7 +310,7 @@ class SlackWorker(dispatch.Worker):
             for msg in got.get("messages", [])[1:]:
                 if msg.get("user") != self.conf["user"] or msg["ts"] in row["seen"]:
                     continue
-                text = unescape(msg.get("text", "")).strip()
+                text, commands = split_commands(unescape(msg.get("text", "")))
                 files = []
                 for f in msg.get("files") or ():
                     try:
@@ -297,17 +318,71 @@ class SlackWorker(dispatch.Worker):
                     except Exception as error:
                         log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                         files.append((f.get("name") or "file", None))
-                if (text or files) and self.relay(row["room_id"], text, files):
-                    row["seen"].append(msg["ts"])
-                    row["replied"] = row["replied"] or now
-                    changed = True
+                if (text or files) and not self.relay(row["room_id"], text, files):
+                    continue                    # 貼不回去：下一輪再試（指令也還沒做）
+                row["seen"].append(msg["ts"])
+                row["replied"] = row["replied"] or now
+                changed = True
+                if text or files:
                     self.note("slack_replied", f"#{row['seq']} 它在 Slack 回了，已貼回房間")
+                for name, arg in commands:
+                    self.command(name, arg)
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
                 changed = True
                 self.fail("no_reply", f"#{row['seq']} 發到 Slack {NO_REPLY // 60} 分鐘了還沒回（回了還是會貼回來）",
                           [{"seq": row["seq"], "from": row["from"], "room_id": row["room_id"], "wake": [self.session]}])
         if changed:
+            self.save()
+
+    def here(self):
+        me = next((a for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), {})
+        return me.get("room_id")
+
+    def command(self, name, arg):
+        """它在回覆裡寫的 /room 指令：用它的身分做，權限由核心判。結果要它知道的，發成頻道裡新的一則
+        （會叫醒它），它在那則底下回的照樣貼回房間。"""
+        log(self.session, "指令", name, arg)
+        try:
+            if name == "move":
+                target = None if arg.lower() in ("", "none", "離開") else arg.upper()
+                call("POST", "/api/move", session=self.session, room_id=target, **{"as": self.session})
+                self.note("slack_command", f"它用指令換到 {target or '不在任何房'}")
+                return
+            room_id = self.here()
+            if not room_id:
+                return self.tell(None, "你現在不在任何房間，沒有資料夾可看。")
+            rows = call("GET", f"/api/rooms/{room_id}/files", **{"as": self.session})
+            if name == "files":
+                if not rows:
+                    return self.tell(room_id, f"{room_id} 的資料夾是空的。")
+                shown = sorted(rows, key=lambda r: r.get("at") or "", reverse=True)[:FILES_SHOWN]
+                lines = [f"{r['name']}｜{r.get('by_name') or '不明'}｜{size_text(r['size'])}｜{(r.get('at') or '')[:16].replace('T', ' ')}"
+                         for r in shown]
+                more = f"\n（共 {len(rows)} 個，只列最新 {FILES_SHOWN} 個）" if len(rows) > FILES_SHOWN else ""
+                return self.tell(room_id, f"{room_id} 的資料夾（名稱｜誰放的｜大小｜時間）：\n" + "\n".join(lines) + more
+                                 + "\n要看哪個就回 /room get <檔名>")
+            if name == "get":
+                found = [r for r in rows if r["name"] == arg or r["rel"].endswith(arg)]
+                if not found:
+                    return self.tell(room_id, f"{room_id} 的資料夾裡沒有「{arg}」，用 /room files 看有哪些。")
+                pick = sorted(found, key=lambda r: r.get("at") or "")[-1]
+                files = self.sendable({"mentions": [self.session], "files": [pick]})
+                if not files:
+                    return self.tell(room_id, f"「{arg}」太大或這台找不到，傳不過去。")
+                return self.tell(room_id, f"{room_id} 資料夾裡的 {pick['name']}（{pick.get('by_name') or '不明'} 放的）", files)
+            self.tell(room_id, f"不認得的指令 /room {name}；能用的是 move、files、get。")
+        except Exception as error:
+            self.tell(self.here() if name != "move" else None, f"/room {name} {arg} 沒做成：{error}")
+
+    def tell(self, room_id, text, files=()):
+        """發一則新的給它（會叫醒它）；它在那則底下回的貼回 room_id（沒有就貼到它現在的房）。"""
+        body = escape(text) + "\n" + FOOTER
+        ts = self.upload(body, files) if files else slack(
+            "chat.postMessage", self.get_token(), body={"channel": self.conf["channel"], "text": body})["ts"]
+        if ts:
+            self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": "指令", "from": None,
+                                      "at": time.time(), "replied": None, "seen": [], "warned": True}
             self.save()
 
     def relay(self, room_id, text, files=()):

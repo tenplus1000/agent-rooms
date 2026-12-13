@@ -268,6 +268,18 @@ try:
     check("刪房要確認", "刪掉 專案丙" in (js("document.querySelector('.dialog h3') && document.querySelector('.dialog h3').textContent") or ""))
     js("[...document.querySelectorAll('.dialog button')].pop().click()"); time.sleep(1.8)
     check("專案丙刪掉了", not any(r["room_id"] == r3 for r in call("GET", "/api/overview")["rooms"]))
+    # 房號重複使用：瀏覽器記著舊房看到第 999 則，同號的新房有新訊息照樣要冒泡
+    js(f"seenSeq[{json.dumps(r3)}] = 999; hiddenSeq[{json.dumps(r3)}] = 999; roomBorn[{json.dumps(r3)}] = '2000-01-01T00:00:00+00:00'")
+    again = call("POST", "/api/rooms", name="同號新房")["room_id"]
+    call("POST", "/api/register", session="z9", kind="claude", name="新來的")
+    call("POST", "/api/move", session="z9", room_id=again)
+    time.sleep(3)
+    call("POST", f"/api/rooms/{again}/post", text="同號新房的第一句", **{"as": "z9"}); time.sleep(3)
+    check("房號重複使用：開到同一號", again == r3)
+    check("房號重複使用：新訊息照樣冒泡", "同號新房的第一句" in (js("[...document.querySelectorAll('.bubble')].map(b => b.innerText).join('|')") or ""))
+    call("POST", "/api/move", session="z9", room_id=None)
+    call("POST", f"/api/rooms/{again}/delete")
+    time.sleep(1.5)
     # 泡泡收起：再來一則訊息 → 泡泡 ✕ → 不見；選房「看對話」叫回來
     call("POST", f"/api/rooms/{r2}/post", text="乙這邊有個問題", **{"as": "a2"}); time.sleep(3)
     n = js("document.querySelectorAll('.bubble').length")

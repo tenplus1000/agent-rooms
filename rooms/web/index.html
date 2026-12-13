@@ -270,6 +270,7 @@ const store = {
 };
 const seenSeq = store.get("seen", {});        // 每間房看到第幾則
 const hiddenSeq = store.get("hidden", {});    // 泡泡收起時的最後一則（有更新的才再冒出來）
+const roomBorn = store.get("born", {});       // 上面兩個記的是哪一間：房號會重複使用（刪了再開），同號不同建立時間就是新的一間
 
 // ── 視角：平移＋縮放 ─────────────────────────────
 S.view = store.get("view", { x: 0, y: 0, k: 1 });
@@ -2052,10 +2053,14 @@ async function refresh() {
     if (JSON.stringify(S.ov.calendar) !== calBefore) drawQuota();    // 別人新增、刪除行程，左欄跟著變
     let first = false;
     for (const r of S.ov.rooms) {
-      const last = lastEvent(r);
-      if (!(r.room_id in seenSeq)) { seenSeq[r.room_id] = last ? last.seq : 0; first = true; }
+      const last = lastEvent(r), id = r.room_id, top = last ? last.seq : 0;
+      // 同號的新房（舊的刪了）當成第一次看到。還沒記建立時間的（舊版留下的紀錄）：記的則數比這間的訊息還多，就是舊房的
+      const reused = roomBorn[id] ? roomBorn[id] !== r.created_at : (seenSeq[id] || 0) > top;
+      if (!(id in seenSeq) || reused) { seenSeq[id] = top; first = true; }
+      if (reused) { hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); }
+      if (roomBorn[id] !== r.created_at) { roomBorn[id] = r.created_at; first = true; }
     }
-    if (first) store.set("seen", seenSeq);
+    if (first) { store.set("seen", seenSeq); store.set("born", roomBorn); }
     for (const id of [...S.multi]) if (!rooms().find(r => r.room_id === id)) S.multi.delete(id);
     if (S.sel && !rooms().find(r => r.room_id === S.sel)) S.sel = null;     // 選著的房被隱藏（或刪了）
     render();

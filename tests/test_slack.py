@@ -184,6 +184,39 @@ class SlackMemberTest(unittest.TestCase):
         self.assertIn("白板暗號 7", self.fake.posts[0][1])
         self.assertNotIn("白板暗號 7", self.fake.posts[1][1])         # 沒改就不再附
 
+    def reply(self, text, files=None):
+        self.core.post("s-a", self.room, "@小點 做事")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts = self.fake.posts[-1][0]
+        self.fake.replies[ts] = [{"ts": f"3000.{len(self.fake.posts)}", "user": "UDOT", "text": text, "files": files or []}]
+        self.worker.poll()
+
+    def test_command_lines_run_and_stay_out_of_the_room(self):
+        other = self.core.create_room(USER, "別間")["room_id"]
+        self.reply(f"好，我過去\n/room move {other.lower()}")
+        posts = [e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual([e["text"] for e in posts], ["好，我過去"])
+        me = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
+        self.assertEqual(me["room_id"], other)
+
+    def test_files_and_get_go_back_to_it(self):
+        import base64
+        self.core.save_file("s-a", self.room, "報表.csv", base64.b64encode(b"a,b").decode())
+        self.reply("/room files")
+        listing = self.fake.posts[-1][1]
+        self.assertIn("報表.csv｜甲", listing)
+        self.assertEqual(len([e for e in self.core.history(USER, self.room) if e.get("from") == "dots-x" and e["type"] == "post"]), 0)
+        ts = self.fake.posts[-1][0]
+        self.fake.replies[ts] = [{"ts": "3100.1", "user": "UDOT", "text": "/room get 報表.csv"}]
+        self.worker.poll()
+        self.assertEqual(self.fake.uploads[-1]["name"], "報表.csv")
+        self.assertEqual(self.put[-1][1], b"a,b")
+
+    def test_command_errors_are_told_back(self):
+        self.reply("/room move R99")
+        self.assertIn("沒做成", self.fake.posts[-1][1])
+
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
         got = self.pending()
