@@ -173,11 +173,13 @@ def render(event, room_name, before=(), attached=()):
                 f"\n〔附件〕{f.get('name')}（" + ("附在這則）" if f.get("rel") in attached else "沒有傳過來，要看請對方 @ 你重貼）")
                 for f in e["files"])
         return line
-    parts = []
+    # 找它的那則放最前面、標清楚；前情整段包起來放後面。原本前情在前、中間只隔空行，
+    # 它把整則都當前情跳過（2026-12-13 B9 補測沒回）
+    parts = ["〔找你的，請處理〕\n" + one(event)]
     if before:
         lines = [one(e) for e in before][-CONTEXT:]
-        parts.append("〔前情，不用回〕\n" + "\n".join(l if len(l) <= CLIP else l[:CLIP] + "…" for l in lines))
-    parts.append(one(event))
+        parts.append("〔前情，參考用，在上面那則之前發生〕\n" + "\n".join(l if len(l) <= CLIP else l[:CLIP] + "…" for l in lines)
+                     + "\n〔前情結束〕")
     return escape("\n\n".join(parts)) + "\n" + FOOTER
 
 

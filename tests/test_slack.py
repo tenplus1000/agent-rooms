@@ -102,6 +102,9 @@ class SlackMemberTest(unittest.TestCase):
         self.assertIn("隨便聊聊", first)
         self.assertIn("&lt;@U999&gt;", first)                         # 房裡寫的不會變成真的 @
         self.assertNotIn("前情", second)
+        self.assertTrue(first.startswith("〔找你的，請處理〕"))         # 找它的那則在最前面，前情包起來放後面
+        self.assertLess(first.index("第一件"), first.index("〔前情"))
+        self.assertIn("〔前情結束〕", first)
         self.assertEqual(len(self.worker.state["sent"]), 2)
         self.assertEqual(self.pending()["events"], [])               # 都推進了
         agent = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
