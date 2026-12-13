@@ -45,11 +45,13 @@ function Run-Wsl([string[]]$argv, [int]$wait) {
     $psi.StandardOutputEncoding = [System.Text.Encoding]::Unicode
     $p = [System.Diagnostics.Process]::Start($psi)
     $out = $p.StandardOutput.ReadToEndAsync()
-    if (-not $p.WaitForExit($wait * 1000)) {
-        try { $p.Kill() } catch {}
-        return $null
-    }
-    return @{ code = $p.ExitCode; out = $out.Result }
+    try {
+        if (-not $p.WaitForExit($wait * 1000)) {
+            try { $p.Kill() } catch {}
+            return $null
+        }
+        return @{ code = $p.ExitCode; out = $out.Result }
+    } finally { $p.Dispose() }        # 每分鐘開兩個，不釋放的話幾週下來 handle 會越堆越多
 }
 
 function Notify($text) {
