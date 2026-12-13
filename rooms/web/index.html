@@ -393,6 +393,8 @@ function stateOf(m) {
   if (m.off) return ["下線", "var(--off)"];
   if (m.dnd) return ["勿擾", "var(--dnd)"];
   if (["uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed"].includes(d)) return ["送不到", "var(--bad)"];
+  if (d === "no_reply") return ["沒回應", "var(--bad)"];
+  if (d === "slack_sent") return ["等回覆", "var(--dnd)"];
   if (m.online) return ["線上", "var(--ok)"];
   return ["閒著", "var(--idle)"];
 }
@@ -855,7 +857,7 @@ function msgEl(e) {
       e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
     notice: e.text, tool_linked: `把本機工具 ${e.tool_name} 接到這間房`, tool_unlinked: `把本機工具 ${e.tool_name} 從這間房拿掉`,
-    paused: e.text, delivery: `〔送不到〕${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
+    paused: e.text, delivery: `${e.action === "no_reply" ? "〔沒回應〕" : "〔送不到〕"}${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
   return el("div", { class: "msg sys" }, el("span", { class: "body", text: `${at}　${e.from_name} ${words[e.type] || e.type}` }));
 }
 

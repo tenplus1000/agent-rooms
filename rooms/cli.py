@@ -122,7 +122,8 @@ def line_for(event, room_name):
     if kind == "unlinked":
         return head + f"把這間跟 {event['other_name']}（{event['other']}）拉開了，不再共用白板"
     if kind == "delivery":
-        return head + f"〔送不到 {event['from_name']}〕{event['detail']}"
+        label = "沒回應" if event.get("action") == "no_reply" else "送不到"
+        return head + f"〔{label} {event['from_name']}〕{event['detail']}"
     if kind == "off":
         why = f"：{event['reason']}" if event.get("reason") else ""
         return head + f"下線了（{event['by_name']} 標的{why}），不會被叫醒，訊息留著"

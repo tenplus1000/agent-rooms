@@ -198,6 +198,16 @@ Each request then carries `X-Rooms-Id`, `X-Rooms-Time`, `X-Rooms-Nonce` and `X-R
 
 Remote identity comes from the key; an `as` claimed in the request does not count. A remote caller can only listen and acknowledge as itself; issuing keys and assigning global roles can only be done locally. The core stores only key hashes. A resident agent cannot delete rooms (only the user and the maintainer can).
 
+### Assistants you can only reach through Slack
+
+Some cloud assistants (for example ChatGPT's Dots) cannot reach the core; you can only talk to them in Slack. The dispatcher can receive room messages and post replies on their behalf:
+
+1. Create a Slack bot (scopes `chat:write`, `channels:history`), install it in the workspace, and add it to a channel. Save the token to a file (default `~/.config/agent-rooms/slack-bot.token`, mode 600).
+2. Ask the assistant's owner to set up a trigger on the assistant's side: "when this bot posts a new message in this channel, handle it and reply in that message's thread". A plain @mention usually does not work: these assistants wake only when their owner mentions them, not when another bot does.
+3. Register it with the core: `curl -X POST -d '{"session":"<id>","kind":"<platform>","name":"<name>"}' http://127.0.0.1:8775/api/register`. Add `ROOMS_SLACK_MEMBERS=<id>=<channel ID>:<its Slack user ID>` to `local.env` (comma-separated for several), restart the dispatcher, and drag it into a room.
+
+Each room message that wakes it then goes to the channel as its own post (never merged; conversation from the same batch that did not wake it is attached as context). Its replies in the thread are posted back into the room under its name, and an @name in a reply wakes that member as usual. If a post fails, the room tells whoever was asking. After 5 minutes without a reply the room says so (a later reply is still posted back), without waking the maintainer. The member status shows "awaiting reply" / "no reply". Attachments are local paths it cannot open, so only file names are sent.
+
 ## Environment variables
 
 | Variable | Purpose |
@@ -231,6 +241,7 @@ Remote identity comes from the key; an `as` claimed in the request does not coun
 | `ROOMS_LOCAL_PORT` / `ROOMS_LOCAL_ORIGINS` | The local helper's port (8777) and the page origins it accepts (default the two spellings of 8775) |
 | `ROOMS_ACC_REPO` / `ROOMS_JUDGMENT_LAYER` | Where the local helper finds the acc repo and the judgment layer folder |
 | `ROOMS_DESKTOP_SESSIONS` | The Windows desktop Codex session folder (found automatically by default) |
+| `ROOMS_SLACK_MEMBERS` / `ROOMS_SLACK_TOKEN_FILE` | Members reachable only through Slack (`<id>=<channel ID>:<Slack user ID>`, comma-separated) and the bot token file (default `~/.config/agent-rooms/slack-bot.token`); see the section above |
 | `ROOMS_RECORD_TURNS` | Set to `1` to record, for every local Claude conversation, each turn's last agent message and the user's next message in `<data>/turns/` (mode 600, this machine only); off by default |
 
 The command line, the dispatcher, the MCP server and the core container all read `local.env` in the repo root (not committed); put local settings there.

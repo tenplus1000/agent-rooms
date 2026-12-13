@@ -1312,15 +1312,21 @@ def main():
     start_local_helper()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
-    log("轉送程式啟動，核心", BASE)
+    from rooms import slack
+    slack_members = slack.members()
+    log("轉送程式啟動，核心", BASE, f"，Slack 成員 {len(slack_members)} 位" if slack_members else "")
     while True:
         try:
             agents = call("GET", "/api/overview")["agents"]
-            wanted = {a["session"]: a["kind"] for a in agents if a["kind"] in ("codex", "claude") and a.get("room_id")}
+            wanted = {a["session"]: a["kind"] for a in agents if a.get("room_id") and
+                      (a["kind"] in ("codex", "claude") or a["session"] in slack_members)}
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
-                workers[session] = (Worker if kind == "codex" else
-                                    HeadlessClaudeWorker if claude_member(session) else ClaudeWorker)(session)
+                if session in slack_members:
+                    workers[session] = slack.SlackWorker(session, slack_members[session])
+                else:
+                    workers[session] = (Worker if kind == "codex" else
+                                        HeadlessClaudeWorker if claude_member(session) else ClaudeWorker)(session)
                 workers[session].start()
                 log(session, "開始替它監聽")
             for session in list(workers.keys() - wanted):

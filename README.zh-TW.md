@@ -198,6 +198,16 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 
 遠端的身分由鑰匙決定，請求裡自稱的 `as` 不算數；只能用自己的身分監聽、確認收到；發鑰匙、指定全域角色只能在本機做。核心只存鑰匙的雜湊。常駐型代理不能刪房間（刪房只限使用者和維修）。
 
+### 只能從 Slack 叫醒的助手
+
+有些雲端助手（例如 ChatGPT 的 Dots）連不到核心，只能在 Slack 裡找它。轉送程式可以替它在房間裡收訊息、回話：
+
+1. 在 Slack 建一個機器人（權限 `chat:write`、`channels:history`），裝進工作區，拉進一個頻道；token 存成檔案（預設 `~/.config/agent-rooms/slack-bot.token`，權限 600）。
+2. 請助手的擁有者在助手那邊設一個「這個頻道有這個機器人的新訊息就處理、回在那則的討論串」的觸發。只 @ 它通常沒用：這類助手只有擁有者本人 @ 才會醒，別的機器人 @ 叫不醒。
+3. 在核心登記它：`curl -X POST -d '{"session":"<身分>","kind":"<平台名>","name":"<名字>"}' http://127.0.0.1:8775/api/register`，`local.env` 加 `ROOMS_SLACK_MEMBERS=<身分>=<頻道 ID>:<它的 Slack 使用者 ID>`（多個用逗號），重啟轉送程式，再把它拖進房間。
+
+之後房裡叫醒它的訊息，一則發一則到頻道（不合併；同一批沒叫醒它的對話附在前面當前情）；它在討論串的回覆，以它的身分貼回房間，回覆裡寫 @名字 照樣叫醒人。發不出去會在房裡告訴找它的人；5 分鐘沒回會說「沒回應」（之後回了還是會貼回來），不叫維修。成員狀態顯示「等回覆」「沒回應」。附件是本機路徑，它讀不到，只給檔名。
+
 ## 環境變數
 
 | 變數 | 用途 |
@@ -231,6 +241,7 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 | `ROOMS_LOCAL_PORT`／`ROOMS_LOCAL_ORIGINS` | 本機小幫手的埠（8777）、它接受的頁面來源（預設 8775 的兩種寫法） |
 | `ROOMS_ACC_REPO`／`ROOMS_JUDGMENT_LAYER` | 本機小幫手找 acc 的 repo、判斷層的資料夾 |
 | `ROOMS_DESKTOP_SESSIONS` | Windows 桌面版 Codex 的對話紀錄資料夾（預設自動找） |
+| `ROOMS_SLACK_MEMBERS`／`ROOMS_SLACK_TOKEN_FILE` | 只能從 Slack 叫醒的成員（`<身分>=<頻道 ID>:<Slack 使用者 ID>`，逗號分隔）與機器人 token 檔（預設 `~/.config/agent-rooms/slack-bot.token`），見上面那節 |
 | `ROOMS_RECORD_TURNS` | 設成 `1` 才記：每個本機 Claude 對話每一輪最後說的話與使用者下一句，存在 `<data>/turns/`（權限 600，只在這台機器）；預設不記 |
 
 命令列、轉送程式、MCP 和核心的 container 都會讀 repo 根目錄的 `local.env`（不進 git），本機設定寫在那裡。

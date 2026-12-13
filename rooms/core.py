@@ -1885,7 +1885,8 @@ class Core:
                 if notify:
                     members = self._members(rid) + [self.state["rooms"][rid].get("owner")]
                     wake = [m for m in notify if m in members and m != session]
-                    for sid in self._woken_on("delivery") if k == 0 else ():   # 多半是房間工具本身的問題，維修直接修（叫一次就好）
+                    # 送不到多半是房間工具本身的問題，維修直接修（叫一次就好）；對方沒回（no_reply）是它自己的事，不叫維修
+                    for sid in self._woken_on("delivery") if k == 0 and action != "no_reply" else ():
                         if sid != session and sid not in wake:
                             wake.append(sid)
                     self._emit(rid, "delivery", session, action=action, detail=detail, wake=wake)
