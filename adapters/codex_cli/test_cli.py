@@ -3,7 +3,10 @@ import base64
 import hashlib
 import io
 import json
+import os
 import struct
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +14,8 @@ import cli_bridge as bridge
 
 
 class FakeDaemon:
-    def __init__(self, statuses=('idle',), turn_status='inProgress'):
+    def __init__(self, statuses=('idle',), turn_status='inProgress', cwd=None):
+        self.cwd = cwd
         self.statuses = iter(statuses)
         self.kind = 'idle'
         self.turn_status = turn_status
@@ -22,7 +26,7 @@ class FakeDaemon:
         self.calls.append((method, params, mutation))
         if method == 'thread/read':
             self.kind = next(self.statuses, self.kind)
-            return {'thread': {'status': {'type': self.kind}}}
+            return {'thread': {'status': {'type': self.kind}, 'cwd': self.cwd}}
         if method == 'thread/turns/list':
             return {'data': [{'id': 'turn-1', 'status': self.turn_status}]}
         if method == 'turn/start':
@@ -136,6 +140,23 @@ class AdapterTests(unittest.TestCase):
         self.execute(daemon, request('turn/start', model='gpt-5.6-sol', effort='medium'))
         sent = [c[1] for c in daemon.calls if c[0] == 'turn/start']
         self.assertEqual((sent[0]['model'], sent[0]['effort']), ('gpt-5.6-sol', 'medium'))
+
+    def test_worktree_member_can_write_its_git_data(self):
+        # worktree 的 git 資料在主 repo 的 .git 裡（cwd 外面）：沙盒要能寫，成員才能 commit
+        with tempfile.TemporaryDirectory() as tmp:
+            run = lambda *a, cwd: subprocess.run(['git', *a], cwd=cwd, check=True, capture_output=True)
+            main, wt = os.path.join(tmp, 'main'), os.path.join(tmp, 'wt')
+            os.mkdir(main)
+            run('init', '-q', cwd=main)
+            run('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x', cwd=main)
+            run('worktree', 'add', '-q', wt, '-b', 'side', cwd=main)
+            real = os.path.realpath(os.path.join(main, '.git'))
+            for cwd, roots in [(wt, [os.path.join(real, 'worktrees', 'wt'), real]), (main, None)]:
+                with self.subTest(cwd=cwd):
+                    daemon = FakeDaemon(('idle', 'idle'), cwd=cwd)
+                    self.execute(daemon, request('turn/start', sandbox='workspace-write'))
+                    policy = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]['sandboxPolicy']
+                    self.assertEqual(policy.get('writableRoots'), roots)
 
     def test_invalid_input_never_connects(self):
         with patch.object(bridge, 'WS') as ws:

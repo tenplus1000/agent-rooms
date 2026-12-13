@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -172,7 +173,30 @@ def state(ws, thread_id):
             raise BridgeError('Active turn could not be confirmed; no message sent. Query state again.')
         turn_id = turns[0]['id']
     return {'threadId': thread_id, 'threadRuntimeStatus': status,
-            'isRunning': kind == 'active', 'activeTurnId': turn_id}
+            'isRunning': kind == 'active', 'activeTurnId': turn_id, 'cwd': thread.get('cwd')}
+
+
+def git_roots(cwd):
+    """cwd 是 git worktree（或 .git 放在別處）時，git 資料在 cwd 外面；回那些資料夾，讓沙盒也能寫，才能 commit。
+
+    一般的 repo（.git 就在 cwd 裡）回空的，沙盒照原本的範圍。
+    """
+    if not isinstance(cwd, str) or not os.path.isdir(cwd):
+        return []
+    try:
+        out = subprocess.run(['git', '-C', cwd, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode:
+        return []
+    inside = os.path.realpath(cwd) + os.sep
+    roots = []
+    for line in out.stdout.splitlines():
+        path = os.path.realpath(line.strip())
+        if line.strip() and not (path + os.sep).startswith(inside) and path not in roots:
+            roots.append(path)
+    return roots
 
 
 def guard(method, current, expected=None):
@@ -304,6 +328,9 @@ def execute(request):
             # Threads opened before thread/start set a sandbox were read-only; this turn
             # and the ones after it get workspace-write, with network like a trusted window.
             outgoing['sandboxPolicy'] = {'type': 'workspaceWrite', 'networkAccess': True}
+            extra = git_roots(current.get('cwd'))
+            if extra:
+                outgoing['sandboxPolicy']['writableRoots'] = extra
         if method == 'turn/steer':
             outgoing['expectedTurnId'] = current['activeTurnId']
         return ws.call(method, outgoing, mutation=True)
