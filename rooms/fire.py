@@ -61,14 +61,15 @@ class FireWorker(dispatch.Worker):
         self.trigger = trigger
         self.token = token
         self.path = os.path.join(STATE_DIR, session.replace("/", "_") + ".json")
-        self.state = self.load()       # {"seq": 上次按門鈴時最新的那則, "at": 按的時間, "silent": 已報過沒回應的 seq}
+        self.state = self.load()       # {房號: {"seq": 上次按門鈴時最新的那則, "at": 按的時間, "silent": 已報過沒回應的 seq}}
+                                       # 每間房分開記：seq 是每間房自己的流水號，不同房不能比
 
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as fh:
                 return json.load(fh)
         except (OSError, ValueError):
-            return {"seq": 0, "at": 0, "silent": 0}
+            return {}
 
     def save(self):
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -102,12 +103,13 @@ class FireWorker(dispatch.Worker):
         if not wakes:
             return "none"
         newest = wakes[-1]["seq"]
-        fired = self.state["seq"]
+        mark = self.state.setdefault(room_id, {"seq": 0, "at": 0, "silent": 0})
+        fired = mark["seq"]
         busy = fired and events[0]["seq"] <= fired     # 上次按門鈴的那則還沒 ack：它還在處理
-        if busy and now - self.state["at"] < GRACE:
+        if busy and now - mark["at"] < GRACE:
             return "busy"
-        if busy and self.state.get("silent") != fired:
-            self.state["silent"] = fired
+        if busy and mark.get("silent") != fired:
+            mark["silent"] = fired
             self.save()
             self.fail("no_reply", f"叫醒 {int(GRACE / 60)} 分鐘了還沒處理，訊息留著；有新的找它的訊息會再叫一次", wakes)
             return "silent"
@@ -123,7 +125,7 @@ class FireWorker(dispatch.Worker):
             self.fail("fire_failed", f"叫醒的網址打不通（{error}），訊息留著，下一圈再試", wakes)
             return "failed"
         self.sent.append(now)
-        self.state.update(seq=newest, at=now)
+        mark.update(seq=newest, at=now)
         self.save()
         self.note("fired", f"#{newest} 已叫醒它（{run_id}），等它自己來拿")
         return "fired"

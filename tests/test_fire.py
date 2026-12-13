@@ -103,6 +103,12 @@ class FireMemberTest(unittest.TestCase):
         self.fail = None
         self.assertEqual(self.step(1015), "fired")
 
+    def test_seq_is_per_room(self):
+        """另一間房的流水號比較大，不能擋住這間房的新訊息。"""
+        self.worker.state = {"R99": {"seq": 500, "at": 1000, "silent": 0}}
+        self.core.post("s-a", self.room, "@雲雲 在嗎")
+        self.assertEqual(self.step(1010), "fired")
+
     def test_cap_per_hour(self):
         for k in range(fire.CAP):
             self.worker.sent.append(1000 + k)
