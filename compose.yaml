@@ -19,6 +19,10 @@ services:
       - "127.0.0.1:8775:8775"   # 本機入口：不驗證
       - "127.0.0.1:8776:8776"   # 遠端入口：一律要鑰匙（給 tailscale serve 之類轉進來的請求）
     restart: unless-stopped
+    # 轉送程式替房裡每個對話各開一條長連線，房裡對話一多（2026-12-13 有 715 個）就超過預設的 1024，
+    # 核心開始報「開啟的檔案太多」、各成員的轉送斷斷續續失敗
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8775/api/overview', timeout=3).read()"]
       interval: 10s
