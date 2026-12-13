@@ -95,6 +95,26 @@ class SayFromStdinTest(unittest.TestCase):
             cli.main(["say", "-", "--session", "s-1", "--room", "R1"])
         self.assertEqual(sent["text"], "餘額是 $13.10，`date` 不跑")
 
+    def test_every_text_argument_takes_dash(self):
+        # 派工、role、--note、--quote…都一樣：寫 - 就從 stdin 讀（之前只有 say 支援，spawn 寫 - 送出去的就是一個「-」）
+        import argparse, io
+        from unittest import mock
+        from rooms import cli
+        for key in cli.TEXT_ARGS:
+            a = argparse.Namespace(**{key: "-"})
+            with mock.patch.object(cli.sys, "stdin", io.StringIO("派工內容 $5\n")):
+                cli.stdin_text(a)
+            self.assertEqual(getattr(a, key), "派工內容 $5")
+
+    def test_dash_without_input_stops_instead_of_sending(self):
+        import argparse, io
+        from unittest import mock
+        from rooms import cli
+        with mock.patch.object(cli.sys, "stdin", io.StringIO("")), self.assertRaises(SystemExit):
+            cli.stdin_text(argparse.Namespace(text="-"))
+        with mock.patch.object(cli.sys, "stdin", io.StringIO("x")), self.assertRaises(SystemExit):
+            cli.stdin_text(argparse.Namespace(text="-", note="-"))
+
 if __name__ == "__main__":
     unittest.main()
 
