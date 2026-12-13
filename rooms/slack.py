@@ -2,7 +2,7 @@
 
 它連不到核心，所以轉送程式替它在房間裡收訊息、回話：
 - 房間有叫醒它的訊息 → 機器人在指定的 Slack 頻道各發一則（不合併，一則對一則，看得到每則有沒有送出）。
-  那一則自己帶的附件一起傳上去；前情裡別人貼的檔只給檔名。
+  明確 @ 它的那一則自己帶的附件一起傳上去；判官判出來在找它的、前情裡的，附件只給檔名。
   不 @ 它：那類助手只有擁有者本人 @ 才會醒，別的機器人 @ 叫不醒；要靠它自己設的「頻道新訊息」觸發。
 - 它在那一則的討論串回覆 → 以它的身分貼回房間（只收設定的那個 Slack 使用者寫的）；它附的檔案
   下載進那間房的資料夾、附在那則訊息上（類型限制跟遠端成員一樣）。
@@ -90,7 +90,7 @@ def unescape(text):
 
 def render(event, room_name, before=(), attached=()):
     """一則叫醒它的訊息；before 是同一批裡在它前面、沒叫醒它的對話，附在前面當前情。
-    attached：跟這則一起傳到 Slack 的附件（rel）；其他附件（含前情裡的）只給檔名。"""
+    attached：跟這則一起傳到 Slack 的附件（rel）；其他附件只給檔名。"""
     from rooms.cli import line_for
 
     def one(e):
@@ -98,7 +98,7 @@ def render(event, room_name, before=(), attached=()):
         if e.get("files"):
             # 附件在本機：叫醒它的那則自己帶的才傳過去，其他只給檔名
             line = line.split("\n〔附件〕")[0] + "".join(
-                f"\n〔附件〕{f.get('name')}（" + ("附在這則）" if f.get("rel") in attached else "沒有傳過來）")
+                f"\n〔附件〕{f.get('name')}（" + ("附在這則）" if f.get("rel") in attached else "沒有傳過來，要看請對方 @ 你重貼）")
                 for f in e["files"])
         return line
     parts = []
@@ -203,9 +203,12 @@ class SlackWorker(dispatch.Worker):
             self.note("slack_sent", f"#{event['seq']} 已發到 Slack" + (f"（附 {len(files)} 個檔）" if files else "") + "，等它回覆")
 
     def sendable(self, event):
-        """叫醒它的這則自己帶的附件，在上限內、這台找得到的才傳。"""
+        """明確 @ 它的這則自己帶的附件，在上限內、這台找得到的才傳。
+        判官判出來在找它的（沒寫 @）照樣送文字，附件只給檔名：判官會判錯，檔案傳出去收不回來。"""
         from rooms.cli import file_path
         found = []
+        if self.session not in (event.get("mentions") or ()):
+            return found
         for f in event.get("files") or ():
             path = file_path(f.get("rel", ""))
             try:
@@ -293,7 +296,11 @@ class SlackWorker(dispatch.Worker):
                 if target is None:
                     me = next((a for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), {})
                     target = me.get("room_id")
-                    if not target or target == room_id:
+                    if not target:
+                        # 原本那間沒了、它也不在任何房：沒地方貼，回覆留在 Slack（不然每 10 秒重試一整天）
+                        log(self.session, "回覆沒地方貼（原本的房不在、它也不在任何房），留在 Slack")
+                        return True
+                    if target == room_id:
                         break
                 saved, skipped = [], []
                 for name, data in files:

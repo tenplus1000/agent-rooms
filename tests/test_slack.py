@@ -128,8 +128,19 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual(self.put[0][1], b"data-new.png")
         ts, text = self.fake.posts[0]
         self.assertIn("new.png（附在這則）", text)
-        self.assertIn("old.txt（沒有傳過來）", text)
+        self.assertIn("old.txt（沒有傳過來", text)
         self.assertIn(ts, self.worker.state["sent"])                               # 回覆照樣追得到
+
+    def test_judged_wake_sends_text_but_not_files(self):
+        import base64
+        f = self.core.save_file("s-a", self.room, "x.txt", base64.b64encode(b"x").decode())
+        self.core.post("s-a", self.room, "幫我看這個", files=[f],
+                       judged={"probs": {"小點": 0.9, "甲": 0.1}})                # 沒寫 @，判官判在找它
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        self.assertEqual(self.fake.uploads, [])
+        self.assertEqual(len(self.fake.posts), 1)
+        self.assertIn("x.txt（沒有傳過來", self.fake.posts[0][1])
 
     def test_reply_files_land_in_the_room_folder(self):
         self.core.post("s-a", self.room, "@小點 回個檔")
@@ -145,6 +156,18 @@ class SlackMemberTest(unittest.TestCase):
         self.assertIn("tool.exe（類型不收或太大，留在 Slack）", post["text"])
         with open(cli.file_path(post["files"][0]["rel"]), "rb") as fh:
             self.assertEqual(fh.read(), b"from-slack:https://f/back")
+
+    def test_reply_with_nowhere_to_go_is_not_retried_forever(self):
+        self.core.post("s-a", self.room, "@小點 在嗎")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        self.core.move(USER, "dots-x", None)
+        self.core.move(USER, "s-a", None)
+        self.core.delete_room(USER, self.room)
+        ts = self.fake.posts[0][0]
+        self.fake.replies[ts] = [{"ts": "2000.9", "user": "UDOT", "text": "在"}]
+        self.worker.poll()
+        self.assertEqual(self.worker.state["sent"][ts]["seen"], ["2000.9"])
 
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
