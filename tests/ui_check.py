@@ -77,6 +77,8 @@ r2 = call("POST", "/api/rooms", name="專案乙")["room_id"]
 for sid in ("a1", "a2", "a3"):
     call("POST", "/api/move", session=sid, room_id=r1, **{"as": sid})
 call("POST", "/api/touch", session="a4")
+call("POST", "/api/register", session="c1", kind="dots", name="雲端甲", platform="ChatGPT")   # 雲端助理：登記了平台
+call("POST", "/api/move", session="c1", room_id=r2, **{"as": "c1"})
 
 import glob  # noqa: E402
 H = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
@@ -180,6 +182,9 @@ try:
     shot("初始")
     check("看到兩間房", js("document.querySelectorAll('[data-room]').length") == 2)
     check("有泡泡", js("document.querySelectorAll('.bubble').length") >= 1)
+    cloud = js("""(() => { const d = document.querySelector('[data-session="c1"]');
+        return d && [[...d.querySelectorAll('circle')].map(c => c.getAttribute('fill')).join(' '), d.querySelector('title').textContent]; })()""")
+    check("雲端助理用自己的顏色、提示寫平台", bool(cloud) and "url(#orb-cloud)" in cloud[0] and "ChatGPT" in cloud[1])
     # 拖畫面經過泡泡：不能把泡泡的字反白（拖完畫面要拉回原處，後面的檢查才對得上）
     way = js("""(() => { const b = document.querySelector('.bubble').getBoundingClientRect(), y = b.top + b.height / 2;
         const bg = x => { const t = document.elementFromPoint(x, y); return t && ['stage', 'svg', 'world'].includes(t.id); };

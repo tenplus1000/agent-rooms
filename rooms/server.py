@@ -132,7 +132,8 @@ def make_handler(core, remote=False):
             if method == "GET" and path == "/api/overview":
                 return core.overview()
             if method == "POST" and path == "/api/register":
-                return core.register(a["session"], a.get("kind", ""), a.get("name", ""), a.get("spawned_by"))
+                return core.register(a["session"], a.get("kind", ""), a.get("name", ""), a.get("spawned_by"),
+                                     a.get("platform", ""))
             if method == "POST" and path == "/api/rename":
                 return core.rename(actor, a["session"], a["name"])
             if method == "POST" and path == "/api/move":

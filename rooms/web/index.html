@@ -414,6 +414,7 @@ function roomPos(r, i) {
 }
 const ORB = {                       // 球的底色：Claude 偏暖、Codex 偏冷，別的 agent 中性
   claude: ["#ffd9b8", "#e08a4f", "#5a2f17"], codex: ["#cfe6ff", "#4f8fe0", "#14305a"], other: ["#e6e9ef", "#8d97a8", "#2c3240"],
+  cloud: ["#fff8b8", "#d8cf3c", "#4d4810"],                     // 雲端助理（登記了平台的）：檸檬黃
 };
 const RING = { "線上": "#56d364", "閒著": null, "下線": null, "勿擾": "#b083f0", "送不到": "#f47067" };
 function defs() {
@@ -519,12 +520,13 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
   const [state] = stateOf(m);
   const r = isOwner ? 10 : 8, lift = isOwner ? 12 : 9;          // 球浮在地板上一點，底下留影子
   const dot = el("g", { class: "dot", "data-session": m.session });
-  dot.append(el("title", { text: `${m.name}・${m.kind === "codex" ? "Codex" : m.kind === "claude" ? "Claude" : "agent"}・${state}${m.role ? "\n" + m.role : ""}` }));
+  const orb = m.platform ? "cloud" : ORB[m.kind] ? m.kind : "other";
+  dot.append(el("title", { text: `${m.name}・${m.platform || (m.kind === "codex" ? "Codex" : m.kind === "claude" ? "Claude" : "agent")}・${state}${m.role ? "\n" + m.role : ""}` }));
   dot.append(el("ellipse", { cx: x, cy: y + 2, rx: r * 1.3, ry: r * 0.5, fill: "url(#shade)" }));
   if (isOwner) dot.append(el("ellipse", { cx: x, cy: y + 1, rx: 22, ry: 9, fill: "none", stroke: "#f0b72f", "stroke-width": 1.5, opacity: .85 }));
   const ring = RING[state];
   if (ring) dot.append(el("circle", { class: state === "線上" ? "glow" : null, cx: x, cy: y - lift, r: r + 7, fill: `url(#glow-${ring.slice(1)})` }));
-  dot.append(el("circle", { cx: x, cy: y - lift, r, fill: `url(#orb-${ORB[m.kind] ? m.kind : "other"})`,
+  dot.append(el("circle", { cx: x, cy: y - lift, r, fill: `url(#orb-${orb})`,
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
   dot.append(el("text", { x, y: y + (isOwner ? 22 : 18), class: "dot-label", "text-anchor": "middle", text: m.name }));
   const waiting = S.badges[m.session];
@@ -602,7 +604,7 @@ function tidyPanel() {
   const call = (p, ok) => act(p, ok).then(fill);
   const row = (a, ...btns) => {
     const r = el("div", { class: "tidy-row", "data-session": a.session },
-      el("span", { class: "who" }, el("b", { text: a.name }), el("small", { text: `${a.kind === "codex" ? "Codex" : a.kind === "claude" ? "Claude" : a.kind}・${ago(a.seen)}${a.role ? "・" + a.role : ""}` })),
+      el("span", { class: "who" }, el("b", { text: a.name }), el("small", { text: `${a.platform || (a.kind === "codex" ? "Codex" : a.kind === "claude" ? "Claude" : a.kind)}・${ago(a.seen)}${a.role ? "・" + a.role : ""}` })),
       ...btns);
     return r;
   };

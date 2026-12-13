@@ -724,6 +724,7 @@ def main(argv=None):
     sub.add_parser = lambda *x, **k: _add(*x, parents=[common], **k)
 
     s = sub.add_parser("register"); s.add_argument("--kind", default=""); s.add_argument("--name", default="")
+    s.add_argument("--platform", default="", help="雲端助理跑在哪家（例如 ChatGPT）；網頁用雲端助理的顏色畫。none 清掉")
     s = sub.add_parser("rename"); s.add_argument("target"); s.add_argument("name")
     s = sub.add_parser("create"); s.add_argument("name")
     s.add_argument("--owner", default=None, help="使用者／維修：指定負責人（名字或 session），自己不進去")
@@ -833,7 +834,7 @@ def main(argv=None):
         sys.exit("要帶 --session <自己的 session id>，或 --user")
 
     if a.cmd == "register":
-        return show(call("POST", "/api/register", session=actor, kind=a.kind, name=a.name))
+        return show(call("POST", "/api/register", session=actor, kind=a.kind, name=a.name, platform=a.platform))
     if a.cmd == "rename":
         return show(call("POST", "/api/rename", actor, session=agent_of(a.target), name=a.name))
     if a.cmd == "create":

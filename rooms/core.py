@@ -274,8 +274,10 @@ class Core:
 
     # ── agent 登記 ──────────────────────────────────────
 
-    def register(self, session, kind="", name="", spawned_by=None):
+    def register(self, session, kind="", name="", spawned_by=None, platform=""):
         """登記或更新一個點。名字沒給就用 session 前 8 碼；之後使用者可以改。
+
+        platform：跑在哪家的雲端助理（例如 ChatGPT）。有寫的，網頁用雲端助理的顏色畫，提示寫出平台名。
 
         spawned_by：這個對話是房間替人在背景開的（沒有視窗），轉送程式可以直接載入它送訊息。
         """
@@ -290,7 +292,11 @@ class Core:
                 self.state["agents"][session] = agent
                 if spawned_by:
                     agent["headless"] = {"at": time.time(), "by": spawned_by, "spawned": True}
+                if platform:
+                    agent["platform"] = platform
             else:
+                if platform:
+                    agent["platform"] = "" if platform == "none" else platform
                 if kind:
                     agent["kind"] = kind
                 if name:
@@ -693,6 +699,7 @@ class Core:
         for sid in self._members(room_id):
             a = self.state["agents"][sid]
             members.append({"session": sid, "name": a["name"], "kind": a["kind"],
+                            "platform": a.get("platform", ""),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
                             "did": self._did(room_id, sid)})
         lit = [t for t in self.state["threads"].values()
@@ -2119,7 +2126,7 @@ class Core:
             agents = []
             for sid, a in self.state["agents"].items():
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
-                               "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
+                               "platform": a.get("platform", ""), "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
