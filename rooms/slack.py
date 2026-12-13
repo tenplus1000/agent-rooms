@@ -30,7 +30,9 @@ TOKEN_FILE = os.path.expanduser(os.environ.get("ROOMS_SLACK_TOKEN_FILE", "~/.con
 STATE_DIR = os.path.expanduser("~/.local/state/agent-rooms/slack")
 NO_REPLY = 300            # 送出後這麼久沒回，告訴找它的人
 WATCH = 1800              # 回過之後這段時間內照常每 POLL 秒看（它可能分幾則回）
-SLOW = 120                # 之後改成這麼久看一次，一直看到 KEEP（它隔很久才回舊串，也收得到）
+SLOW = 180                # 之後改成這麼久看一次，一直看到 KEEP（它隔很久才回舊串，也收得到）
+FRESH = 600               # 發出後這段時間內還沒回的，每 POLL 秒看一次；超過就跟回過的一樣放慢
+BUDGET = 30               # 每分鐘最多讀幾次討論串（Slack 對 conversations.replies 約每分鐘 50 次，超過回 429）
 KEEP = 86400              # 沒回的最多看一天
 POLL = 10                 # 多久看一次討論串
 SEND_GAP = 1.2
@@ -42,8 +44,16 @@ LONG = 3500               # Slack 超過約 4000 字可能拆成好幾則、超�
 PREVIEW = 1500            # 附全文檔時，那則文字留多少開頭
 FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字。"
           "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
-          "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你）；指令那行不會貼進房間。"
+          "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你），"
+          "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
+          "task list|claim|submit|close、off、on、role、create、hosts、spawn、quota；指令那行不會貼進房間。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
+# 轉給 room 指令跑的（它的身分、核心判權限）。不放：host（要使用者原話，它拿不出可查證的）、
+# 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
+PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "spawn", "quota"}
+from rooms.identity import USER as _USER_ID
+IDENTITY_FLAGS = {"--session", "--user", "--as", "--" + _USER_ID}      # 換身分的參數（--<使用者 id> 是 --user 的別名）
+QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})   # Slack／手機會把引號換成彎的
 COMMAND = re.compile(r"^\s*/room\s+(\w+)\s*(.*?)\s*$")
 FILES_SHOWN = 50          # /room files 最多列幾個（新的在前）
 
@@ -78,15 +88,38 @@ def slack(method, token, params=None, body=None):
     return got
 
 
+def bare_dash(arg):
+    """參數裡第一個在引號外、單獨一個字的 -（從標準輸入讀）的位置；沒有回 None。"""
+    quote = None
+    for i, ch in enumerate(arg.translate(QUOTES)):
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "-" and (i == 0 or arg[i - 1].isspace()) and (i + 1 == len(arg) or arg[i + 1].isspace()):
+            return i
+    return None
+
+
 def split_commands(text):
-    """回覆裡單獨一行的 /room 指令拿出來，其他照原樣當發言。"""
+    """回覆裡單獨一行的 /room 指令拿出來，其他照原樣當發言。
+    指令最後一個參數是 -（例如 /room board --set -、/room task submit T3 --note -）時，跟命令列一樣從「標準輸入」讀：
+    這一行之後的內容全部當成它的輸入，不貼進房間。回 (發言, [(指令, 參數, 輸入或 None)])。"""
     lines, commands = [], []
-    for line in text.splitlines():
+    rows = text.splitlines()
+    for k, line in enumerate(rows):
         m = COMMAND.match(line)
-        if m:
-            commands.append((m.group(1).lower(), m.group(2)))
-        else:
+        if not m:
             lines.append(line)
+            continue
+        arg = m.group(2)
+        at = bare_dash(arg)
+        if at is not None:
+            # 它那邊有時會把換行壓成空格，內容就跟在 - 後面同一行：- 之後的全部當輸入
+            rest = [arg[at + 1:].strip()] if arg[at + 1:].strip() else []
+            commands.append((m.group(1).lower(), arg[:at + 1].strip(), "\n".join(rest + rows[k + 1:]).strip()))
+            break
+        commands.append((m.group(1).lower(), arg, None))
     return "\n".join(lines).strip(), commands
 
 
@@ -306,17 +339,35 @@ class SlackWorker(dispatch.Worker):
         """看每一則送出去的討論串，有它的新回覆就以它的身分貼回房間。"""
         now = time.time()
         changed = False
+        if now < getattr(self, "pause_until", 0):
+            return                          # Slack 叫我們慢一點（429），等它說的時間過了再讀
+        self.calls = [t for t in getattr(self, "calls", []) if now - t < 60]
+        due = []
         for ts, row in list(self.state["sent"].items()):
             if now - row["at"] > KEEP:
                 del self.state["sent"][ts]
                 changed = True
                 continue
-            if row["replied"] and now - row["replied"] > WATCH and now - row.get("polled", 0) < SLOW:
-                continue
+            fresh = (not row["replied"] and now - row["at"] < FRESH) or (row["replied"] and now - row["replied"] < WATCH)
+            if now - row.get("polled", 0) >= (POLL if fresh else SLOW):
+                due.append((not fresh, -row["at"], ts))          # 新的、還在等回的先讀
+        for _, _, ts in sorted(due):
+            if len(self.calls) >= BUDGET:
+                break
+            row = self.state["sent"][ts]
             row["polled"] = now
+            self.calls.append(now)
             try:
                 got = slack("conversations.replies", self.get_token(),
                             params={"channel": self.conf["channel"], "ts": ts, "limit": 100})
+            except urllib.error.HTTPError as error:
+                if error.code == 429:
+                    wait = int(error.headers.get("Retry-After") or 30)
+                    self.pause_until = time.time() + wait
+                    log(self.session, f"Slack 說讀太快了，{wait} 秒後再讀")
+                    break
+                log(self.session, "讀不到 Slack 討論串", ts, error)
+                continue
             except Exception as error:
                 log(self.session, "讀不到 Slack 討論串", ts, error)
                 continue
@@ -339,8 +390,8 @@ class SlackWorker(dispatch.Worker):
                 changed = True
                 if text or files:
                     self.note("slack_replied", f"#{row['seq']} 它在 Slack 回了，已貼回房間")
-                for name, arg in commands:
-                    self.command(name, arg)
+                for name, arg, given in commands:
+                    self.command(name, arg, given)
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
                 changed = True
@@ -371,8 +422,8 @@ class SlackWorker(dispatch.Worker):
             if msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]:
                 continue                        # 回在某一串裡的，由 poll 照那一串處理
             text, commands = split_commands(unescape(msg.get("text", "")))
-            for name, arg in commands:
-                self.command(name, arg)
+            for name, arg, given in commands:
+                self.command(name, arg, given)
             files = []
             for f in msg.get("files") or ():
                 try:
@@ -395,7 +446,7 @@ class SlackWorker(dispatch.Worker):
         me = next((a for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), {})
         return me.get("room_id")
 
-    def command(self, name, arg):
+    def command(self, name, arg, given=None):
         """它在回覆裡寫的 /room 指令：用它的身分做，權限由核心判。結果要它知道的，發成頻道裡新的一則
         （會叫醒它），它在那則底下回的照樣貼回房間。"""
         log(self.session, "指令", name, arg)
@@ -427,9 +478,40 @@ class SlackWorker(dispatch.Worker):
                 if not files:
                     return self.tell(room_id, f"「{arg}」太大或這台找不到，傳不過去。")
                 return self.tell(room_id, f"{room_id} 資料夾裡的 {pick['name']}（{pick.get('by_name') or '不明'} 放的）", files)
-            self.tell(room_id, f"不認得的指令 /room {name}；能用的是 move、files、get。")
+            if name in PASSTHROUGH:
+                return self.passthrough(room_id, name, arg, given)
+            self.tell(room_id, f"不認得的指令 /room {name}；能用的是 move、files、get、" + "、".join(sorted(PASSTHROUGH)) + "。")
         except Exception as error:
             self.tell(self.here() if name != "move" else None, f"/room {name} {arg} 沒做成：{error}")
+
+    def passthrough(self, room_id, name, arg, given):
+        """其他房間操作：用它的身分跑同一支 room 指令（本機成員用的那支），權限、檢查全照核心，結果整段回給它。"""
+        import shlex
+        import subprocess
+        try:
+            words = shlex.split(arg.translate(QUOTES))
+        except ValueError as error:
+            return self.tell(room_id, f"/room {name} {arg} 的引號沒有配對好（{error}），沒有執行。")
+        if "-" in words and not (given or "").strip():
+            return self.tell(room_id, f"/room {name} {arg}：寫了 -，但後面沒有內容（- 之後同一行或下一行起寫），沒有執行。")
+        bad = [w for w in words if w.split("=")[0] in IDENTITY_FLAGS]
+        if bad:
+            return self.tell(room_id, f"/room 指令一律用你自己的身分，不能加 {'、'.join(bad)}；沒有執行。")
+        argv = [os.path.join(dispatch.ROOT, "bin", "room"), name, *words, "--session", self.session]
+        try:
+            done = subprocess.run(argv, input=given or "", capture_output=True, text=True, timeout=180,
+                                  cwd=os.path.expanduser("~"))
+            out = (done.stdout + ("\n" + done.stderr if done.stderr.strip() else "")).strip() or "（沒有輸出）"
+            status = "完成" if done.returncode == 0 else f"沒做成（代碼 {done.returncode}）"
+        except subprocess.TimeoutExpired:
+            out, status = "三分鐘沒跑完，停掉了", "沒做成"
+        log(self.session, "指令結果", name, status)
+        head = f"/room {name} {arg}：{status}\n"
+        if len(out) > LONG:
+            fname = f"room-{name}-結果.txt"
+            return self.tell(room_id, head + out[:PREVIEW] + f"…\n（結果太長，全文在附檔 {fname}）",
+                             [{"name": fname, "data": out.encode("utf-8")}])
+        self.tell(room_id, head + out)
 
     def tell(self, room_id, text, files=()):
         """發一則新的給它（會叫醒它）；它在那則底下回的貼回 room_id（沒有就貼到它現在的房）。"""

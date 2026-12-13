@@ -1,4 +1,5 @@
 import os
+import time
 os.environ["ROOMS_JUDGE"] = "off"
 import tempfile
 import threading
@@ -265,6 +266,52 @@ class SlackMemberTest(unittest.TestCase):
         self.assertTrue(self.fake.uploads[-1]["name"].endswith(".md"))
         self.assertIn("結尾暗號", self.put[-1][1].decode("utf-8"))
         self.assertIn(ts, self.worker.state["sent"])
+
+    def test_other_room_commands_run_the_room_cli_as_it(self):
+        import subprocess
+        runs = []
+        def fake_run(argv, input=None, **kw):
+            runs.append((argv, input))
+            return subprocess.CompletedProcess(argv, 0, stdout="成員：甲、小點", stderr="")
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            self.reply("/room who")
+            self.reply("/room task submit T1 --note “做完了”")
+            self.reply("/room board --set -\n第一行\n第二行")
+            self.reply("/room read --session 別人")
+        self.assertEqual(runs[0][0][1:], ["who", "--session", "dots-x"])
+        self.assertEqual(runs[1][0][1:], ["task", "submit", "T1", "--note", "做完了", "--session", "dots-x"])
+        self.assertEqual(runs[2][1], "第一行\n第二行")
+        self.assertEqual(len(runs), 3)                                # 換身分的那個沒跑
+        told = [t for _, t in self.fake.posts]
+        self.assertTrue(any("成員：甲、小點" in t for t in told))
+        self.assertTrue(any("不能加 --session" in t for t in told))
+        board_lines = [e["text"] for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertFalse(any("第一行" in t for t in board_lines))      # 給指令的內容不貼進房間
+
+    def test_dash_content_on_the_same_line(self):
+        # 它那邊會把換行壓成空格：- 後面同一行的字就是內容；引號裡的 - 不算
+        self.assertEqual(slack.split_commands("/room board --set - 第一行 第二行")[1],
+                         [("board", "--set -", "第一行 第二行")])
+        self.assertEqual(slack.split_commands('/room task submit T1 --note "a - b"')[1],
+                         [("task", 'submit T1 --note "a - b"', None)])
+        import subprocess
+        with mock.patch("subprocess.run", side_effect=AssertionError("不該跑")):
+            self.reply("/room board --set -")                         # 沒內容：不能把白板清空
+        self.assertIn("後面沒有內容", self.fake.posts[-1][1])
+
+    def test_thread_reads_stay_under_slacks_limit(self):
+        for k in range(60):                                           # 一堆還在等回的串
+            self.worker.state["sent"][f"{5000 + k}.1"] = {"room_id": self.room, "seq": k, "from": "s-a", "at": time.time(),
+                                                         "replied": None, "seen": [], "warned": True}
+        reads = []
+        real = self.fake
+        def counting(method, token, params=None, body=None):
+            if method == "conversations.replies":
+                reads.append(params["ts"])
+            return real(method, token, params, body)
+        with mock.patch.object(slack, "slack", counting):
+            self.worker.poll(); self.worker.poll()
+        self.assertEqual(len(reads), slack.BUDGET)
 
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
