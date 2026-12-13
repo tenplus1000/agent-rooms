@@ -180,6 +180,16 @@ try:
     shot("初始")
     check("看到兩間房", js("document.querySelectorAll('[data-room]').length") == 2)
     check("有泡泡", js("document.querySelectorAll('.bubble').length") >= 1)
+    # 拖畫面經過泡泡：不能把泡泡的字反白（拖完畫面要拉回原處，後面的檢查才對得上）
+    way = js("""(() => { const b = document.querySelector('.bubble').getBoundingClientRect(), y = b.top + b.height / 2;
+        const bg = x => { const t = document.elementFromPoint(x, y); return t && ['stage', 'svg', 'world'].includes(t.id); };
+        let x0 = b.left - 5; while (x0 > 0 && !bg(x0)) x0 -= 5;
+        let x1 = b.right + 5; while (x1 < innerWidth && !bg(x1)) x1 += 5;
+        return [x0, x1, y]; })()""")
+    js("getSelection().removeAllRanges()")
+    drag((way[0], way[2]), (way[1], way[2]))
+    check("拖畫面不會反白泡泡的字", js("getSelection().toString()") == "")
+    drag((way[1], way[2]), (way[0], way[2]))
     # 點泡泡 → 彈窗
     click(*center(".bubble .txt")); time.sleep(1.2)
     check("彈窗打開", js("document.querySelectorAll('.win').length") == 1)

@@ -308,7 +308,7 @@ function setupView() {
     const bg = e.target === stage || e.target === $("svg") || e.target === $("world");
     if (!bg || (e.button !== 0 && e.button !== 1)) return;
     if (e.button === 0 && (e.ctrlKey || e.metaKey)) return startMarquee(e);          // Ctrl＋拖：框選房間
-    if (e.button === 1) e.preventDefault();
+    e.preventDefault();              // 不然瀏覽器把這一拖當成選字，經過的泡泡、視窗文字會被反白（搬房間、拖點、框選本來就有擋）
     pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY };
     rebase();
   });
