@@ -38,6 +38,8 @@ CONTEXT = 8              # 前情最多帶幾則
 BOARD_CLIP = 2000         # 白板最多附幾個字
 CLIP = 500               # 前情每則最多幾個字            # 連發時每則間隔（Slack 發文限制約每秒一則）
 FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
+LONG = 3500               # Slack 超過約 4000 字可能拆成好幾則、超過 40000 字直接截掉（不報錯）：超過這個長度改附全文檔
+PREVIEW = 1500            # 附全文檔時，那則文字留多少開頭
 FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字。"
           "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
           "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你）；指令那行不會貼進房間。"
@@ -204,6 +206,10 @@ class SlackWorker(dispatch.Worker):
             board = self.board(room_id)
             if board:
                 text += "\n" + escape(board)
+            if len(text) > LONG:
+                name = f"房間訊息-{room_id}-{event['seq']}.md"
+                files = files + [{"name": name, "data": unescape(text).encode("utf-8")}]
+                text = (text[:PREVIEW] + f"…\n\n（這則太長，Slack 會截斷；全文在附檔 {name}，請讀附檔）\n" + FOOTER)
             try:
                 if files:
                     got = {"ts": self.upload(text, files)}
@@ -269,8 +275,11 @@ class SlackWorker(dispatch.Worker):
         """附件傳到 Slack，連同文字發成頻道裡的一則；回那一則的 ts（找不到回 None）。"""
         token, ids = self.get_token(), []
         for f in files:
-            with open(f["path"], "rb") as fh:
-                data = fh.read()
+            if "data" in f:
+                data = f["data"]
+            else:
+                with open(f["path"], "rb") as fh:
+                    data = fh.read()
             got = slack("files.getUploadURLExternal", token, params={"filename": f.get("name") or "file", "length": len(data)})
             put(got["upload_url"], data)
             ids.append({"id": got["file_id"], "title": f.get("name") or "file"})

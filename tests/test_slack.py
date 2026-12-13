@@ -254,6 +254,18 @@ class SlackMemberTest(unittest.TestCase):
         posts = [e["text"] for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
         self.assertEqual(posts, ["隔很久才回"])
 
+    def test_long_message_goes_as_a_file(self):
+        long = "很長的內容" * 1500 + "結尾暗號"                       # 7500 多字，超過 Slack 不拆不截的長度
+        self.core.post("s-a", self.room, "@小點 " + long)
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts, text = self.fake.posts[-1]
+        self.assertLess(len(text), slack.LONG)
+        self.assertIn("全文在附檔", text)
+        self.assertTrue(self.fake.uploads[-1]["name"].endswith(".md"))
+        self.assertIn("結尾暗號", self.put[-1][1].decode("utf-8"))
+        self.assertIn(ts, self.worker.state["sent"])
+
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
         got = self.pending()
