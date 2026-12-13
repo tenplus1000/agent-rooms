@@ -1307,6 +1307,33 @@ def start_local_helper():
     log("本機小幫手跟著開了，127.0.0.1:", local.PORT)
 
 
+def targets(agents, slack_members):
+    """要替誰開長連線：房裡、沒標下線的 Codex／Claude，加上 Slack 成員（不在房裡也要替它看頻道）。
+    下線的不開：核心本來就不叫醒下線的人，替它們掛著連線只是空等（2026-12-13 房裡 715 個有 691 個下線，
+    撐爆核心的檔案上限）。回傳 (要開的 {session: kind}, 要看使用者回來沒的下線 Codex {session: off})。"""
+    wanted, watch = {}, {}
+    for a in agents:
+        if a["session"] in slack_members:
+            wanted[a["session"]] = a["kind"]
+        elif a.get("room_id") and a["kind"] in ("codex", "claude"):
+            if not a.get("off"):
+                wanted[a["session"]] = a["kind"]
+            elif a["kind"] == "codex":
+                watch[a["session"]] = a["off"]
+    return wanted, watch
+
+
+def revive(watch):
+    """下線的 Codex：使用者回到那個對話打字了（不是我們送進去的那一輪），標回線上；下一圈就會替它開連線、補送留著的訊息。
+    Claude 對話回到線上由它視窗裡的 hook 處理，不用這裡管。"""
+    for session, off in watch.items():
+        if off and last_seen(session) > off.get("at", 0) + OWN_ECHO:
+            call("POST", "/api/off", session=session, on=0, **{"as": session})
+            call("POST", "/api/delivery", session=session, action="online",
+                 detail="使用者回到這個對話了，標回線上，補送留著的訊息")
+            log(session, "使用者回來了，標回線上")
+
+
 def main():
     workers = {}
     start_local_helper()
@@ -1315,12 +1342,14 @@ def main():
     from rooms import slack
     slack_members = slack.members()
     log("轉送程式啟動，核心", BASE, f"，Slack 成員 {len(slack_members)} 位" if slack_members else "")
+    revived = 0.0
     while True:
         try:
             agents = call("GET", "/api/overview")["agents"]
-            # Slack 成員不在房裡也要替它看頻道（它可以自己開口、自己進房）
-            wanted = {a["session"]: a["kind"] for a in agents if
-                      (a.get("room_id") and a["kind"] in ("codex", "claude")) or a["session"] in slack_members}
+            wanted, watch = targets(agents, slack_members)
+            if time.time() - revived > 15:
+                revived = time.time()
+                revive(watch)
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
                 if session in slack_members:
@@ -1332,7 +1361,7 @@ def main():
                 log(session, "開始替它監聽")
             for session in list(workers.keys() - wanted):
                 workers.pop(session).stop = True     # 等這輪長輪詢結束就停
-                log(session, "離開房間，停止監聽")
+                log(session, "離開房間或標了下線，停止監聽")
         except Exception as error:
             log("核心連不上", error)
         time.sleep(3)

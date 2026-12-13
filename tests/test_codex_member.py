@@ -111,3 +111,27 @@ class RecalledMemberAccountTest(unittest.TestCase):
         with mock.patch.object(dispatch, "_has_quota", lambda h: True):
             kind, sock, why = dispatch.locate("t-other")
         self.assertEqual(sock, "/h/codex/sock")
+
+
+class OfflineTargetsTest(unittest.TestCase):
+    """下線的對話不開長連線；下線的 Codex 由主迴圈看使用者回來沒，回來了標回線上。"""
+
+    def test_offline_members_get_no_connection(self):
+        agents = [
+            {"session": "on-cx", "kind": "codex", "room_id": "R1", "off": None},
+            {"session": "off-cx", "kind": "codex", "room_id": "R1", "off": {"at": 100}},
+            {"session": "off-cl", "kind": "claude", "room_id": "R1", "off": {"at": 100}},
+            {"session": "out", "kind": "claude", "room_id": None, "off": None},
+            {"session": "dot", "kind": "dots", "room_id": None, "off": None},
+        ]
+        wanted, watch = dispatch.targets(agents, {"dot": {}})
+        self.assertEqual(wanted, {"on-cx": "codex", "dot": "dots"})
+        self.assertEqual(watch, {"off-cx": {"at": 100}})
+
+    def test_user_coming_back_marks_online(self):
+        calls = []
+        with mock.patch.object(dispatch, "call", side_effect=lambda *a, **k: calls.append((a, k))), \
+                mock.patch.object(dispatch, "last_seen", side_effect=lambda s: {"back": 500, "still": 105}[s]):
+            dispatch.revive({"back": {"at": 100}, "still": {"at": 100}})
+        offs = [k for a, k in calls if a[1] == "/api/off"]
+        self.assertEqual(offs, [{"session": "back", "on": 0, "as": "back"}])
