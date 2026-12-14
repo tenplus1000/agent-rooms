@@ -1758,8 +1758,8 @@ class Core:
             if not thread:
                 raise RoomError(f"沒有這條線頭：{thread_id}", 404)
             self._require_see(actor, thread["room_id"])
-            if actor not in (USER, thread["whose"], thread["from"]):
-                raise RoomError("只有等的人、開的人或使用者能關這條線頭", 403)
+            if actor not in (USER, thread["whose"], thread["from"]) and not self._admin(actor):
+                raise RoomError("只有等的人、開的人、使用者或全域角色能關這條線頭", 403)
             thread["closed"] = _now()
             thread["closed_by"] = actor
             thread["note"] = note
