@@ -256,11 +256,11 @@ class WakeTest(unittest.TestCase):
 
     def test_mention_wakes_the_maintainer_outside_the_room(self):
         self.keeper()
-        for text in ("@維修 叫不醒工人", "@修房 叫不醒工人"):
+        for text in ("@維修 叫不醒工人", "@維修 還是叫不醒"):          # 當上維修就改名叫維修（原本的「修房」不再用）
             event = self.core.post("s-a", self.room, text)
             self.assertIn("s-m", event["wake"])
         got = self.core.listen("s-m", wait=0, triggers_only=True)
-        self.assertEqual([e["text"] for e in got["events"]], ["@維修 叫不醒工人", "@修房 叫不醒工人"])
+        self.assertEqual([e["text"] for e in got["events"]], ["@維修 叫不醒工人", "@維修 還是叫不醒"])
         self.assertEqual(self.core.listen("s-m", wait=0, triggers_only=True)["events"], [])   # 讀過就不再給
         self.core.post("s-a", self.room, "跟維修無關的話")
         self.assertEqual(self.core.listen("s-m", wait=0, triggers_only=False)["events"], [])  # 不在房裡：只收找它的
@@ -312,6 +312,15 @@ class WakeTest(unittest.TestCase):
         self.core.set_global(USER, "s-m", "")
         self.assertNotIn("s-m", self.core.post("s-a", self.room, "@維修 在嗎")["wake"])  # 取消後叫不到
 
+    def test_global_role_alias_becomes_the_name(self):
+        self.core.register("s-r", "claude", "agent-rooms")
+        got = self.core.set_global(USER, "s-r", "resident", "管家")
+        self.assertEqual(got["name"], "管家")                              # 房裡標「來自 管家」，跟 @管家 對得上
+        self.assertEqual(self.core.post("s-r", self.room, "大家好")["from_name"], "管家")
+        self.core.register("s-x", "claude", "小明")
+        with self.assertRaises(Exception):
+            self.core.set_global(USER, "s-x", "resident", "a")                 # 叫法跟別人的名字撞到
+
     def test_desk_is_a_private_line_to_a_global_role(self):
         m = self.keeper()
         desk = self.core.desk(USER, m)
@@ -328,6 +337,7 @@ class WakeTest(unittest.TestCase):
         self.core.register("s-new", "claude", "新維修")
         self.core.set_global(USER, m, "")
         self.core.set_global(USER, "s-new", "maintainer", "維修")
+        self.assertEqual(self.core.overview()["agents"][[a["session"] for a in self.core.overview()["agents"]].index(m)]["name"], "修房")  # 舊的讓出名字
         self.assertEqual(self.core.desk(USER, "s-new")["room_id"], desk["room_id"])   # 還是同一間
         self.assertEqual(self.core.post(USER, desk["room_id"], "在嗎")["wake"], ["s-new"])
 

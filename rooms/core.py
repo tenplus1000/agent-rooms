@@ -1351,13 +1351,27 @@ class Core:
             agent = self._agent(session)
             found = self._globals()
             if not kind:
-                found.pop(session, None)
+                old = found.pop(session, None)
+                before = agent.pop("name_before_role", "")
+                if old and before and agent["name"] == old.get("alias"):
+                    # 卸下角色就把叫法讓出來（下一個接這個角色的要用），名字回到當上之前的
+                    try:
+                        self._check_name_free(before, session)
+                        agent["name"] = before
+                    except RoomError:
+                        agent["name"] = session[:8]
                 self._commit()
                 return {"session": session, "removed": True}
             alias = alias.strip()
             for sid, g in found.items():
                 if sid != session and alias and alias == g.get("alias"):
                     raise RoomError(f"叫法「{alias}」已經給了別人")
+            if alias and agent["name"] != alias:
+                # 有叫法就用叫法當名字：房裡標「來自誰」用的是名字，規則又叫大家找 @叫法，
+                # 兩個不一樣時別人分不出是同一個（2026-12-14 使用者：登記成維修就該叫維修）
+                self._check_name_free(alias, session)
+                agent.setdefault("name_before_role", agent["name"])
+                agent["name"] = alias
             if session not in found:
                 # 從現在起才算：以前各房的事件不補給新的全域角色
                 for room_id, rows in self.events.items():

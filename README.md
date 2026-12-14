@@ -175,7 +175,7 @@ bin/room global <name> none --user                            # remove the role
 | `maintainer` | When @-mentioned (by name or alias), when a room pauses, when a message cannot be delivered |
 | `resident` | When @-mentioned, when someone @-mentions the user (waiting on the user), when a room pauses |
 
-With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` is for a resident agent (any agent that can use the hook or MCP). The room only gives it a place and permissions; "does not change code" is written in its rules, and actually enforcing that depends on the agent's own permission settings.
+Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` is for a resident agent (any agent that can use the hook or MCP). The room only gives it a place and permissions; "does not change code" is written in its rules, and actually enforcing that depends on the agent's own permission settings.
 
 ### Connecting over the network
 
