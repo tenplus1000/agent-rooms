@@ -233,7 +233,11 @@ def make_handler(core, remote=False):
                 if sub == "hops" and method == "POST":
                     return core.set_hops(actor, room_id, a.get("limit", 0))
                 if sub == "hide" and method == "POST":
-                    return core.set_hidden(actor, room_id, a.get("hidden", True) not in (False, 0, "0", "false"))
+                    pause = a.get("pause")
+                    return core.set_hidden(actor, room_id, a.get("hidden", True) not in (False, 0, "0", "false"),
+                                           None if pause in (None, "") else pause not in (False, 0, "0", "false"))
+                if sub == "pause" and method == "POST":
+                    return core.set_paused(actor, room_id, a.get("on", True) not in (False, 0, "0", "false"))
                 if sub == "gate" and method == "POST":
                     return core.set_gate(actor, room_id, a.get("mode", ""))
                 if sub == "resume" and method == "POST":

@@ -220,36 +220,65 @@ class HiddenRoomTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_hidden_room_records_but_wakes_nobody_except_the_users_words(self):
+    def test_hidden_room_keeps_working(self):
+        """隱藏只是不畫：照常叫醒人。"""
         self.core.set_hidden(USER, self.r1, True)
         self.assertTrue(self.core.room(USER, self.r1)["hidden"])
-        got = self.core.post("s-a", self.r1, "@乙 接著做")
+        self.assertFalse(self.core.room(USER, self.r1).get("paused"))
+        self.assertIn("s-b", self.core.post("s-a", self.r1, "@乙 接著做")["wake"])
+
+    def test_hide_and_pause_holds_until_enabled(self):
+        self.core.set_hidden(USER, self.r1, True, pause=True)
+        room = self.core.room(USER, self.r1)
+        self.assertTrue(room["hidden"] and room["paused"])
+        got = self.core.post("s-a", self.r1, "@乙 第一件")
         self.assertEqual(got["wake"], [])
         self.assertTrue(got["held"])
-        got = self.core.post(USER, self.r1, "@乙 先看這個")              # 使用者一開口就召回
-        self.assertIn("s-b", got["wake"])
-        self.assertFalse(self.core.room(USER, self.r1).get("hidden"))
-        self.assertEqual([e["type"] for e in self.core.events[self.r1][-3:]], ["shown", "released", "post"])
-        released = self.core.events[self.r1][-2]
-        self.assertEqual(released["wake"], ["s-b"])                    # 隱藏時找乙的那則補送給乙
-        self.assertIn("接著做", released["text"])
-        self.assertIn("s-b", self.core.post("s-a", self.r1, "@乙 再來")["wake"])
-
-    def test_unhide_releases_held_messages_once(self):
-        self.core.set_hidden(USER, self.r1, True)
-        self.core.post("s-a", self.r1, "@乙 第一件")
         self.core.post("s-b", self.r1, "@甲 第二件")
         self.core.post("s-a", self.r1, "大家好")                         # 沒找人的不補送
-        self.core.set_hidden(USER, self.r1, False)
+        self.core.set_paused(USER, self.r1, False)                       # 啟用：還隱藏著，但照常運作
+        room = self.core.room(USER, self.r1)
+        self.assertTrue(room["hidden"])
+        self.assertFalse(room["paused"])
         released = self.core.events[self.r1][-1]
         self.assertEqual(released["type"], "released")
         self.assertEqual(sorted(released["wake"]), ["s-a", "s-b"])
         self.assertIn("第一件", released["text"])
         self.assertIn("第二件", released["text"])
         self.assertNotIn("大家好", released["text"])
-        self.core.set_hidden(USER, self.r1, True)                        # 再藏再召回：舊的不重送
-        self.core.set_hidden(USER, self.r1, False)
-        self.assertEqual(self.core.events[self.r1][-1]["type"], "shown")
+        self.core.set_paused(USER, self.r1, True)                        # 再停再啟用：舊的不重送
+        self.core.set_paused(USER, self.r1, False)
+        self.assertEqual(self.core.events[self.r1][-1]["type"], "resumed")
+
+    def test_user_speaking_in_hidden_paused_room_enables_but_keeps_it_hidden(self):
+        self.core.set_hidden(USER, self.r1, True, pause=True)
+        self.core.post("s-a", self.r1, "@乙 接著做")
+        got = self.core.post(USER, self.r1, "@乙 先看這個")
+        self.assertIn("s-b", got["wake"])
+        room = self.core.room(USER, self.r1)
+        self.assertTrue(room["hidden"])                                  # 留在隱藏列表，換到上面那組
+        self.assertFalse(room["paused"])
+        self.assertEqual([e["type"] for e in self.core.events[self.r1][-2:]], ["released", "post"])
+
+    def test_enable_and_show(self):
+        self.core.set_hidden(USER, self.r1, True, pause=True)
+        self.core.set_hidden(USER, self.r1, False, pause=False)
+        room = self.core.room(USER, self.r1)
+        self.assertFalse(room.get("hidden") or room.get("paused"))
+
+    def test_old_hidden_rooms_become_hidden_and_paused(self):
+        self.core.state["rooms"][self.r1]["hidden"] = "2026-12-01T00:00:00+00:00"
+        self.core.state.pop("hidden_split", None)
+        self.core._save()
+        again = Core(self.core.data)
+        self.assertTrue(again.state["rooms"][self.r1]["paused"])
+
+    def test_owner_can_pause_member_cannot(self):
+        self.core.set_owner(USER, self.r1, "s-a")
+        self.core.set_paused("s-a", self.r1, True)
+        self.assertTrue(self.core.room(USER, self.r1)["paused"])
+        with self.assertRaises(RoomError):
+            self.core.set_paused("s-b", self.r1, False)
 
     def test_only_user_or_globals_hide(self):
         with self.assertRaises(RoomError):

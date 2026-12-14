@@ -65,6 +65,13 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .hid-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hid-row .who small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hid-row .new { color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.hid-h { color: var(--dim); font-size: 12px; margin: 8px 4px 2px; }
+.hid-row.lit .who b { color: var(--bad); }
+.hid-row .litmark { color: var(--bad); }
+#hiddenRooms.lit { border-color: var(--bad); color: var(--bad); }
+.split { display: inline-flex; }
+.split > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 0 6px; }
 .hid-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 36px; }
 .menu-pop { width: min(300px, calc(100vw - 16px)); }
 .menu-pop button { display: block; width: 100%; text-align: left; margin: 0 0 4px; }
@@ -234,7 +241,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 <div id="top">
   <span class="title">房間</span>
   <button id="newRoom">＋ 開房間</button>
-  <button id="hiddenRooms" title="隱藏的房間：暫時不用的房（不畫在圖上、訊息照記不叫醒人；你在那間說話就自動召回），點開可以看對話、召回">隱藏的房間</button>
+  <button id="hiddenRooms" title="隱藏的房間：不畫在圖上的房。上面是照常運作的，下面是暫停的（訊息照記、不叫醒人）">隱藏的房間</button>
   <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
   <span class="hint" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</span>
@@ -855,7 +862,7 @@ function msgEl(e) {
       (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
-    room_created: "開了這間房", hidden: "把這間房隱藏了（暫停中：訊息照記、不叫醒人）", shown: e.auto ? "在這間說話，房間自動召回了" : "把這間房召回了",
+    room_created: "開了這間房", hidden: "把這間房從圖上收起來了（照常運作）", shown: "把這間房顯示回圖上", resumed: "啟用了這間房（暫停時找人的訊息會補送）",
     gate: `把工具把關切到「${GATE[e.mode] || e.mode}」`, room_renamed: `把房名改成 ${e.name}`, owner: `把${OWNER()}換成 ${e.owner_name}` + (e.quote ? `（憑使用者原話〔${
       e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
@@ -998,8 +1005,8 @@ function placeRoombar() {
     bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
   if (r.paused) bar.append(el("button", { text: "解除暫停", on: { click: () => act(api("POST", `/api/rooms/${r.room_id}/resume`), "解除暫停了") } }));
   bar.append(gateSwitch(r));
-  bar.append(el("button", { text: "隱藏", title: "暫時不用：不畫在圖上，訊息照記、不叫醒人；你在那間說話就自動召回，或從左上「隱藏的房間」召回",
-    on: { click: () => hideRoom(r, true) } }));
+  bar.append(splitBtn("隱藏", "不畫在圖上，照常運作；收到左上「隱藏的房間」", () => hideRoom(r, { hidden: 1 }),
+    "隱藏並暫停", "不畫在圖上，訊息照記、不叫醒人", () => hideRoom(r, { hidden: 1, pause: 1 })));
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
 }
 // 工具把關（授權判官的房間模式）：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，標未就緒）
@@ -1033,10 +1040,21 @@ function popMenu(anchor, title, items) {
   document.body.append(layer, pop);
   pushLayer(() => { pop.remove(); layer.remove(); });
 }
-async function hideRoom(r, hidden) {
-  await act(api("POST", `/api/rooms/${r.room_id}/hide`, { hidden: hidden ? 1 : 0 }),
-    hidden ? `${r.name} 隱藏了（暫停中），左上「隱藏的房間」可以召回` : `${r.name} 召回了`);
-  if (hidden && S.sel === r.room_id) { S.sel = null; render(); }
+// 主按鈕＋小箭頭：箭頭打開只有一項的小選單（另一個做法）
+function splitBtn(text, title, fn, alt, altSub, altFn) {
+  const arrow = el("button", { class: "split-arrow", text: "▾", title: alt });
+  arrow.addEventListener("click", e => { e.stopPropagation(); popMenu(arrow, text, [{ text: alt, sub: altSub, click: altFn }]); });
+  return el("span", { class: "split" }, el("button", { text, title, on: { click: e => { e.stopPropagation(); fn(); } } }), arrow);
+}
+async function hideRoom(r, body) {
+  const said = body.hidden ? (body.pause ? `${r.name} 隱藏並暫停了` : `${r.name} 隱藏了（照常運作）`)
+    : (body.pause === 0 ? `${r.name} 啟用並顯示回圖上了` : `${r.name} 顯示回圖上了`);
+  await act(api("POST", `/api/rooms/${r.room_id}/hide`, body), said);
+  if (body.hidden && S.sel === r.room_id) { S.sel = null; render(); }
+}
+async function pauseRoom(r, on) {
+  await act(api("POST", `/api/rooms/${r.room_id}/pause`, { on: on ? 1 : 0 }),
+    on ? `${r.name} 暫停了（訊息照記、不叫醒人）` : `${r.name} 啟用了，暫停時找人的訊息會補送`);
 }
 // ── 隱藏的房間：左上的按鈕＋選單 ───────────────────
 // 隱藏的房在選單裡的縮圖：用畫大圖的同一支 drawRoom 畫（看得到誰在裡面、主持坐哪），縮小、不能點
@@ -1049,8 +1067,10 @@ function roomThumb(r) {
   return svg;
 }
 function drawHiddenButton() {
-  const list = hiddenRooms(), news = list.filter(r => unread(r)).length;
-  $("hiddenRooms").textContent = `隱藏的房間 ${list.length}` + (news ? `・新 ${news}` : "");
+  const list = hiddenRooms(), news = list.filter(r => unread(r)).length, lit = list.filter(r => r.lit).length;
+  const b = $("hiddenRooms");
+  b.textContent = `隱藏的房間 ${list.length}` + (lit ? `・有事 ${lit}` : "") + (news ? `・新 ${news}` : "");
+  b.classList.toggle("lit", !!lit);              // 隱藏的房有人找你、送不到、被暫停：圖上看不到，亮在這顆鈕上
 }
 function hiddenPanel() {
   if (S.hidClose) return S.hidClose();
@@ -1062,14 +1082,18 @@ function hiddenPanel() {
     const old = pop.querySelector(".hid-list"), keep = old ? old.scrollTop : 0;
     const list = hiddenRooms().sort((a, b) => String(b.last_at || "").localeCompare(String(a.last_at || "")));
     pop.replaceChildren(el("div", { class: "name", text: `隱藏的房間（${list.length}）` }),
-      el("div", { class: "sub", text: "暫時不用的房：不畫在圖上，訊息照記、不叫醒人；你在那間說話就會自動召回。點一間看操作。" }));
+      el("div", { class: "sub", text: "不畫在圖上的房。上面照常運作；下面暫停中（訊息照記、不叫醒人，你在那間說話就恢復運作、移到上面）。點一間看操作。" }));
     const box = el("div", { class: "hid-list" });
-    for (const r of list) {
+    const groups = [["照常運作", list.filter(r => !r.paused)], ["暫停中", list.filter(r => r.paused)]];
+    for (const [title, rooms] of groups) {
+    box.append(el("div", { class: "hid-h", text: `${title}（${rooms.length}）` }));
+    for (const r of rooms) {
       const online = r.members.filter(m => !m.off).length, n = unread(r);
-      const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : ""), "data-hidden-room": r.room_id },
+      const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : "") + (r.lit ? " lit" : ""), "data-hidden-room": r.room_id },
         roomThumb(r),
         el("span", { class: "who" }, el("b", { text: `${r.name}（${r.room_id}）` }),
           el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${r.members.length}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
+        r.lit ? el("span", { class: "new litmark", text: `有事 ${r.lit}` }) : null,
         n ? el("span", { class: "new", text: `新 ${n}` }) : null);
       row.addEventListener("click", () => { S.hidOpen = S.hidOpen === r.room_id ? null : r.room_id; fill(); });
       box.append(row);
@@ -1078,8 +1102,13 @@ function hiddenPanel() {
           btn("看對話", () => { closeTop(); hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); }),
           btn("改名", () => renameRoom(r)),
           gateSwitch(r),
-          btn("召回", () => hideRoom(r, false).then(fill)),
+          r.paused
+            ? splitBtn("啟用", "恢復運作，留在隱藏列表；暫停時找人的訊息會補送", () => pauseRoom(r, false).then(fill),
+                "啟用並顯示", "恢復運作，畫回圖上", () => hideRoom(r, { hidden: 0, pause: 0 }).then(fill))
+            : splitBtn("暫停", "訊息照記、不叫醒人，移到下面那組", () => pauseRoom(r, true).then(fill),
+                "顯示", "畫回圖上，照常運作", () => hideRoom(r, { hidden: 0 }).then(fill)),
           btn("刪除", () => { closeTop(); deleteRoom(r); }, "danger")));
+    }
     }
     if (!list.length) box.append(el("div", { class: "sub", text: "沒有隱藏的房間。點一間房，按「隱藏」就會收到這裡。" }));
     pop.append(box);

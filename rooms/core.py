@@ -114,6 +114,13 @@ class Core:
         self._drop_stale_cursors()
         with self.cond:
             self._adopt_desks()
+            if not self.state.get("hidden_split"):
+                # 2026-12-14 起隱藏只管畫不畫、暫停另外記；之前隱藏的房都等於暫停，照舊歸到「隱藏＋暫停」
+                for room in self.state["rooms"].values():
+                    if room.get("hidden"):
+                        room["paused"] = True
+                self.state["hidden_split"] = True
+                self._save()
             self._save_gates()                      # 啟動時就重算：hook 不能讀到上一版程式寫的舊格式
 
     # ── 存放 ─────────────────────────────────────────────
@@ -191,14 +198,9 @@ class Core:
 
     def _emit(self, room_id, kind, actor, **fields):
         room = self.state["rooms"].get(room_id) or {}
-        if room.get("hidden") and actor == USER and kind == "post":
-            # 使用者在隱藏的房裡開口（直接發、對話視窗、@ 轉過去的）：跟暫停一樣，他一開口就召回
-            room.pop("hidden", None)
-            self._emit(room_id, "shown", actor, auto=True)
-            self._release_held(room_id, actor)
-        if room.get("hidden") and actor != USER and fields.get("wake"):
-            # 隱藏的房＝暫時不用：訊息照記，不叫醒任何人（使用者自己開口的照送）
-            fields = {**fields, "wake": [], "held": True, "held_hidden": True, "held_wake": list(fields["wake"])}
+        if room.get("paused") and actor != USER and kind == "post" and fields.get("wake"):
+            # 暫停中的房：訊息照記，不叫醒任何人（從別房轉進來的也一樣；使用者自己開口的照送）
+            fields = {**fields, "wake": [], "held": True, "held_wake": list(fields["wake"])}
         rows = self.events.setdefault(room_id, [])
         event = {"seq": len(rows) + 1, "at": _now(), "room_id": room_id, "type": kind,
                  "from": actor, "from_name": self.name_of(actor), **fields}
@@ -593,9 +595,9 @@ class Core:
             self._commit()
             return {"room_id": room_id, "max_hops": limit, "hops": room.get("hops", 0), "paused": bool(room.get("paused"))}
 
-    def set_hidden(self, actor, room_id, hidden):
-        """隱藏房間（使用者或全域角色）：畫面上不畫，也等於暫停——房裡的訊息照記、不叫醒人。
-        跟暫停一樣，使用者在那間一開口就自動召回（見 _emit）。專屬管道不能隱藏。"""
+    def set_hidden(self, actor, room_id, hidden, pause=None):
+        """隱藏房間（使用者或全域角色）：只管畫面上畫不畫，房間照常運作（2026-12-14 起跟暫停分開）。
+        pause：True 一併暫停（隱藏並暫停）、False 一併啟用（啟用並顯示）、None 不動暫停。專屬管道不能隱藏。"""
         with self.cond:
             room = self._room(room_id)
             if not self._admin(actor):
@@ -609,10 +611,40 @@ class Core:
                 else:
                     room.pop("hidden", None)
                 self._emit(room_id, "hidden" if hidden else "shown", actor)
-                if not hidden:
-                    self._release_held(room_id, actor)
+            if pause is not None:
+                self._set_paused(actor, room_id, bool(pause))
             self._commit()
             return self._room_view(room_id)
+
+    def set_paused(self, actor, room_id, on):
+        """手動暫停／啟用（使用者、維修或負責人）：暫停時訊息照記、不叫醒人；啟用時補送這段時間找人的訊息。"""
+        with self.cond:
+            if not self._is_room_owner(actor, room_id):
+                raise RoomError("只有使用者、維修或負責人能暫停或啟用房間", 403)
+            self._room(room_id)
+            self._set_paused(actor, room_id, bool(on))
+            self._commit()
+            return self._room_view(room_id)
+
+    def _set_paused(self, actor, room_id, on):
+        room = self.state["rooms"][room_id]
+        if bool(room.get("paused")) == on:
+            return
+        if on:
+            room["paused"] = True
+            self._emit(room_id, "paused", actor, manual=True,
+                       text=f"{self.name_of(actor)} 把這間房暫停了：訊息照記、不叫醒人；啟用或 {USER_NAME} 在房裡說話就恢復。")
+        else:
+            room["paused"] = False
+            room["hops"] = 0
+            self._close_pause_threads(room_id, actor, f"{self.name_of(actor)} 啟用")
+            self._emit(room_id, "resumed", actor)
+            self._release_held(room_id, actor)
+
+    def _close_pause_threads(self, room_id, actor, note):
+        for thread in self.state["threads"].values():
+            if thread["room_id"] == room_id and thread["kind"] == "paused" and not thread.get("closed"):
+                thread.update(closed=_now(), closed_by=actor, note=note)
 
     def set_gate(self, actor, room_id, mode):
         """授權判官的房間模式：只有使用者和維修能切；開（enforce）要等判官驗收過才放行。"""
@@ -1634,12 +1666,8 @@ class Core:
             room = self._room(room_id)
             was = bool(room.get("paused"))
             room["hops"] = 0
-            room["paused"] = False
-            if was:
-                self._release_held(room_id, actor)
-            for thread in self.state["threads"].values():
-                if thread["room_id"] == room_id and thread["kind"] == "paused" and not thread.get("closed"):
-                    thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 解除暫停")
+            self._set_paused(actor, room_id, False)
+            self._close_pause_threads(room_id, actor, f"{self.name_of(actor)} 解除暫停")
             self._commit()
             return {"room_id": room_id, "resumed": was}
 
@@ -1664,11 +1692,11 @@ class Core:
     RELEASE_CLIP = 2000         # 補送時每則最多附幾個字（全文在房間紀錄）
 
     def _release_held(self, room_id, actor):
-        """暫停或隱藏解除：那段時間記下、沒叫醒人的訊息，補送給當時要叫醒的人（2026-12-14 使用者：要補送）。
+        """暫停解除：那段時間記下、沒叫醒人的訊息，補送給當時要叫醒的人（2026-12-14 使用者：要補送）。
         合成一則「補送」事件，叫醒的人是那些訊息原本要叫的人的聯集；已經補送過的（released_seq 之前）不再送。
-        房間還在暫停或隱藏就不送（例如解除暫停但還隱藏著）。"""
+        房間還在暫停就不送。"""
         room = self.state["rooms"][room_id]
-        if room.get("paused") or room.get("hidden"):
+        if room.get("paused"):
             return None
         done = room.get("released_seq", 0)
         held = [e for e in self.events.get(room_id, [])
@@ -1687,7 +1715,7 @@ class Core:
             files = "".join(f"\n〔附件〕{f.get('name')}" for f in e.get("files") or [])
             lines.append(f"#{e['seq']} {e['from_name']}（找 {who}）：{text}{files}")
         room["released_seq"] = held[-1]["seq"]
-        text = "房間恢復了。暫停或隱藏的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n" + "\n".join(lines)
+        text = "房間恢復了。暫停的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n" + "\n".join(lines)
         return self._emit(room_id, "released", actor, text=text, wake=wake, released=[e["seq"] for e in held])
 
     def _open_thread(self, room_id, whose, opener, text, kind, ref=None):

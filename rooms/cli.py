@@ -149,9 +149,11 @@ def line_for(event, room_name):
     if kind == "on":
         return head + "回到線上"
     if kind == "hidden":
-        return head + f"把這間房隱藏了（暫時不用：訊息照記、不叫醒人；{USER_NAME}在這間說話就自動召回）"
+        return head + "把這間房從圖上收起來了（只是不畫，照常運作）"
     if kind == "shown":
-        return head + ("在這間說話，房間自動召回了" if event.get("auto") else "把這間房召回了")
+        return head + "把這間房顯示回圖上"
+    if kind == "resumed":
+        return head + "啟用了這間房（暫停時找人的訊息會補送）"
     if kind == "owner":
         line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
         q = event.get("quote")
@@ -759,8 +761,11 @@ def main(argv=None):
     sub.add_parser("leave")
     s = sub.add_parser("move", help="把某個點移進房間（room 填 none 就是移出）。移房不會改負責人；使用者或全域角色移到 none 會一併卸下他負責的房")
     s.add_argument("target"); s.add_argument("room_id")
-    s = sub.add_parser("hide", help="使用者／全域角色：隱藏房間（畫面上不畫、訊息照記不叫醒人）；加 --off 召回")
-    s.add_argument("room_id"); s.add_argument("--off", action="store_true", help="召回")
+    s = sub.add_parser("hide", help="使用者／全域角色：隱藏房間（只是畫面上不畫，照常運作）；加 --off 顯示回圖上")
+    s.add_argument("room_id"); s.add_argument("--off", action="store_true", help="顯示回圖上")
+    s.add_argument("--pause", action="store_true", help="一併暫停（隱藏並暫停）")
+    s.add_argument("--resume", action="store_true", help="一併啟用（加 --off 就是啟用並顯示）")
+    sub.add_parser("pause", help="暫停房間（使用者、維修或負責人）：訊息照記、不叫醒人；resume 啟用")
     s = sub.add_parser("host", help="換負責人。使用者／全域角色：host <房號> <名字> 直接換，host <房號> --off 交還使用者。"
                        "成員自己：host <房號> --quote \"<使用者原話>\" 上任（限使用者負責的房），加 --off 卸任自己負責的房")
     s.add_argument("room_id"); s.add_argument("target", nargs="?", default=None)
@@ -922,7 +927,8 @@ def main(argv=None):
         call("POST", "/api/register", session=target, kind=kind_of(target))
         return show(call("POST", "/api/move", actor, session=target, room_id=None if a.room_id == "none" else a.room_id))
     if a.cmd == "hide":
-        return show(call("POST", f"/api/rooms/{a.room_id}/hide", actor, hidden=not a.off))
+        extra = {"pause": 1} if a.pause else {"pause": 0} if a.resume else {}
+        return show(call("POST", f"/api/rooms/{a.room_id}/hide", actor, hidden=not a.off, **extra))
     if a.cmd == "host":
         if a.target:
             return show(call("POST", f"/api/rooms/{a.room_id}/owner", actor, session=USER if a.target == USER else agent_of(a.target)))
@@ -974,6 +980,8 @@ def main(argv=None):
     room = current_room(actor, a.room)
     if a.cmd == "resume":
         return show(call("POST", f"/api/rooms/{room}/resume", actor))
+    if a.cmd == "pause":
+        return show(call("POST", f"/api/rooms/{room}/pause", actor, on=1))
     if a.cmd == "who":
         return show(call("GET", f"/api/rooms/{room}", actor))
     if a.cmd == "read":
