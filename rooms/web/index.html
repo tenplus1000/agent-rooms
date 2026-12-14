@@ -66,9 +66,6 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .hid-row .who small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hid-row .new { color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .hid-h { color: var(--dim); font-size: 12px; margin: 8px 4px 2px; }
-.hid-row.lit .who b { color: var(--bad); }
-.hid-row .litmark { color: var(--bad); }
-#hiddenRooms.lit { border-color: var(--bad); color: var(--bad); }
 .split { display: inline-flex; }
 .split > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split > .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 0 6px; }
@@ -1067,10 +1064,9 @@ function roomThumb(r) {
   return svg;
 }
 function drawHiddenButton() {
-  const list = hiddenRooms(), news = list.filter(r => unread(r)).length, lit = list.filter(r => r.lit).length;
-  const b = $("hiddenRooms");
-  b.textContent = `隱藏的房間 ${list.length}` + (lit ? `・有事 ${lit}` : "") + (news ? `・新 ${news}` : "");
-  b.classList.toggle("lit", !!lit);              // 隱藏的房有人找你、送不到、被暫停：圖上看不到，亮在這顆鈕上
+  // 新訊息跟圖上的泡泡同一套：點進對話看過就消掉
+  const list = hiddenRooms(), news = list.filter(r => unread(r)).length;
+  $("hiddenRooms").textContent = `隱藏的房間 ${list.length}` + (news ? `・新 ${news}` : "");
 }
 function hiddenPanel() {
   if (S.hidClose) return S.hidClose();
@@ -1089,11 +1085,10 @@ function hiddenPanel() {
     box.append(el("div", { class: "hid-h", text: `${title}（${rooms.length}）` }));
     for (const r of rooms) {
       const online = r.members.filter(m => !m.off).length, n = unread(r);
-      const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : "") + (r.lit ? " lit" : ""), "data-hidden-room": r.room_id },
+      const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : ""), "data-hidden-room": r.room_id },
         roomThumb(r),
         el("span", { class: "who" }, el("b", { text: `${r.name}（${r.room_id}）` }),
           el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${r.members.length}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
-        r.lit ? el("span", { class: "new litmark", text: `有事 ${r.lit}` }) : null,
         n ? el("span", { class: "new", text: `新 ${n}` }) : null);
       row.addEventListener("click", () => { S.hidOpen = S.hidOpen === r.room_id ? null : r.room_id; fill(); });
       box.append(row);
