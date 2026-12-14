@@ -91,6 +91,15 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #world svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
 .room-label { fill: var(--text); font-size: 14px; font-weight: 600; cursor: grab; user-select: none; }
 .room-sub { fill: var(--dim); font-size: 11px; user-select: none; }
+.room-note { fill: var(--warn); font-size: 11px; cursor: pointer; user-select: none; }
+.win .notes { border-bottom: 1px solid var(--line); padding: 6px 10px; max-height: 38%; overflow: auto; background: rgba(240,183,47,0.05); }
+.win .notes .nh { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; color: var(--warn); }
+.win .notes .nh button { margin-left: auto; font-size: 11px; padding: 1px 8px; }
+.win .notes .nr { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
+.win .notes .nr .k { flex: none; color: var(--warn); border: 1px solid rgba(240,183,47,0.5); border-radius: 8px; padding: 0 6px; font-size: 11px; }
+.win .notes .nr .x { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .notes .nr .when { flex: none; color: var(--dim); font-size: 11px; }
+.win .notes .nr button { flex: none; font-size: 11px; padding: 1px 8px; }
 .room-tool { font-size: 11px; cursor: pointer; user-select: none; }
 .tool-ball { position: fixed; z-index: 17; width: 42px; text-align: center; cursor: grab; user-select: none; touch-action: none; }
 .tool-ball .orb { width: 34px; height: 34px; margin: 0 auto; border-radius: 50%; display: flex; align-items: center; justify-content: center;
@@ -501,12 +510,20 @@ function drawRoom(svg, overlay, r, [px, py]) {
   if (owner) drawDot(g, owner, [sx, sy], r, true);
   // 房名
   const [lx, ly] = iso(0, 0, H);
-  const flags = [r.paused ? "暫停中" : "", r.lit ? `亮燈 ${r.lit}` : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
+  const flags = [r.paused ? "暫停中" : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
   const label = el("text", { x: lx, y: ly - 26, class: "room-label", "text-anchor": "middle", text: `${r.name}` });
   label.addEventListener("pointerdown", e => startRoomDrag(e, r));
   g.append(label);
   g.append(el("text", { x: lx, y: ly - 11, class: "room-sub", "text-anchor": "middle",
     text: `${r.room_id}・${OWNER()} ${r.owner_name}${flags ? "・" + flags : ""}`, fill: r.paused ? "var(--warn)" : null }));
+  // 待處理提醒：寫出是哪幾種，點了打開對話（視窗最上面列出每一條）
+  const note = noteText(r);
+  if (note) {
+    const [bx, by] = iso(W, D, 0);                 // 方塊最下面那個角的下方（上面是泡泡和房名）
+    const t = el("text", { x: bx, y: by + 20, class: "room-note", "text-anchor": "middle", text: `● 待處理：${note}` });
+    t.addEventListener("pointerdown", e => { e.stopPropagation(); openWin(r.room_id); });
+    g.append(t);
+  }
   // 接到這間的本機工具：點名字打開窄窗
   (S.ov.tools || []).filter(t => (t.rooms || []).includes(r.room_id)).forEach((t, k) => {
     const tt = el("text", { x: lx, y: ly - 42 - k * 14, class: "room-tool", "text-anchor": "middle", fill: TOOL_COLOR[t.category] || "var(--accent)",
@@ -751,23 +768,47 @@ function winForm(roomId) {
   box.addEventListener("pointerdown", e => e.stopPropagation());        // 視窗本身可以拖，點輸入框不要變成拖
   return el("div", { class: "wform" }, box, el("button", { text: "送出", on: { click: go } }));
 }
+const NOTE_KIND = { delivery: "送不到", mention: "@你", paused: "暫停", review: "待驗收" };
+function noteText(r) {
+  return Object.entries(r.lit_kinds || {}).map(([k, n]) => `${NOTE_KIND[k] || k} ${n}`).join("・");
+}
+// 對話視窗最上面：這間房還開著、等你的提醒，每條可以按「知道了」
+async function fillNotes(roomId) {
+  const w = S.wins[roomId]; if (!w) return;
+  const all = await api("GET", `/api/rooms/${roomId}/threads`).catch(() => []);
+  const mine = all.filter(t => t.whose === S.ov.user.id);
+  w.notes.replaceChildren();
+  w.notes.style.display = mine.length ? "" : "none";
+  if (!mine.length) return;
+  const close = ids => Promise.all(ids.map(id => api("POST", `/api/threads/${id}/close`, { note: "使用者看過了" })))
+    .then(() => fillNotes(roomId)).then(() => refresh());
+  w.notes.append(el("div", { class: "nh" }, el("b", { text: `待處理 ${mine.length}` }),
+    el("button", { text: "全部知道了", on: { click: () => close(mine.map(t => t.id)) } })));
+  for (const t of mine)
+    w.notes.append(el("div", { class: "nr" },
+      el("span", { class: "k", text: NOTE_KIND[t.kind] || t.kind }),
+      el("span", { class: "x", text: String(t.text || "").replace(/\s+/g, " ") }),
+      el("span", { class: "when", text: when(t.updated || t.opened) }),
+      el("button", { text: "知道了", on: { click: () => close([t.id]) } })));
+}
 async function openWin(roomId) {
   if (S.wins[roomId]) { S.wins[roomId].el.style.zIndex = 31 + Object.keys(S.wins).length; return; }
   let r = S.ov.rooms.find(x => x.room_id === roomId);
   if (!r) { S.ov = await api("GET", "/api/overview"); r = S.ov.rooms.find(x => x.room_id === roomId); }
   if (!r) return toast("找不到這間房：" + roomId);
   const n = Object.keys(S.wins).length;
-  const log = el("div", { class: "log" });
+  const log = el("div", { class: "log" }), notes = el("div", { class: "notes", style: "display:none" });
   const win = el("div", { class: "win", style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
     el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
       el("button", { text: "搜尋", title: "搜尋這間房的對話", on: { click: () => openFind(roomId) } }),
       el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
       el("button", { text: "資料夾", title: "用檔案管理員打開這間房的資料夾（附件、成員放的檔）", on: { click: () => openFolder(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
-    log, winForm(roomId));
+    notes, log, winForm(roomId));
   document.body.append(win);
   dragWin(win);
-  S.wins[roomId] = { el: win, log, last: 0, first: 1 };
+  S.wins[roomId] = { el: win, log, notes, last: 0, first: 1, lit: noteText(r) };
+  fillNotes(roomId);
   pushLayer(() => closeWin(roomId));
   // 先拿最新的一頁、捲到最下面；更早的往上捲到頂（或按「更早的」）再拿，不用等全部載完
   const rows = await api("GET", `/api/rooms/${roomId}/history`, { before: 1e9, limit: 150 }).catch(() => []);
@@ -821,6 +862,8 @@ function closeWin(roomId) {
 }
 async function refreshWin(roomId) {
   const w = S.wins[roomId]; if (!w) return;
+  const r = S.ov && S.ov.rooms.find(x => x.room_id === roomId), lit = r ? noteText(r) : "";
+  if (lit !== w.lit) { w.lit = lit; fillNotes(roomId); }      // 提醒自己關掉（之後送到了）或多了一條：上面那塊跟著變
   const rows = await api("GET", `/api/rooms/${roomId}/history`, { since: w.last, limit: 200 }).catch(() => []);
   const atBottom = w.log.scrollTop + w.log.clientHeight >= w.log.scrollHeight - 30;
   for (const e of rows) {

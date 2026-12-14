@@ -694,6 +694,7 @@ class Core:
                 return dict(agent)
             if before:
                 self._answered(before, session, "離開房間")
+                self._close_delivery_notes(session, "離開房間了", before)
                 self._emit(before, "leave", session)
             agent["room_id"] = room_id
             if room_id is None and actor != session and self._admin(actor):
@@ -740,8 +741,11 @@ class Core:
                             "did": self._did(room_id, sid)})
         lit = [t for t in self.state["threads"].values()
                if t["room_id"] == room_id and not t.get("closed") and t["whose"] == USER]
+        kinds = {}
+        for t in lit:
+            kinds[t["kind"]] = kinds.get(t["kind"], 0) + 1
         return {**room, "owner_name": self.name_of(room["owner"]), "members": members,
-                "lit": len(lit)}
+                "lit": len(lit), "lit_kinds": kinds}
 
     def _did(self, room_id, session):
         """這個人在這間房做過什麼：發言數、交過的任務。"""
@@ -1814,6 +1818,8 @@ class Core:
                 self._commit()
                 return dict(agent)
             agent["off"] = {"at": time.time(), "by": actor, "reason": reason} if on else None
+            if on:
+                self._close_delivery_notes(session, "下線了，不用再送")
             if not on:
                 agent.pop("shelved", None)                # 回到線上就從收起來裡拿出來
                 agent.pop("shelve_hint", None)
@@ -1893,6 +1899,8 @@ class Core:
                 if ready:
                     if consume:
                         self._advance(agent, rows[:limit] if len(rows) <= limit else rows)
+                        if any(session in e.get("wake", ()) for e in rows):
+                            self._close_delivery_notes(session, "自己來拿到了")     # 視窗的 hook、遠端成員自己收
                     rows = self._fit(session, rows, limit)
                     self._save_listen(consume, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
@@ -1953,6 +1961,17 @@ class Core:
             self._commit()
             return event
 
+    # 轉送程式記這幾種＝這一批真的送進那個成員了（Codex turn/start、steer，背景 claude -p，Slack 發出或回了，
+    # 網址成員處理完，使用者回到那個對話）。之前替它開的「送不到」提醒就算處理完了。
+    DELIVERED = ("start", "steer", "turn", "slack_sent", "slack_replied", "fired_done", "online")
+
+    def _close_delivery_notes(self, session, note, room_id=None):
+        """「送不到」提醒沒有人會回話，要靠事情本身結束才關：之後送到了、他下線了（不用再送）、他離開那間房。"""
+        for thread in self.state["threads"].values():
+            if thread["kind"] == "delivery" and thread["from"] == session and not thread.get("closed") \
+                    and (room_id is None or thread["room_id"] == room_id):
+                thread.update(closed=_now(), closed_by=session, note=note)
+
     def record_delivery(self, session, action, detail="", light=False, notify=(), rooms=()):
         """每一次叫醒、插話、延後、擋下都記一筆；light=True 時在房間亮燈。
 
@@ -1968,6 +1987,8 @@ class Core:
             with (self.data / "deliveries.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             agent["delivery"] = {"at": row["at"], "action": action, "detail": detail}
+            if action in self.DELIVERED:
+                self._close_delivery_notes(session, f"之後送到了（{action}）")
             targets = [r for r in dict.fromkeys(rooms) if r in self.state["rooms"]] or \
                 ([agent["room_id"]] if agent.get("room_id") else [])
             for k, rid in enumerate(targets):

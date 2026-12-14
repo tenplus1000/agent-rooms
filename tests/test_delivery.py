@@ -381,6 +381,32 @@ class WakeTest(unittest.TestCase):
         self.assertTrue(self.core.resume("s-boss", self.room)["resumed"])
         self.assertEqual(self.core.post("s-a", self.room, "@b 繼續")["wake"], ["s-b"])
 
+    def test_delivery_note_closes_once_the_member_gets_messages(self):
+        self.core.record_delivery("s-a", "unavailable", "額度用完", light=True)
+        self.assertEqual(self.core.room(USER, self.room)["lit_kinds"], {"delivery": 1})
+        self.core.record_delivery("s-a", "start", "送了 1 則")                  # 之後送到了
+        self.assertEqual(self.core.room(USER, self.room)["lit"], 0)
+
+    def test_delivery_note_closes_when_member_fetches_it_itself(self):
+        self.core.record_delivery("s-a", "hook_gone", "視窗沒在等", light=True)
+        self.core.post("s-b", self.room, "@a 看一下")
+        self.core.listen("s-a", wait=0)                                         # 視窗的 hook 自己來拿
+        self.assertEqual(self.core.room(USER, self.room)["lit"], 0)
+
+    def test_delivery_note_closes_when_member_goes_off_or_leaves(self):
+        self.core.record_delivery("s-a", "unavailable", "額度用完", light=True)
+        self.core.set_off(USER, "s-a", True)
+        self.assertEqual(self.core.room(USER, self.room)["lit"], 0)
+        self.core.set_off(USER, "s-a", False)
+        self.core.record_delivery("s-b", "unavailable", "額度用完", light=True)
+        self.core.move(USER, "s-b", None)
+        self.assertEqual(self.core.room(USER, self.room)["lit"], 0)
+
+    def test_failed_delivery_still_lights(self):
+        self.core.record_delivery("s-a", "uncertain", "結果不確定", light=True)
+        self.core.record_delivery("s-a", "capped", "一小時叫醒太多次")           # 不是送到，燈留著
+        self.assertEqual(self.core.room(USER, self.room)["lit"], 1)
+
     def test_delivery_records_and_lights_once(self):
         self.core.record_delivery("s-a", "unavailable", "額度用完", light=True)
         self.core.record_delivery("s-a", "unavailable", "額度用完", light=True)
