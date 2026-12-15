@@ -87,6 +87,62 @@ class OpenWindowTest(unittest.TestCase):
             self.assertFalse(local.open_window("s1")["opened"])
 
 
+class OpenAfterTest(unittest.TestCase):
+    """成員在背景跑一輪時：鈕變「做完自動開」，按了記下來，那一輪跑完就開；視窗判斷要扣掉背景那個 claude -p。"""
+
+    def setUp(self):
+        import tempfile
+        from rooms import dispatch
+        self._tmp = tempfile.TemporaryDirectory()
+        self.saved = dispatch.CLAUDE_MEMBERS
+        dispatch.CLAUDE_MEMBERS = self._tmp.name
+
+    def tearDown(self):
+        from rooms import dispatch
+        dispatch.CLAUDE_MEMBERS = self.saved
+        self._tmp.cleanup()
+
+    def test_background_turn_is_not_called_an_open_window(self):
+        from rooms import dispatch
+        with mock.patch.object(dispatch, "claude_transcript", return_value=("/t.jsonl", "/work", "auto", "/h")), \
+                mock.patch.object(dispatch, "claude_running", return_value=True), \
+                mock.patch.object(dispatch, "open_claude") as opened:
+            got = local.open_window("s1")
+        self.assertTrue(got["background"])
+        self.assertNotIn("已經有視窗", got["why"])
+        opened.assert_not_called()
+
+    def test_window_check_leaves_out_the_background_process(self):
+        from rooms import dispatch
+        with mock.patch.object(dispatch, "background_pid", return_value=123), \
+                mock.patch.object(dispatch, "claude_alive", return_value=False) as alive:
+            self.assertFalse(dispatch.window_alive("s1"))
+        alive.assert_called_once_with("s1", exclude=(123,))
+
+    def test_open_after_waits_for_the_turn_then_opens_once(self):
+        import os
+        from rooms import dispatch
+        running = [True]
+        with mock.patch.object(dispatch, "claude_running", side_effect=lambda s: running[0]), \
+                mock.patch.object(local, "open_window", return_value={"opened": True}) as opened, \
+                mock.patch.object(local, "threading") as th:
+            self.assertEqual(local.open_after("s1"), {"queued": True})
+            self.assertTrue(local.window_state("s1")["pending"])
+            local._watch_open_after(poll=0) if False else None
+            opened.assert_not_called()
+            running[0] = False
+            local._watch_open_after(poll=0)
+        opened.assert_called_once_with("s1")
+        self.assertFalse(os.path.exists(dispatch.open_after_path("s1")))
+
+    def test_open_after_when_not_running_just_opens(self):
+        from rooms import dispatch
+        with mock.patch.object(dispatch, "claude_running", return_value=False), \
+                mock.patch.object(local, "open_window", return_value={"opened": True}) as opened:
+            self.assertEqual(local.open_after("s1"), {"opened": True})
+        opened.assert_called_once_with("s1")
+
+
 class OpenClaudeScriptTest(unittest.TestCase):
     def test_no_prompt_means_plain_resume(self):
         import os, tempfile

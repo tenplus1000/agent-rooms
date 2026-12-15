@@ -555,13 +555,14 @@ def claude_homes():
     return list(dict.fromkeys([CLAUDE_HOME] + list(CLAUDE_NAMES.values())))
 
 
-def claude_alive(session):
-    """有沒有程式開著這個 Claude 對話：<帳號>/sessions/<pid>.json 記著 pid 與對話 id，pid 還在、啟動時間對得上才算。"""
+def claude_alive(session, exclude=()):
+    """有沒有程式開著這個 Claude 對話：<帳號>/sessions/<pid>.json 記著 pid 與對話 id，pid 還在、啟動時間對得上才算。
+    exclude：不算的 pid（房間成員在背景跑的 claude -p 也會登記在這裡，問「有沒有視窗」時要扣掉它）。"""
     for path in [p for home in claude_homes() for p in glob.glob(os.path.join(home, "sessions", "*.json"))]:
         try:
             with open(path, encoding="utf-8") as fh:
                 info = json.load(fh)
-            if info.get("sessionId") != session:
+            if info.get("sessionId") != session or info.get("pid") in exclude:
                 continue
             if not procs.alive(info["pid"]):
                 continue
@@ -572,10 +573,21 @@ def claude_alive(session):
         except (OSError, ValueError, KeyError, IndexError):
             continue
     # 剛開的視窗停在啟動畫面（例如信任資料夾的確認）時還沒登記，但程式已經在了
-    for _, args in procs.all_args():
-        if "--resume" in args and session in args and any(a.endswith("claude") for a in args[:2]):
+    for pid, args in procs.all_args():
+        if pid not in exclude and "--resume" in args and session in args and any(a.endswith("claude") for a in args[:2]):
             return True
     return False
+
+
+def window_alive(session):
+    """有視窗開著這個對話（扣掉房間在背景跑的那個 claude -p）。"""
+    pid = background_pid(session)
+    return claude_alive(session, exclude=(pid,) if pid else ())
+
+
+def open_after_path(session):
+    """使用者按了「做完自動開」：背景這一輪跑完就開視窗；這段時間轉送程式不再開下一輪（不然會跟視窗搶同一個對話）。"""
+    return os.path.join(CLAUDE_MEMBERS, "open-after", session)
 
 
 def claude_idle(session):
@@ -999,14 +1011,19 @@ def quota_woken(session, hit=None):
         return 0.0
 
 
-def claude_running(session):
-    """這個成員上一輪的 claude -p 還在跑嗎（轉送程式重啟時不砍它，新的轉送程式要等它跑完）。"""
+def background_pid(session):
+    """這個成員在背景跑的 claude -p 的 pid；沒在跑回 0。"""
     try:
         with open(os.path.join(CLAUDE_MEMBERS, "running", session + ".pid")) as fh:
             pid = int(fh.read().strip() or 0)
     except (OSError, ValueError):
-        return False
-    return any(session in a for a in procs.args(pid) or ())
+        return 0
+    return pid if pid and any(session in a for a in procs.args(pid) or ()) else 0
+
+
+def claude_running(session):
+    """這個成員上一輪的 claude -p 還在跑嗎（轉送程式重啟時不砍它，新的轉送程式要等它跑完）。"""
+    return bool(background_pid(session))
 
 
 def claude_started(member, session):
@@ -1028,6 +1045,10 @@ class HeadlessClaudeWorker(Worker):
                     continue
                 if claude_running(self.session):
                     time.sleep(15)              # 上一輪還在跑（轉送程式重啟前開的）：跑完才送下一批
+                    continue
+                if os.path.exists(open_after_path(self.session)) or window_alive(self.session):
+                    # 使用者要接手（等著開視窗，或視窗已經開著）：交給視窗的 hook 收，不在背景另開一輪
+                    time.sleep(15)
                     continue
                 wait = quota_until(claude_member(self.session)["account"]) - time.time()
                 if wait > 0:

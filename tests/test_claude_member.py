@@ -96,6 +96,22 @@ sys.exit(1 if fail else 0)
         self.assertEqual(len(self.calls()[0]["stdin"]), len("很長的歷史\n") * 400_000)
         self.assertEqual([kw["seq"] for p, kw in self.posts if p == "/api/ack"], [200])
 
+    def test_waiting_to_open_a_window_holds_the_next_turn(self):
+        session, _ = dispatch.spawn_claude(str(self.work), "c2")
+        os.makedirs(os.path.dirname(dispatch.open_after_path(session)), exist_ok=True)
+        open(dispatch.open_after_path(session), "w").close()
+        worker = dispatch.HeadlessClaudeWorker(session)
+        got = {"events": [{"seq": 7, "wake": [session]}], "room_id": "R1"}
+        dispatch.call = lambda method, path, **kw: got
+        def sleep(_):
+            worker.stop = True                       # 只跑一圈
+        with mock.patch.object(dispatch, "claude_running", return_value=False), \
+                mock.patch.object(dispatch, "quota_until", return_value=0), \
+                mock.patch.object(dispatch.time, "sleep", side_effect=sleep), \
+                mock.patch.object(worker, "turn", side_effect=lambda *a: setattr(worker, "stop", True)) as turn:
+            worker.run()
+        turn.assert_not_called()                     # 使用者要接手：不在背景另開一輪
+
     def test_member_that_cannot_start_keeps_the_batch(self):
         session, _ = dispatch.spawn_claude(str(self.work), "c2")
         dispatch.CLAUDE_BIN = "/nonexistent/claude"

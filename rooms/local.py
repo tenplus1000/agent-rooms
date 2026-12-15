@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -121,10 +122,65 @@ def open_window(session):
             return {"opened": False, "why": "這個對話已經有視窗開著了"}
         why = dispatch.open_codex(session, session[:8], codex[0], codex[1])
         return {"opened": not why, "why": why, "cwd": codex[1]}
-    if dispatch.claude_alive(session):
+    if dispatch.claude_running(session):
+        return {"opened": False, "background": True, "why": "正在背景跑一輪，做完才能開視窗（按「做完自動開」）"}
+    if dispatch.window_alive(session):
         return {"opened": False, "why": "這個對話已經有視窗開著了"}
     why = dispatch.open_claude(session, session[:8], found[1], found[2], found[3], prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
+
+
+def window_state(session):
+    """給「開視窗」那顆鈕看：成員是不是正在背景跑一輪、是不是已經按了做完自動開。"""
+    from rooms import dispatch
+    return {"background": dispatch.claude_running(session),
+            "pending": os.path.exists(dispatch.open_after_path(session))}
+
+
+_after_lock = threading.Lock()
+_after_thread = None
+
+
+def open_after(session):
+    """背景這一輪跑完就開視窗。沒在跑就直接開。"""
+    from rooms import dispatch
+    global _after_thread
+    if not dispatch.claude_running(session):
+        return open_window(session)
+    path = dispatch.open_after_path(session)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").close()
+    with _after_lock:
+        if not (_after_thread and _after_thread.is_alive()):
+            _after_thread = threading.Thread(target=_watch_open_after, daemon=True)
+            _after_thread.start()
+    return {"queued": True}
+
+
+def _watch_open_after(poll=3):
+    """等著開視窗的成員：背景那一輪一結束就開。小幫手重啟後也會接著等（記號放在檔案裡）。"""
+    from rooms import dispatch
+    folder = os.path.dirname(dispatch.open_after_path("x"))
+    while True:
+        try:
+            waiting = os.listdir(folder) if os.path.isdir(folder) else []
+        except OSError:
+            waiting = []
+        if not waiting:
+            return
+        for session in waiting:
+            if dispatch.claude_running(session):
+                continue
+            try:
+                got = open_window(session)
+                print("做完自動開", session, got, flush=True)
+            except Exception as error:
+                print("做完自動開失敗", session, error, flush=True)
+            try:
+                os.remove(os.path.join(folder, session))
+            except OSError:
+                pass
+        time.sleep(poll)
 
 
 def _goals():
@@ -368,6 +424,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         try:
+            if url.path == "/local/window":
+                return self._send(window_state(parse_qs(url.query).get("session", [""])[0]))
             if url.path == "/local/caps":
                 return self._send(caps())
             if url.path == "/local/session":
@@ -400,6 +458,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(open_folder(data.get("room_id", "")))
             if urlparse(self.path).path == "/local/open":
                 return self._send(open_window(data.get("session", "")))
+            if urlparse(self.path).path == "/local/open_after":
+                return self._send(open_after(data.get("session", "")))
             if urlparse(self.path).path == "/local/tools/start":
                 return self._send(start_tool(data.get("id", "")))
             if urlparse(self.path).path == "/local/accounts":
@@ -431,6 +491,9 @@ class Handler(BaseHTTPRequestHandler):
 def serve(port=PORT):
     from rooms import keyswitch
     keyswitch.background()
+    global _after_thread
+    _after_thread = threading.Thread(target=_watch_open_after, daemon=True)   # 重啟前按過「做完自動開」的接著等
+    _after_thread.start()
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 

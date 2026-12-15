@@ -596,12 +596,23 @@ function drawOutside() {
 
 // ── 開視窗：Claude 或 Codex 成員，按一下就在這台電腦開新的終端機接回那個對話（本機小幫手做）──
 const canOpen = a => !!(S.local && S.local.open) && ["claude", "codex"].includes(a.kind || "claude");
-async function openWindow(a) {
+async function openWindow(a, after) {
   try {
-    const r = await local("POST", "/local/open", { session: a.session });
+    const r = await local("POST", after ? "/local/open_after" : "/local/open", { session: a.session });
     if (r.error) throw new Error(r.error);
-    toast(r.opened ? `開了 ${a.name} 的視窗` : `${a.name}：${r.why}`);
+    toast(r.queued ? `${a.name} 這一輪做完就幫你開視窗` : r.opened ? `開了 ${a.name} 的視窗` : `${a.name}：${r.why}`);
   } catch (e) { toast(`開不了視窗：${e.message}`); }
+}
+// 「開視窗」那顆鈕：成員正在背景跑一輪時，同一顆鈕變成「做完自動開」（背景在跑時開不了，不用按了才跳錯）
+function openBtn(m, before) {
+  const b = el("button", { text: "開視窗" });
+  let mode = "open";
+  b.addEventListener("click", () => { if (before) before(); if (mode !== "pending") openWindow(m, mode === "after"); });
+  local("GET", "/local/window", { session: m.session }).then(w => {
+    if (w && w.pending) { mode = "pending"; b.textContent = "做完會自動開"; b.disabled = true; b.title = "這一輪做完就開視窗"; }
+    else if (w && w.background) { mode = "after"; b.textContent = "做完自動開"; b.title = "它正在背景跑一輪，這一輪做完就幫你開視窗接回"; }
+  }).catch(() => {});
+  return b;
 }
 
 // ── 房間資料夾：用這台電腦的檔案管理員（Finder／檔案總管／xdg-open）打開，本機小幫手做 ──
@@ -679,7 +690,7 @@ function tidyPanel() {
       hinted.length ? btn("全部收起", () => call(Promise.all(hinted.map(shelveOne)), `收起 ${hinted.length} 個`)) : null));
     for (const a of hinted.sort((x, y) => y.shelve_hint.done - x.shelve_hint.done)) {
       const h = a.shelve_hint;
-      const r = row(a, canOpen(a) ? btn("開視窗", () => openWindow(a)) : null, btn("留著", () => call(api("POST", "/api/shelve_hint", { session: a.session, keep: 1 }), `${a.name} 留著，不再建議`)),
+      const r = row(a, canOpen(a) ? openBtn(a) : null, btn("留著", () => call(api("POST", "/api/shelve_hint", { session: a.session, keep: 1 }), `${a.name} 留著，不再建議`)),
         btn("收起來", () => call(shelveOne(a), `${a.name} 收起來了`)));
       r.classList.add("hinted");
       r.querySelector(".who").append(el("small", { class: "why", title: h.why || "",
@@ -690,7 +701,7 @@ function tidyPanel() {
       list.append(el("div", { class: "tidy-h" }, document.createTextNode(`沒進房（${loose.length}）`),
         btn("全部收起來", () => call(Promise.all(loose.map(a => api("POST", "/api/shelve", { session: a.session, shelved: 1 }))), `收起 ${loose.length} 個`))));
       for (const a of loose.sort((x, y) => (y.seen || 0) - (x.seen || 0))) {
-        const r = row(a, canOpen(a) ? btn("開視窗", () => openWindow(a)) : null,
+        const r = row(a, canOpen(a) ? openBtn(a) : null,
           btn("叫回來", () => call(api("POST", "/api/off", { session: a.session, on: 0 }), `${a.name} 回到線上`)),
           btn("收起來", () => call(api("POST", "/api/shelve", { session: a.session, shelved: 1 }), `${a.name} 收起來了`)));
         r.querySelector(".who").addEventListener("pointerdown", e => { closeTop(); startDotDrag(e, a, null); });
@@ -706,7 +717,7 @@ function tidyPanel() {
         btn("全部移出", () => call(Promise.all(ms.map(a => api("POST", "/api/move", { session: a.session, room_id: "" }))), `${ms.length} 個移出 ${roomName(rid)}`)),
         allOff && !room.desk ? btn("移出並刪房", () => { closeTop(); offerCleanup(room); }) : null));
       for (const a of ms)
-        list.append(row(a, canOpen(a) ? btn("開視窗", () => openWindow(a)) : null,
+        list.append(row(a, canOpen(a) ? openBtn(a) : null,
           btn("叫回來", () => call(api("POST", "/api/off", { session: a.session, on: 0 }), `${a.name} 回到線上`)),
           btn("移出", () => call(api("POST", "/api/move", { session: a.session, room_id: "" }), `${a.name} 移出 ${roomName(rid)}`))));
     }
@@ -1368,7 +1379,7 @@ function goneMenu(gone, room, x, y) {
   for (const m of gone) {
     list.append(el("div", { style: "display:flex;align-items:center;gap:6px;padding:3px 0" },
       el("span", { text: m.name, style: "flex:1" }),
-      canOpen(agentBy(m.session) || m) ? el("button", { text: "開視窗", on: { click: () => { closeTop(); openWindow(m); } } }) : null,
+      canOpen(agentBy(m.session) || m) ? openBtn(m, closeTop) : null,
       el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } }),
       el("button", { text: "移出", on: { click: () => { closeTop(); act(api("POST", "/api/move", { session: m.session, room_id: "" }), `${m.name} 移出 ${room.name}`); } } })));
   }
@@ -1391,7 +1402,7 @@ function dotMenu(m, room, x, y) {
         if (v && v.trim()) act(api("POST", "/api/rename", { session: m.session, name: v.trim() }), "改好了"); } } }),
       el("button", { text: "在做什麼", on: { click: async () => { closeTop(); const v = await dialog({ title: `${m.name} 在做什麼`, input: "一句話", value: m.role || a.role || "", ok: "寫入" });
         if (v !== null && v !== undefined) act(api("POST", "/api/role", { session: m.session, role: v }), "寫好了"); } } }),
-      canOpen(a) ? el("button", { text: "開視窗", on: { click: () => { closeTop(); openWindow(m); } } }) : null,
+      canOpen(a) ? openBtn(m, closeTop) : null,
       m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
             : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
       el("button", { text: m.dnd ? "取消勿擾" : "勿擾", on: { click: () => { closeTop(); act(api("POST", "/api/dnd", { session: m.session, on: m.dnd ? 0 : 1 }), "改好了"); } } }),
