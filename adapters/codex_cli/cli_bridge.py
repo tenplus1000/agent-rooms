@@ -333,6 +333,14 @@ def execute(request):
                 outgoing['sandboxPolicy']['writableRoots'] = extra
         if method == 'turn/steer':
             outgoing['expectedTurnId'] = current['activeTurnId']
+            try:
+                return ws.call(method, outgoing, mutation=True)
+            except RPCError as error:
+                # The turn ended or a new one began between reading the state and steering:
+                # the server checks expectedTurnId before taking the input, so nothing was sent.
+                if 'expected active turn id' in str(error) or 'no active turn' in str(error).lower():
+                    raise BridgeError(f'The active turn changed before steering ({error}); No message sent.')
+                raise
         return ws.call(method, outgoing, mutation=True)
     finally:
         ws.close()
