@@ -138,9 +138,14 @@ class OpenFolder(unittest.TestCase):
         self.assertEqual(local.folder_command("/d/files/R8", "darwin"), ["open", "/d/files/R8"])
         self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=False), ["xdg-open", "/d/files/R8"])
         self.assertEqual(local.folder_command("C:/d/files/R8", "win32")[0], "explorer")
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="\\\\wsl$\\Ubuntu\\d\\files\\R8\n")):
+        with mock.patch.object(local.shutil, "which", return_value=None), \
+                mock.patch.object(local.subprocess, "run", side_effect=OSError):
+            self.assertTrue(local.windows_explorer().endswith("explorer.exe"))     # 系統服務的 PATH 沒有 Windows 資料夾也找得到
+            self.assertTrue(local.windows_explorer().startswith("/"))
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="\\\\wsl$\\Ubuntu\\d\\files\\R8\n")), \
+                mock.patch.object(local, "windows_explorer", return_value="/mnt/c/Windows/explorer.exe"):
             self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=True),
-                             ["explorer.exe", "\\\\wsl$\\Ubuntu\\d\\files\\R8"])
+                             ["/mnt/c/Windows/explorer.exe", "\\\\wsl$\\Ubuntu\\d\\files\\R8"])
 
     def test_creates_folder_and_rejects_bad_room(self):
         import tempfile

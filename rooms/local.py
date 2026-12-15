@@ -75,6 +75,22 @@ def caps():
     return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True}
 
 
+def windows_explorer():
+    """WSL 裡的 explorer.exe 完整路徑：小幫手用系統服務啟動時，PATH 裡沒有 Windows 的資料夾，
+    只寫 explorer.exe 會找不到（2026-12-15 重啟小幫手後「資料夾」按鈕報錯）。"""
+    found = shutil.which("explorer.exe")
+    if found:
+        return found
+    try:
+        unix = subprocess.run(["wslpath", "-u", r"C:\Windows\explorer.exe"], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+        if unix and os.path.exists(unix):
+            return unix
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "/mnt/c/Windows/explorer.exe"
+
+
 def folder_command(path, platform=None, wsl=None):
     """用這台電腦的檔案管理員打開資料夾的指令：macOS 用 Finder、WSL 用 Windows 檔案總管、Windows 用 explorer、其他 Linux 用 xdg-open。"""
     platform = platform or sys.platform
@@ -89,7 +105,7 @@ def folder_command(path, platform=None, wsl=None):
             wsl = False
     if wsl:
         win = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=5).stdout.strip()
-        return ["explorer.exe", win or str(path)]
+        return [windows_explorer(), win or str(path)]
     return ["xdg-open", str(path)]
 
 

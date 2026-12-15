@@ -2,6 +2,7 @@
 
 import functools
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -15,7 +16,9 @@ def windows_home():
     try:
         if "microsoft" not in Path("/proc/version").read_text().lower():
             return None
-        win = subprocess.run(["cmd.exe", "/c", "echo %USERPROFILE%"], capture_output=True,
+        # 用系統服務啟動時 PATH 裡沒有 Windows 的資料夾，只寫 cmd.exe 會找不到
+        cmd = shutil.which("cmd.exe") or "/mnt/c/Windows/System32/cmd.exe"
+        win = subprocess.run([cmd, "/c", "echo %USERPROFILE%"], capture_output=True,
                              text=True, timeout=5, cwd="/mnt/c").stdout.strip()
         if not win or "%" in win:
             return None
