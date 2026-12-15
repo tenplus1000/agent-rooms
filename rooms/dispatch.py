@@ -190,6 +190,26 @@ def _has_quota(home):
     return all(((w or {}).get("used") or 0) < 100 for w in (info.get("five_hours"), info.get("week")))
 
 
+CODEX_HOMES = os.path.expanduser("~/.local/state/agent-rooms/codex-homes")
+
+
+def _seen_home(thread_id, home=None):
+    """這個對話上次是在哪個帳號的背景服務裡活著（有視窗開著、或正在跑）。給 home 就記下來。
+    兩個帳號的 sessions 資料夾是同一份，任何一個服務都載得到它；不記住的話，當下問不到時會被
+    載進另一個帳號，變成兩個服務各跑一份（2026-12-15：視窗在第二個帳號，轉送程式卻從第一個帳號開了一輪）。"""
+    path = os.path.join(CODEX_HOMES, thread_id)
+    if home:
+        os.makedirs(CODEX_HOMES, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(home)
+        return home
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
 def locate(thread_id):
     """這個 Codex 對話要怎麼送：回 (種類, socket 或 None, 說明)。找不到回 None。
 
@@ -201,13 +221,18 @@ def locate(thread_id):
     # 先問 daemon：剛開、還沒跑過第一輪的對話還沒有紀錄檔。房間開的成員只問它指定的帳號，
     # 免得之前被錯誤載入到別的帳號後，就一直留在那個帳號跑
     member_home = codex_member(thread_id).get("home")
+    seen = _seen_home(thread_id)
     for home in ([member_home] if member_home in ACCOUNTS else ACCOUNTS):
         sock = _running_sock(home)
         if not sock:
             continue
         state, error = adapter("cli", sock, {"method": "thread/state", "params": {"threadId": thread_id}})
         if not error and (state.get("threadRuntimeStatus") or {}).get("type") in ("idle", "active"):
+            _seen_home(thread_id, home)
             return "cli", sock, f"{account_name(home)}（對話掛在這個帳號）"
+    if seen in ACCOUNTS and member_home not in ACCOUNTS and _running_sock(seen):
+        # 上次在這個帳號活著、這次沒問到：留在原帳號，不換到別的帳號去載它
+        return "cli", _sock(seen), f"{account_name(seen)}（上次在這個帳號）"
     if not _found(WSL_SESSIONS, thread_id):
         return None
     # 房間開的成員開在哪個帳號就一直用那個：spawn 指定帳號常是為了額度分配（例如某帳號的額度另有用途），
@@ -428,6 +453,17 @@ class Worker(threading.Thread):
                 log(self.session, "錯誤", error)
                 time.sleep(BACKOFF["error"])
 
+    def confirm_closed(self, wait=10):
+        """看起來沒載入（notLoaded）時，隔一下再問一次：剛好在換輪、服務剛重啟時會短暫問不到，
+        一次就標下線會誤判（2026-12-15 編曲：交件後立刻被標「視窗關了」）。兩次都沒載入才算關了。"""
+        time.sleep(wait)
+        where = locate(self.session)
+        if not where or where[0] != "cli" or not where[1]:
+            return True
+        state, error = adapter("cli", where[1], {"method": "thread/state", "params": {"threadId": self.session}})
+        return not error and (state.get("threadRuntimeStatus") or {}).get("type") == "notLoaded" \
+            and not window_open(self.session)
+
     def check_user(self):
         """使用者在這個 Codex 對話裡講話了（不是我們送進去的那一輪）：告訴核心他在場，互相 @ 的計數歸零。"""
         seen = last_seen(self.session)
@@ -475,6 +511,8 @@ class Worker(threading.Thread):
         elif status == "notLoaded" and kind == "cli" and self.headless:
             method = "turn/start"            # 轉接器會先在背景載入（thread/resume）再送
             why += "，背景載入（" + ("房間開的" if self.headless.get("spawned") else "被叫回來的") + "）"
+        elif status == "notLoaded" and not self.confirm_closed():
+            return
         elif status == "notLoaded":
             # 視窗關了：使用者關掉就是不要它跑。標下線、訊息留著，他回到那個對話打字時才補送
             call("POST", "/api/off", session=self.session, on=1, reason="視窗關了", **{"as": self.session})

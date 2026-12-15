@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import socket
 import struct
@@ -336,8 +337,16 @@ def execute(request):
             try:
                 return ws.call(method, outgoing, mutation=True)
             except RPCError as error:
-                # The turn ended or a new one began between reading the state and steering:
-                # the server checks expectedTurnId before taking the input, so nothing was sent.
+                # The server checks expectedTurnId before taking the input, so nothing was sent.
+                # thread/turns/list can report an older turn as still in progress; the server names
+                # the turn that is really active, so steer that one once.
+                found = re.search(r'but found `([^`]+)`', str(error))
+                if found and found.group(1) != outgoing['expectedTurnId']:
+                    outgoing['expectedTurnId'] = found.group(1)
+                    try:
+                        return ws.call(method, outgoing, mutation=True)
+                    except RPCError as again:
+                        error = again
                 if 'expected active turn id' in str(error) or 'no active turn' in str(error).lower():
                     raise BridgeError(f'The active turn changed before steering ({error}); No message sent.')
                 raise

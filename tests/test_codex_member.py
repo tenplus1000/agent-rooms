@@ -84,7 +84,8 @@ class RecalledMemberAccountTest(unittest.TestCase):
                         mock.patch.object(dispatch, "NAMES", {"/h/codex": "codex", "/h/codex-b": "codex-b"}),
                         mock.patch.object(dispatch, "_found", lambda d, t: d == dispatch.WSL_SESSIONS),
                         mock.patch.object(dispatch, "_sock", lambda h: h + "/sock"),
-                        mock.patch.object(dispatch, "_running_sock", lambda h: h + "/sock")]   # 兩個帳號的背景服務都開著
+                        mock.patch.object(dispatch, "_running_sock", lambda h: h + "/sock"),   # 兩個帳號的背景服務都開著
+                        mock.patch.object(dispatch, "CODEX_HOMES", os.path.join(self._tmp.name, "homes"))]
         for p in self.patches:
             p.start()
         with open(os.path.join(self._tmp.name, "t-2.json"), "w") as fh:
@@ -111,6 +112,46 @@ class RecalledMemberAccountTest(unittest.TestCase):
         with mock.patch.object(dispatch, "_has_quota", lambda h: True):
             kind, sock, why = dispatch.locate("t-other")
         self.assertEqual(sock, "/h/codex/sock")
+
+
+class SeenAccountTest(unittest.TestCase):
+    """2026-12-15：視窗在第二個帳號，換輪時問不到，轉送程式從第一個帳號開了一輪，同一個對話變成兩個服務各跑一份。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.live = {}                     # sock -> 狀態
+        self.patches = [
+            mock.patch.object(dispatch, "adapter", lambda kind, sock, req: ({"threadRuntimeStatus": {"type": self.live.get(sock, "notLoaded")}}, None)),
+            mock.patch.object(dispatch, "CODEX_MEMBERS", self._tmp.name),
+            mock.patch.object(dispatch, "CODEX_HOMES", os.path.join(self._tmp.name, "homes")),
+            mock.patch.object(dispatch, "ACCOUNTS", ["/h/codex", "/h/codex-b"]),
+            mock.patch.object(dispatch, "NAMES", {"/h/codex": "codex", "/h/codex-b": "codex-b"}),
+            mock.patch.object(dispatch, "_found", lambda d, t: d == dispatch.WSL_SESSIONS),
+            mock.patch.object(dispatch, "_sock", lambda h: h + "/sock"),
+            mock.patch.object(dispatch, "_running_sock", lambda h: h + "/sock"),
+            mock.patch.object(dispatch, "_has_quota", lambda h: True)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self._tmp.cleanup()
+
+    def test_stays_on_the_account_it_was_last_live_on(self):
+        self.live["/h/codex-b/sock"] = "active"
+        self.assertEqual(dispatch.locate("t-w")[1], "/h/codex-b/sock")
+        self.live.clear()                                     # 換輪的瞬間兩邊都問不到
+        self.assertEqual(dispatch.locate("t-w")[1], "/h/codex-b/sock")   # 不換到 codex 去載它
+
+    def test_one_not_loaded_reading_does_not_mark_it_closed(self):
+        self.live["/h/codex-b/sock"] = "active"
+        dispatch.locate("t-w")
+        worker = dispatch.Worker("t-w")
+        with mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch, "window_open", return_value=False):
+            self.assertFalse(worker.confirm_closed())         # 隔一下再問：還活著
+            self.live.clear()
+            self.assertTrue(worker.confirm_closed())          # 兩次都沒載入才算關了
 
 
 class OfflineTargetsTest(unittest.TestCase):

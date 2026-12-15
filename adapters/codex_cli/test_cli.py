@@ -125,6 +125,21 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(bridge.BridgeError, 'No message sent'):   # 轉送程式看到這句會重試，不會當成送過
             self.execute(daemon, request('turn/steer'))
 
+    def test_steer_retries_once_with_the_turn_the_server_names(self):
+        daemon = FakeDaemon(('active',))
+        real = daemon.call
+        tried = []
+        def call(method, params, mutation=False):
+            if method == 'turn/steer':
+                tried.append(params['expectedTurnId'])
+                if params['expectedTurnId'] == 'turn-1':      # thread/turns/list 回了舊的那一輪
+                    raise bridge.RPCError('expected active turn id `turn-1` but found `turn-2`')
+                return {'turnId': params['expectedTurnId']}
+            return real(method, params, mutation)
+        daemon.call = call
+        self.assertEqual(self.execute(daemon, request('turn/steer')), {'turnId': 'turn-2'})
+        self.assertEqual(tried, ['turn-1', 'turn-2'])
+
     def test_guards_do_not_send(self):
         for method, status, error in [('turn/start', 'active', 'turn/steer'), ('turn/steer', 'idle', 'turn/start')]:
             with self.subTest(method=method):
