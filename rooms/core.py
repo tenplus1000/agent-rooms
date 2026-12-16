@@ -279,7 +279,7 @@ class Core:
 
     # ── agent 登記 ──────────────────────────────────────
 
-    def register(self, session, kind="", name="", spawned_by=None, platform=""):
+    def register(self, session, kind="", name="", spawned_by=None, platform="", auto_name=False):
         """登記或更新一個點。名字沒給就用 session 前 8 碼；之後使用者可以改。
 
         platform：跑在哪家的雲端助理（例如 ChatGPT）。有寫的，網頁用雲端助理的顏色畫，提示寫出平台名。
@@ -299,14 +299,17 @@ class Core:
                     agent["headless"] = {"at": time.time(), "by": spawned_by, "spawned": True}
                 if platform:
                     agent["platform"] = platform
+                if auto_name:
+                    agent["auto_name"] = True       # 名字是房間自動取的：之後換成對話名稱（見 set_auto_names）
             else:
                 if platform:
                     agent["platform"] = "" if platform == "none" else platform
                 if kind:
                     agent["kind"] = kind
-                if name:
+                if name and not auto_name:
                     self._check_name_free(name, session)
                     agent["name"] = name
+                    agent["auto_name"] = False      # 有人指定了名字：不再自動改
             self._commit()
             return dict(agent)
 
@@ -324,8 +327,43 @@ class Core:
             agent = self._agent(session)
             self._check_name_free(name, session)
             agent["name"] = name
+            agent["auto_name"] = False              # 手動改過：不再照對話名稱自動改
             self._commit()
             return dict(agent)
+
+    def set_auto_names(self, found):
+        """轉送程式回報各對話在 Claude／Codex 裡的名稱與工作資料夾（本機才收）：{session: {"title", "cwd"}}。
+
+        名字是房間自動取的才換成對話名稱：新登記時標了 auto_name 的；還沒有這個標記的舊對話（12-17 以前登記），
+        名字等於對話 id 前 8 碼或工作資料夾名稱（以前自動取名的兩種）也算。手動改過（auto_name=False）、
+        房間開的成員（派工時取了名字）不動。名稱被別人用了就加上「 2」「 3」。"""
+        renamed = {}
+        with self.cond:
+            taken = {a["name"] for a in self.state["agents"].values()}
+            for sid, info in (found or {}).items():
+                agent = self.state["agents"].get(sid)
+                title = " ".join(str((info or {}).get("title") or "").split())[:40]
+                if not agent or not title or title.lower() == USER:
+                    continue
+                flag = agent.get("auto_name")
+                if flag is None:
+                    base = os.path.basename(str((info or {}).get("cwd") or "").rstrip("/"))
+                    spawned = (agent.get("headless") or {}).get("spawned")
+                    flag = not spawned and agent["name"] in (sid[:8], base)
+                if not flag or agent["name"] == title:
+                    continue
+                name, n = title, 2
+                while name in taken and name != agent["name"]:
+                    name, n = f"{title} {n}", n + 1
+                if name == agent["name"]:
+                    continue
+                taken.discard(agent["name"])
+                taken.add(name)
+                agent["name"], agent["auto_name"] = name, True
+                renamed[sid] = name
+            if renamed:
+                self._commit()
+        return {"renamed": renamed}
 
     # ── 房間與移動 ──────────────────────────────────────
 

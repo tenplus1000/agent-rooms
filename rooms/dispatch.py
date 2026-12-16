@@ -1469,13 +1469,29 @@ def open_windows():
     return windows.claude_open(claude_homes(), background) | windows.codex_open(ACCOUNTS)
 
 
+def conversation_names(agents):
+    """各成員在 Claude／Codex 裡的對話名稱與工作資料夾：{session: {"title", "cwd"}}（見 rooms/titles.py）。"""
+    from rooms import titles
+    claude = [a["session"] for a in agents if a.get("kind") == "claude"]
+    codex = [a["session"] for a in agents if a.get("kind") == "codex"]
+    found = {**titles.claude(claude, claude_homes()), **titles.codex(codex, ACCOUNTS)}
+    return {sid: {"title": t, "cwd": c} for sid, (t, c) in found.items() if t}
+
+
 def window_loop():
-    """每 15 秒告訴核心哪些對話有視窗開著：網頁照這個畫綠框（不用等成員自己來聽房間）。"""
+    """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
         try:
             call("POST", "/api/windows", sessions=sorted(open_windows()))
         except Exception as error:
             log("回報視窗狀態失敗", error)
+        try:
+            agents = [a for a in call("GET", "/api/overview")["agents"] if not a.get("shelved")]
+            got = call("POST", "/api/autonames", found=conversation_names(agents))
+            for sid, name in (got.get("renamed") or {}).items():
+                log(sid, "照對話名稱改名為", name)
+        except Exception as error:
+            log("回報對話名稱失敗", error)
         time.sleep(WINDOW_EVERY)
 
 

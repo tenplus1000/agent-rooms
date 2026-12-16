@@ -586,3 +586,45 @@ class WindowsTest(unittest.TestCase):
         self.core.set_windows(["s-cx"])
         with mock.patch.object(core_mod.time, "time", return_value=time.time() + core_mod.ONLINE_SECONDS + 1):
             self.assertFalse(self.online("s-cx"))
+
+
+class AutoNameTest(unittest.TestCase):
+    """成員名字照它在 Claude／Codex 裡的對話名稱：只換房間自動取的名字，手動取的、派工取的不動。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+
+    def name(self, sid):
+        return self.core.state["agents"][sid]["name"]
+
+    def test_new_conversation_takes_the_conversation_name(self):
+        self.core.register("s-new-0001", kind="claude", name="agent-rooms", auto_name=True)
+        got = self.core.set_auto_names({"s-new-0001": {"title": "房間工具自我叫醒測試", "cwd": "/h/agent-rooms"}})
+        self.assertEqual(got["renamed"], {"s-new-0001": "房間工具自我叫醒測試"})
+        self.core.set_auto_names({"s-new-0001": {"title": "換了主題", "cwd": "/h/agent-rooms"}})
+        self.assertEqual(self.name("s-new-0001"), "換了主題")          # 還是自動的：跟著對話名稱走
+
+    def test_old_conversations_with_an_automatic_name_are_renamed_too(self):
+        for sid, name in (("abcd1234-x", "abcd1234"), ("s-folder", "v3-brazil"), ("s-manual", "編曲")):
+            self.core.register(sid, kind="codex")
+            self.core.state["agents"][sid]["name"] = name
+            self.core.state["agents"][sid].pop("auto_name", None)      # 12-17 以前登記的沒有這個標記
+        found = {sid: {"title": f"{sid} 的名稱", "cwd": "/h/v3-brazil"} for sid in ("abcd1234-x", "s-folder", "s-manual")}
+        self.core.set_auto_names(found)
+        self.assertEqual(self.name("abcd1234-x"), "abcd1234-x 的名稱")
+        self.assertEqual(self.name("s-folder"), "s-folder 的名稱")
+        self.assertEqual(self.name("s-manual"), "編曲")                 # 手動取的不動
+
+    def test_manual_rename_and_spawned_members_are_left_alone(self):
+        self.core.register("s-a", kind="claude", name="a-dir", auto_name=True)
+        self.core.rename(USER, "s-a", "我取的")
+        self.core.register("s-sp", kind="codex", name="標10b8", spawned_by=USER)
+        self.core.state["agents"]["s-sp"]["name"] = "s-sp"[:8]
+        self.core.set_auto_names({"s-a": {"title": "對話名稱"}, "s-sp": {"title": "對話名稱"}})
+        self.assertEqual(self.name("s-a"), "我取的")
+        self.assertEqual(self.name("s-sp"), "s-sp")
+
+    def test_a_name_someone_else_has_gets_a_number(self):
+        self.core.register("s-1", kind="claude", name="x1", auto_name=True)
+        self.core.register("s-2", kind="claude", name="x2", auto_name=True)
+        self.core.set_auto_names({"s-1": {"title": "同一個名稱"}, "s-2": {"title": "同一個名稱"}})
+        self.assertEqual({self.name("s-1"), self.name("s-2")}, {"同一個名稱", "同一個名稱 2"})

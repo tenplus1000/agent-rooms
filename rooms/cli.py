@@ -367,7 +367,8 @@ def hook():
 def auto_register(session, payload):
     """使用者在一個還沒登記的對話裡講話：登記成一個沒進房的點，畫面上看得到、拖得進房間。
 
-    名字用工作資料夾的名稱（家目錄就用 session 前 8 碼），「在做什麼」用 acc 的目標或第一句話；之後都可以改。
+    名字先用工作資料夾的名稱（家目錄就用 session 前 8 碼），標成自動取的：對話有了名稱（Claude 的標題、Codex 的對話名稱）
+    轉送程式就換成那個名稱（見 core.set_auto_names）。「在做什麼」用 acc 的目標或第一句話；之後都可以改。
     `claude -p` 這類程式呼叫的對話不登記。"""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") in ("sdk-cli", "sdk-ts", "sdk-py"):
         return
@@ -375,8 +376,8 @@ def auto_register(session, payload):
     cwd = payload.get("cwd") or info.get("cwd") or ""
     base = os.path.basename(cwd.rstrip("/")) if cwd and os.path.abspath(cwd) != os.path.expanduser("~") else ""
     kind = info.get("agent") or kind_of(session) or "claude"
-    got = (base and _quick("POST", "/api/register", {"session": session, "kind": kind, "name": base})) or \
-        _quick("POST", "/api/register", {"session": session, "kind": kind})
+    got = (base and _quick("POST", "/api/register", {"session": session, "kind": kind, "name": base, "auto_name": "1"})) or \
+        _quick("POST", "/api/register", {"session": session, "kind": kind, "auto_name": "1"})
     if not got:
         return
     role = info.get("objective") or ""

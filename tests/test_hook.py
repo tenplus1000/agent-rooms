@@ -23,7 +23,7 @@ class AutoRegisterTest(unittest.TestCase):
 
     def test_name_from_folder_and_role_from_objective(self):
         sent = self.run_register({"cwd": "/work/lyrics", "prompt": "幫我看"}, {"objective": "我要做寫歌器"})
-        self.assertEqual(sent[0], ("/api/register", {"session": "s-1", "kind": "claude", "name": "lyrics"}))
+        self.assertEqual(sent[0], ("/api/register", {"session": "s-1", "kind": "claude", "name": "lyrics", "auto_name": "1"}))   # 先用資料夾名，標成自動取的，之後換成對話名稱
         self.assertEqual(sent[1][1]["role"], "我要做寫歌器")
         self.assertEqual(sent[1][1]["as"], "s-1")                          # 本人改自己的，不用使用者的身分
 
