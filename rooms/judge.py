@@ -200,7 +200,7 @@ def relay_state(rooms, sender, text):
     for rid, name, host, doing, recent in rooms:
         lines.append(f"\n■ {name}（{rid}），主持 {host}" + (f"：{doing[:120]}" if doing else ""))
         lines += [f"  - {who}：「{' '.join(said.split())[:140]}」" for who, said in recent]
-    bare = " ".join(re.sub(r"@\S+", "", text).split())
+    bare = " ".join(re.sub(r"[@＠]\S+", "", text).split())
     lines += ["", f"剛剛「{sender[1]}」（{sender[0]}）的主持 {sender[2]} 發了這則訊息給別房的主持：", f"「{bare}」"]
     return "\n".join(lines)
 

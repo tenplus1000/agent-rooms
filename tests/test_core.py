@@ -284,6 +284,12 @@ class CoreTest(unittest.TestCase):
         self.core.post("s-cx1", self.room, "好，看了")
         self.assertEqual(self.core.threads("s-claude", self.room), [])
 
+    def test_full_width_at_sign_mentions_too(self):
+        # 中文輸入法常打出全形＠：一樣算點名
+        self.core.move("s-cx1", "s-cx1", self.room)
+        event = self.core.post("s-claude", self.room, "＠codex-1 看白板")
+        self.assertEqual(event["mentions"], ["s-cx1"])
+
     def test_task_action_or_leaving_answers_the_mention(self):
         self.core.move("s-cx1", "s-cx1", self.room)
         self.core.move("s-cx2", "s-cx2", self.room)

@@ -4,7 +4,7 @@
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check.py
 截圖在印出來的暫存資料夾裡。
 """
-import base64, json, os, socket, subprocess, sys, tempfile, time, urllib.request
+import base64, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
@@ -200,6 +200,19 @@ try:
     check("彈窗打開", js("document.querySelectorAll('.win').length") == 1)
     check("彈窗有那則訊息", "我做完第一份了" in (js("document.querySelector('.win .log').innerText") or ""))
     shot("彈窗")
+    # 對話視窗底下的輸入框打 @（全形＠也算）：跳出跟底下那欄一樣的名單、蓋在視窗上面、Enter 選人不送出
+    js("document.querySelector('.win .wform textarea').focus()")
+    type_text("＠工人"); time.sleep(0.5)
+    check("對話視窗打＠跳出名單", js("getComputedStyle(document.getElementById('suggest')).display") == "block"
+          and "工人" in (js("document.getElementById('suggest').innerText") or ""))
+    check("名單在輸入框上方、沒被視窗蓋住", js("""(() => { const b = document.getElementById('suggest').getBoundingClientRect();
+        const t = document.querySelector('.win .wform textarea').getBoundingClientRect();
+        const top = document.elementFromPoint(b.left + 20, b.top + 10); return b.bottom <= t.top + 1 && !!top.closest('#suggest'); })()"""))
+    shot("對話視窗的@名單")
+    key("Enter"); time.sleep(0.3)
+    got = js("document.querySelector('.win .wform textarea').value")
+    check("Enter 選人換成半形 @、沒送出", bool(re.fullmatch(r"@工人\S+ ", got or "")) and js("getComputedStyle(document.getElementById('suggest')).display") == "none")
+    js("document.querySelector('.win .wform textarea').value = ''")
     # 搜尋對話：打字標出符合的、跳到最新那則；Esc 先關搜尋再關彈窗
     for t in ("第二份交了", "順便說第一份有改"):
         call("POST", f"/api/rooms/{r1}/post", text=t, **{"as": "a2"})
@@ -230,6 +243,10 @@ try:
     hist = call("GET", f"/api/rooms/{r1}/history", since=0)
     check("訊息送進專案甲、叫醒工人B", any(e.get("text") == "@工人B 你接第二份" and "a3" in e.get("wake", []) for e in hist))
     shot("選房送出")
+    js("document.getElementById('input').focus()")
+    type_text("＠工人B 全形也叫得到"); key("Enter"); time.sleep(1.5)
+    hist = call("GET", f"/api/rooms/{r1}/history", since=0)
+    check("全形＠送出也點名、叫醒工人B", any(e.get("text") == "＠工人B 全形也叫得到" and "a3" in e.get("wake", []) for e in hist))
     # 拖點換房：工人A 拖到專案乙
     a = center('[data-session="a2"] circle')
     b2 = js(f"""(() => {{ const g = document.querySelector('[data-room="{r2}"]'); const p = g.querySelectorAll('polygon')[0];
