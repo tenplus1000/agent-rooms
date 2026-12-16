@@ -63,7 +63,9 @@ def call(method, path, **p):
         url += "?" + urllib.parse.urlencode(p)
     else:
         data_ = json.dumps(p).encode()
-    req = urllib.request.Request(url, data=data_, method=method, headers={"Content-Type": "application/json"})
+    # 測試裡用使用者身分發的話當成在房間網頁上打的（跟瀏覽器一樣帶同源標頭），截圖才不會標「經由 本機程式」
+    req = urllib.request.Request(url, data=data_, method=method,
+                                 headers={"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
     return json.loads(urllib.request.urlopen(req).read())["result"]
 
 
@@ -243,6 +245,9 @@ try:
     hist = call("GET", f"/api/rooms/{r1}/history", since=0)
     check("訊息送進專案甲、叫醒工人B", any(e.get("text") == "@工人B 你接第二份" and "a3" in e.get("wake", []) for e in hist))
     shot("選房送出")
+    # 成員的帳號：轉送程式回報了就顯示帳號名（滑鼠提示、點成員的面板），不只寫 Claude／Codex
+    call("POST", "/api/accounts", accounts={"a3": "claude2"}); time.sleep(3)
+    check("圓點提示寫帳號名", "claude2" in (js("[...document.querySelectorAll('[data-session=\"a3\"] title')].map(t => t.textContent).join(' ')") or ""))
     # 視窗開著就畫綠（線上）：轉送程式回報哪些對話有視窗，Codex、背景成員不用自己來聽房間
     state = lambda sid: js(f"stateOf(S.ov.rooms.flatMap(r => r.members).find(m => m.session === '{sid}'))[0]")
     before = state("a3")
@@ -438,11 +443,20 @@ try:
     js("document.querySelector('.dialog textarea').value = '規矩：先讀再做'; [...document.querySelectorAll('.dialog button')].pop().click()"); time.sleep(1.2)
     check("白板存檔寫回核心", call("GET", "/api/rooms/%s/whiteboard" % r1) == "規矩：先讀再做")
     # 長的對話：打開就停在最新那則，更早的往上捲才拿
+    # 內容照一般工作房會出現的對話編（截圖會被拿來看，不要放「灌水」這種字）：主持派工、成員回報、互相確認
+    lines = [("a1", "@工人A 第 {n} 章的譯稿先對一次術語表，有出入的列在白板"),
+             ("a2", "@主持甲 第 {n} 章對完了，改了 3 個術語，清單貼在白板最下面"),
+             ("a3", "@主持甲 第 {n} 章的圖說我重排了，檔案放在房間資料夾"),
+             ("a1", "@工人B 第 {n} 章圖說收到，版面再對一下頁碼"),
+             ("a2", "第 {n} 章有一句原文看不太懂，我先標問號，等主持看")]
+    here = {m["session"] for m in call("GET", f"/api/rooms/{r1}")["members"]}       # 前面的測試會把人移走：不在房裡的改由使用者說
     for k in range(320):
-        call("POST", f"/api/rooms/{r1}/post", text=f"灌水 {k}")
+        who, text = lines[k % len(lines)]
+        call("POST", f"/api/rooms/{r1}/post", text=text.format(n=k // len(lines) + 1), **{"as": who if who in here else "user"})
+    last = lines[319 % len(lines)][1].format(n=319 // len(lines) + 1)
     js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
     t0 = time.time(); js(f"openWin('{r1}')"); time.sleep(1.2)
-    check("長對話打開就在最下面", "灌水 319" in (js("document.querySelector('.win .log').lastElementChild.innerText") or "")
+    check("長對話打開就在最下面", last in (js("document.querySelector('.win .log').lastElementChild.innerText") or "")
           and js("(() => { const l = document.querySelector('.win .log'); return l.scrollTop + l.clientHeight >= l.scrollHeight - 5; })()"))
     check("上面有更早的紀錄可以拿", "更早的紀錄" in (js("document.querySelector('.win .older') && document.querySelector('.win .older').textContent") or ""))
     js("document.querySelector('.win .log').scrollTop = 0"); time.sleep(1.5)
@@ -530,7 +544,7 @@ try:
     check("暫停的移到下面那組", group() == "暫停中")
     check("下面那組的操作是啟用▾", "啟用" in (acts() or []))
     shot("隱藏的房間（暫停中）")
-    call("POST", f"/api/rooms/{ra}/post", text="隱藏又暫停時說話"); time.sleep(2.8)
+    js(f"""fetch('/api/rooms/{ra}/post', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{as: 'user', text: '隱藏又暫停時說話'}})}}).then(r => r.status)"""); time.sleep(2.8)   # 從頁面送才算使用者親手說的
     check("在隱藏又暫停的房說話：恢復運作、還留在隱藏", room().get("hidden") and not room().get("paused") and group() == "照常運作")
     js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.3)
     if not acts(): js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.3)
@@ -721,6 +735,146 @@ try:
     shot("key名單外")
     key("Escape"); time.sleep(0.4)
     fake.terminate()
+    # 「?」：如何使用（導覽）
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
+    ws.cdp("Network.enable")
+    js("window.addEventListener('error', e => { window.__err = e.message; })")
+    TOTAL = js("TOUR_TOPICS.reduce((n, t) => n + t.steps.length, 0)")
+    TOPICS = js("TOUR_TOPICS.map(t => t.name)")
+    check("導覽有 12 個主題、每個至少一步", len(TOPICS) == 12 and js("TOUR_TOPICS.every(t => t.steps.length > 0)"))
+    ws.cdp("Network.setBlockedURLs", urls=["*cdnjs.cloudflare.com*"])          # 離線：載不到 driver.js 時改用頁面裡的對話框
+    js("document.getElementById('help').click()"); time.sleep(0.4)
+    check("按「?」打開如何使用，還沒開始導覽", js("document.getElementById('helpPanel') !== null && document.getElementById('helpPanel').querySelector('h3').textContent") == "如何使用"
+          and not js("!!document.querySelector('.driver-popover') || tourActive()"))
+    check("面板有完整介紹和每個主題", js("!!document.getElementById('tourAll')") and js("document.querySelectorAll('#helpPanel [data-topic]').length") == len(TOPICS))
+    shot("如何使用面板")
+    js("document.getElementById('tourAll').click()"); time.sleep(1.5)
+    check("載不到 driver.js 時用頁面裡的對話框", js("!!document.getElementById('tourPlain')") and f"1 / {TOTAL}" in js("document.getElementById('tourPlain').innerText"))
+    js("[...document.querySelectorAll('#tourPlain button')].find(b => b.textContent === '下一步').click()"); time.sleep(0.2)
+    check("離線版可以下一步", f"2 / {TOTAL}" in js("document.getElementById('tourPlain').innerText"))
+    key("Escape"); time.sleep(0.3)
+    check("離線版 Esc 關掉", js("document.getElementById('tourPlain')") is None and js("tourActive()") is False)
+    ws.cdp("Network.setBlockedURLs", urls=[])
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    key("Escape"); time.sleep(0.3)
+    check("面板按 Esc 關掉", js("document.getElementById('helpPanel')") is None)
+
+    def tour_wait():
+        for _ in range(40):
+            if js("!!document.querySelector('.driver-popover')"):
+                return True
+            time.sleep(0.5)
+        return False
+    def tour_prog():
+        return js("(document.querySelector('.driver-popover-progress-text') || {}).textContent") or ""
+    def tour_next():
+        click(*center('.driver-popover-next-btn')); time.sleep(0.25)
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.getElementById('tourAll').click()")
+    check("完整介紹：driver.js 載入後開始", tour_wait())
+    check("完整介紹：進度的總步數是所有主題加起來", tour_prog().strip() == f"1 / {TOTAL}")
+    seen_titles, n = [], 1
+    while True:
+        seen_titles.append(js("document.querySelector('.driver-popover-title').textContent"))
+        if js("document.querySelector('.driver-popover-next-btn').textContent") == "完成":
+            break
+        tour_next(); n += 1
+        if n > TOTAL + 2:
+            break
+    check("完整介紹：一步不少走完，最後一顆鈕是「完成」", n == TOTAL and len(seen_titles) == TOTAL)
+    check("完整介紹：每個主題的每一步都出現過", seen_titles == js("TOUR_TOPICS.flatMap(t => t.steps.map(s => s.title))"))
+    click(*center('.driver-popover-next-btn')); time.sleep(0.5)
+    check("按「完成」收掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.4)
+    tour_next(); tour_next()
+    check("導覽中走了幾步", tour_prog().strip() == f"3 / {TOTAL}")
+    key("Escape"); time.sleep(0.6)
+    check("導覽中按 Esc 關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.3)
+    click(*center('.driver-popover-close-btn')); time.sleep(0.5)
+    check("導覽中按 × 關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.3)
+    click(700, 450); time.sleep(0.6)
+    check("導覽中點旁邊關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
+    # 單一主題：說話，標出底下的「送到」
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"talk\"]').click()"); tour_wait(); time.sleep(0.6)
+    nt = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
+    check("主題「說話」：進度只算這個主題", tour_prog().strip() == f"1 / {nt}")
+    check("標出「送到」", js("document.querySelector('#target').classList.contains('driver-active-element')"))
+    shot("導覽：送到")
+    key("Escape"); time.sleep(0.5)
+    # 單一主題：本機小幫手，有圖
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"helper\"]').click()"); tour_wait(); time.sleep(0.4)
+    nh = js("TOUR_TOPICS.find(t => t.id === 'helper').steps.length")
+    check("主題「本機小幫手」：進度只算這個主題", tour_prog().strip() == f"1 / {nh}")
+    check("小幫手第一步寫出現在有沒有開", ("正在跑" if js("!!S.local") else "偵測不到") in js("document.querySelector('.driver-popover-description').innerText"))
+    tour_next(); time.sleep(0.5)
+    check("小幫手圖：popover 裡有 SVG，五個功能、核心都畫出來", js("""(() => { const v = document.querySelector('.driver-popover svg'); const t = v ? v.textContent : '';
+        return !!v && ['瀏覽器', '本機小幫手', '開成員視窗', '打開房間資料夾', '讀帳號額度', '啟動／停止本機工具', 'acc 目標與建議', '房間核心', '房間、訊息、成員'].every(x => t.includes(x)); })()"""))
+    check("小幫手圖：畫在畫面裡、沒被切掉", js("""(() => { const p = document.querySelector('.driver-popover').getBoundingClientRect(), v = document.querySelector('.driver-popover svg').getBoundingClientRect();
+        return v.width > 300 && p.left >= 0 && p.right <= innerWidth && p.top >= 0 && p.bottom <= innerHeight; })()"""))
+    shot("導覽：本機小幫手的圖")
+    tour_next(); time.sleep(0.3)
+    check("小幫手最後一步寫出指令", "bin/rooms-dispatch" in js("document.querySelector('.driver-popover-description').innerText") and "bin/room local" in js("document.querySelector('.driver-popover-description').innerText"))
+    key("Escape"); time.sleep(0.5)
+    # 左邊的面板：每個項目各一步，標出行程卡
+    js("document.getElementById('help').click()"); time.sleep(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"left\"]').click()"); tour_wait(); time.sleep(0.4)
+    left_titles = js("TOUR_TOPICS.find(t => t.id === 'left').steps.map(s => s.title)")
+    check("「左邊的面板」涵蓋等你決定、行程、OpenRouter key、帳號額度", all(any(k in x for x in left_titles) for k in ("等你決定", "行程", "OpenRouter key", "額度")))
+    tour_next(); time.sleep(0.5)
+    check("行程那一步標出行程卡", js("document.querySelector('.driver-popover-title').textContent") == "行程 N")
+    shot("導覽：左邊的行程")
+    key("Escape"); time.sleep(0.5)
+    # 每個有 sel 的步驟，選到的元件都是有效的選擇器
+    check("每一步的選擇器都寫得對", js("TOUR_TOPICS.every(t => t.steps.every(s => { try { if (typeof s.sel === 'string') document.querySelector(s.sel); return true; } catch (e) { return false; } }))"))
+    # 有開小幫手時，說現在有在跑
+    check("沒標到的元件放在中間", js("(() => { const s = TOUR_TOPICS.find(t => t.id === 'left').steps[4]; return tourText(s, null).includes('本機小幫手開著'); })()"))
+    # 全名開關：短名與全名
+    call("POST", "/api/register", session="long1", kind="claude", name="這是一個非常長的對話名稱AAAA")
+    call("POST", "/api/touch", session="long1"); time.sleep(3.2)
+    js("localStorage.removeItem('rooms.fullNames')"); js("document.getElementById('nameSwitch') && document.getElementById('nameSwitch').click()"); time.sleep(0.2)
+    chip = lambda: js("(document.querySelector('#outside [data-session=\"long1\"]') || {}).textContent") or ""
+    if js("localStorage.getItem('rooms.fullNames')") == "true":
+        js("document.getElementById('nameSwitch').click()"); time.sleep(0.2)
+    check("全名關著：只顯示開頭", chip().startswith("這是一個非") and "…" in chip() and "AAAA" not in chip())
+    js("document.getElementById('nameSwitch').click()"); time.sleep(0.3)
+    check("全名打開：顯示完整名字", "這是一個非常長的對話名稱AAAA" in chip() and js("document.getElementById('nameSwitch').classList.contains('on')"))
+    js("document.getElementById('nameSwitch').click()"); time.sleep(0.3)
+    check("再按一次回到短名", "AAAA" not in chip() and js("localStorage.getItem('rooms.fullNames')") == "false")
+    # 對話視窗：能拖到頂列上面、能拉大、最小是預設大小
+    js("localStorage.removeItem('rooms.winGeo')")
+    for _ in range(3):
+        if js("document.querySelectorAll('.win').length"):
+            break
+        js(f"openWin({json.dumps(r1)})"); time.sleep(1)
+    winbox = lambda: js("(() => { const b = document.querySelector('.win').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()")
+    h0 = js("(() => { const b = document.querySelector('.win header').getBoundingClientRect(); return [b.left, b.top]; })()")
+    hx, hy = h0[0] + 150, h0[1] + 12
+    drag((hx, hy), (hx + 60, 12))
+    check("視窗拖到最上面（在頂列上面）停得住", winbox()[1] <= 1 and winbox()[1] < js("document.getElementById('top').offsetHeight"))
+    check("標題列沒有離開畫面", js("document.querySelector('.win header').getBoundingClientRect().top >= 0"))
+    time.sleep(1.2)                                   # 等一輪更新：不會被推回頂列底下
+    check("更新後還在最上面", winbox()[1] <= 1)
+    b0 = winbox()
+    drag(center('.win .rz[data-dir="se"]'), (b0[0] + b0[2] + 120, b0[1] + b0[3] + 90))
+    b1 = winbox()
+    check("拉右下角視窗變大", b1[2] >= b0[2] + 100 and b1[3] >= b0[3] + 80)
+    shot("拉大的對話視窗")
+    drag(center('.win .rz[data-dir="se"]'), (b1[0] + 100, b1[1] + 100))
+    b2 = winbox()
+    check("縮小不會小過 460×420", abs(b2[2] - 460) <= 1 and abs(b2[3] - 420) <= 1)
+    time.sleep(3.2)
+    check("更新後大小還在", abs(winbox()[2] - 460) <= 1)
+    drag(center('.win .rz[data-dir="se"]'), (b2[0] + 700, b2[1] + 600))
+    b3 = winbox()
+    check("拉大的尺寸記在這個瀏覽器", js("Object.keys(JSON.parse(localStorage.getItem('rooms.winGeo') || '{}')).length") >= 1 and b3[2] > 600)
+    js("document.querySelectorAll('.win').forEach(w => w.querySelector('header button:last-child').click())"); time.sleep(0.5)
     # 上面那排人再多，最後新開的也看得到、拖得動
     def spawn(a, b):
         for i in range(a, b):

@@ -108,8 +108,12 @@ def stdin_text(a):
     setattr(a, wants[0], text)
 
 
-def line_for(event, room_name):
-    """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。"""
+FYI_NOTE = "〔你沒被點名：這則是給別人的，房間判斷跟你的工作有關才讓你知道。不要動手做；要做什麼先在房裡問〕"
+
+
+def line_for(event, room_name, me=None):
+    """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
+    me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。"""
     if isinstance(room_name, dict):
         room_name = room_name.get(event["room_id"], event["room_id"])
     head = f"【房間 {room_name}（{event['room_id']}）｜來自 {event['from_name']}】"
@@ -120,6 +124,8 @@ def line_for(event, room_name):
         return head + (f"在這之前還有 {event['count']} 則較早的紀錄沒有放進來（都看得到）："
                        f"要看用 read --since {event['since']}（Codex 用 room_read，since={event['since']}）")
     if kind == "post":
+        if me and me in (event.get("fyi") or ()):
+            head += FYI_NOTE
         return head + event["text"] + "".join(f"\n〔附件〕{f.get('name')}：{file_path(f['rel'])}" for f in event.get("files") or [])
     if kind == "task":
         note = f"：{event['note']}" if event.get("note") else ""
@@ -339,7 +345,7 @@ def hook():
         #使用者開口那一輪：把累積的都補上；做事中途：只有該叫醒他時才插話
         got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                             "triggers_only": "0" if full else "1"})
-        lines = [line_for(e, room["name"]) for e in (got or {}).get("events", [])]
+        lines = [line_for(e, room["name"], session) for e in (got or {}).get("events", [])]
         room_cmd = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "room")
         if str(payload.get("transcript_path", "")).startswith("/mnt/"):
             # Windows 那邊的 Claude（桌面版）：hook 經 wsl.exe 轉進來，它自己的 shell 要用 wsl.exe 叫房間
@@ -421,7 +427,7 @@ def global_hook(session, event_name, full, overview):
     got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                         "triggers_only": "0" if full else "1"})
     names = {r["room_id"]: r["name"] for r in overview["rooms"]}
-    lines = [line_for(e, names) for e in (got or {}).get("events", [])]
+    lines = [line_for(e, names, session) for e in (got or {}).get("events", [])]
     if not full and not lines:
         return
     parts = []
@@ -545,7 +551,7 @@ def rewake(session):
         if owner and not proc_alive(owner):
             gone()                          # 視窗剛關：訊息不收，留給轉送程式開視窗送
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
-        lines = [line_for(e, names) for e in got["events"]]
+        lines = [line_for(e, names, session) for e in got["events"]]
         sys.stderr.write("\n".join(lines) + "\n")
         sys.stderr.flush()
         for room_id, seq in _last_seqs(got).items():

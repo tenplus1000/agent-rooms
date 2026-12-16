@@ -160,13 +160,13 @@ def unescape(text):
     return html.unescape(text)
 
 
-def render(event, room_name, before=(), attached=()):
+def render(event, room_name, before=(), attached=(), me=None):
     """一則叫醒它的訊息；before 是同一批裡在它前面、沒叫醒它的對話，附在前面當前情。
     attached：跟這則一起傳到 Slack 的附件（rel）；其他附件只給檔名。"""
     from rooms.cli import line_for
 
     def one(e):
-        line = line_for(e, room_name)
+        line = line_for(e, room_name, me)
         if e.get("files"):
             # 附件在本機：叫醒它的那則自己帶的才傳過去，其他只給檔名
             line = line.split("\n〔附件〕")[0] + "".join(
@@ -250,7 +250,7 @@ class SlackWorker(dispatch.Worker):
                 time.sleep(SEND_GAP)
             first = False
             files = self.sendable(event)
-            text = render(event, room["name"], before, attached=[f["rel"] for f in files])
+            text = render(event, room["name"], before, attached=[f["rel"] for f in files], me=self.session)
             board = self.board(room_id)
             if board:
                 text += "\n" + escape(board)

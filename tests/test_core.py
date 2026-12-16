@@ -694,3 +694,41 @@ class UserPostSourceTest(unittest.TestCase):
         self.assertTrue(self.core.state["rooms"][self.room]["paused"])
         self.core.post(USER, self.room, "@甲 我回來了", via="page")
         self.assertFalse(self.core.state["rooms"][self.room]["paused"])
+
+
+class AccountTest(unittest.TestCase):
+    def test_reported_account_shows_with_the_member(self):
+        core = Core(tempfile.mkdtemp())
+        core.register("s-1", kind="codex", name="房效能")
+        room = core.create_room(USER, "r")["room_id"]
+        core.move("s-1", "s-1", room)
+        self.assertEqual(core.set_accounts({"s-1": "work-2", "不認識": "x"})["changed"], 1)
+        self.assertEqual(next(a for a in core.overview()["agents"] if a["session"] == "s-1")["account"], "work-2")
+        self.assertEqual(core.room_view(USER, room)["members"][0]["account"], "work-2") if hasattr(core, "room_view") else None
+        self.assertEqual(core.set_accounts({"s-1": "work-2"})["changed"], 0)       # 沒變不存檔
+
+
+class FyiWakeTest(unittest.TestCase):
+    """訊息已經 @ 了別人：判官順帶叫醒的只是讓他知道（2026-12-17 使用者：被 @ 的照做，順帶叫醒的不能做）。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+        for sid, name in (("s-a", "編曲"), ("s-b", "選音"), ("s-c", "選音測codex")):
+            self.core.register(sid, kind="codex", name=name)
+        self.room = self.core.create_room(USER, "r")["room_id"]
+        for sid in ("s-a", "s-b", "s-c"):
+            self.core.move(sid, sid, self.room)
+
+    def test_extra_wakes_on_a_message_that_names_someone_are_fyi(self):
+        judged = {"probs": {"選音": 0.2, "選音測codex": 0.75}}
+        ev = self.core.post("s-a", self.room, "@選音 注意選音測codex 改了程式", judged=judged)
+        self.assertEqual(ev["wake"], ["s-b", "s-c"])
+        self.assertEqual(ev["fyi"], ["s-c"])
+        from rooms.cli import FYI_NOTE, line_for
+        self.assertIn(FYI_NOTE, line_for(ev, "r", "s-c"))
+        self.assertNotIn(FYI_NOTE, line_for(ev, "r", "s-b"))          # 被 @ 的照常
+        self.assertNotIn(FYI_NOTE, line_for(ev, "r"))
+
+    def test_without_any_mention_the_judges_pick_is_who_it_is_for(self):
+        ev = self.core.post("s-a", self.room, "誰可以幫忙看一下測試", judged={"probs": {"選音": 0.8, "選音測codex": 0.1}})
+        self.assertEqual(ev["wake"], ["s-b"])
+        self.assertNotIn("fyi", ev)

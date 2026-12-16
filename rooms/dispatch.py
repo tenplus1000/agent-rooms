@@ -380,7 +380,7 @@ def render(room, session, events):
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          maintainer_line=maintainer_line(call("GET", "/api/overview")))
-    lines = [line_for(e, room["name"]) for e in events]
+    lines = [line_for(e, room["name"], session) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
     return REOPEN_MARK + rules + "\n\n房間的新訊息：\n" + "\n".join(lines)
 
@@ -1292,7 +1292,7 @@ def render_claude(room, session, events):
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
                          room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(call("GET", "/api/overview")))
-    lines = [line_for(e, room["name"]) for e in events]
+    lines = [line_for(e, room["name"], session) for e in events]
     return (rules + "\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。"
             "\n\n房間的新訊息：\n" + "\n".join(lines))
 
@@ -1503,6 +1503,38 @@ def conversation_names(agents):
     return {sid: {"title": t, "cwd": c} for sid, (t, c) in found.items() if t}
 
 
+def accounts_of(agents):
+    """各成員用的是哪個帳號（帳號名，跟 room quota 列的一樣）：{session: 名字}。
+    背景成員照它的設定檔；Codex 其次看上次在哪個帳號的背景服務活著；Claude 其次看開著的視窗登記在哪個帳號。
+    對話檔放在哪個帳號底下不能當依據：兩個帳號的 projects 是同一個資料夾，同一個檔兩邊都看得到。查不到就不寫（畫面寫 Claude）。"""
+    claude_name = {os.path.realpath(h): n for n, h in CLAUDE_NAMES.items()}
+    claude_name.setdefault(os.path.realpath(CLAUDE_HOME), os.path.basename(CLAUDE_HOME.rstrip("/")).lstrip("."))
+    homes = list(dict.fromkeys(claude_homes()))
+    live = {}
+    for home in homes:
+        for path in glob.glob(os.path.join(home, "sessions", "*.json")):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    info = json.load(fh)
+                if info.get("sessionId") and procs.alive(info.get("pid")):
+                    live[info["sessionId"]] = home
+            except (OSError, ValueError, TypeError):
+                continue
+    got = {}
+    for a in agents:
+        sid, kind = a["session"], a.get("kind")
+        if kind == "codex":
+            home = codex_member(sid).get("home") or _seen_home(sid)
+            if home:
+                got[sid] = account_name(home)
+        elif kind == "claude":
+            member = claude_member(sid) or {}
+            home = member.get("home") or live.get(sid)
+            if home:
+                got[sid] = claude_name.get(os.path.realpath(home), os.path.basename(home.rstrip("/")))
+    return got
+
+
 def window_loop():
     """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
@@ -1512,6 +1544,7 @@ def window_loop():
             log("回報視窗狀態失敗", error)
         try:
             agents = [a for a in call("GET", "/api/overview")["agents"] if not a.get("shelved")]
+            call("POST", "/api/accounts", accounts=accounts_of(agents))
             got = call("POST", "/api/autonames", found=conversation_names(agents))
             for sid, name in (got.get("renamed") or {}).items():
                 log(sid, "照對話名稱改名為", name)

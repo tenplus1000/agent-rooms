@@ -331,6 +331,20 @@ class Core:
             self._commit()
             return dict(agent)
 
+    def set_accounts(self, accounts):
+        """轉送程式回報各成員用的帳號名（本機才收），畫面上跟名字一起顯示。有變才存檔。"""
+        changed = 0
+        with self.cond:
+            for sid, name in (accounts or {}).items():
+                agent = self.state["agents"].get(sid)
+                name = str(name or "").strip()[:40]
+                if agent and name and agent.get("account") != name:
+                    agent["account"] = name
+                    changed += 1
+            if changed:
+                self._commit()
+        return {"changed": changed}
+
     def set_auto_names(self, found):
         """轉送程式回報各對話在 Claude／Codex 裡的名稱與工作資料夾（本機才收）：{session: {"title", "cwd"}}。
 
@@ -791,7 +805,7 @@ class Core:
         for sid in self._members(room_id):
             a = self.state["agents"][sid]
             members.append({"session": sid, "name": a["name"], "kind": a["kind"],
-                            "platform": a.get("platform", ""),
+                            "platform": a.get("platform", ""), "account": a.get("account", ""),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
                             "did": self._did(room_id, sid)})
         lit = [t for t in self.state["threads"].values()
@@ -1343,6 +1357,7 @@ class Core:
             self_call = actor != USER and actor in self.state["agents"] and \
                 self.name_of(actor) in MENTION.findall(text)
             self_note = None
+            fyi = []
             # 這一輪還在跑時發的（in_turn：發言的程式查過作者那一輪沒結束）：寫到自己的名字多半是在交代別人
             # 「好了 @我」，不是要叫醒自己；這則不叫醒他。排程在那一輪結束後才發的照樣叫醒。
             in_turn_self = self_call and in_turn
@@ -1384,8 +1399,13 @@ class Core:
                 named = [m for m in mentions if m in members]          # @ 到的房裡成員（不含使用者、維修）
                 if judged and judged.get("probs") is not None:
                     # 判官判過：被 @ 的照叫，其他人過門檻的也叫（例如派工的人、事情會碰到的人）
-                    wake += [m for m in members if m not in wake
-                             and judged["probs"].get(self.name_of(m), 0) >= judge.THRESHOLD]
+                    extra_wake = [m for m in members if m not in wake
+                                  and judged["probs"].get(self.name_of(m), 0) >= judge.THRESHOLD]
+                    wake += extra_wake
+                    if mentions:
+                        # 這則已經 @ 了別人：判官順帶叫醒的只是讓他知道，不是交給他做（2026-12-17 使用者：
+                        # 順帶叫醒的不能做，被 @ 的照做；整則沒 @ 時判官選中的就是在找他，照常）
+                        fyi = extra_wake
                 elif not named and not everyone and USER not in mentions and host and host != actor:
                     wake.append(host)                # 判官叫不到：退回對負責人說，不然負責人看不到
                 if USER in mentions and not named and host and host != actor and host not in wake:
@@ -1414,6 +1434,8 @@ class Core:
                 extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
             if in_turn_self:
                 extra["self_in_turn"] = True
+            if fyi:
+                extra["fyi"] = fyi
             if files:
                 extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
             event = self._emit(room_id, "post", actor, text=text, mentions=mentions, wake=wake, held=held, **extra)
@@ -2314,7 +2336,8 @@ class Core:
             agents = []
             for sid, a in self.state["agents"].items():
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
-                               "platform": a.get("platform", ""), "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
+                               "platform": a.get("platform", ""), "account": a.get("account", ""),
+                               "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
