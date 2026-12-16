@@ -626,6 +626,31 @@ def open_after_path(session):
     return os.path.join(CLAUDE_MEMBERS, "open-after", session)
 
 
+def codex_turn_running(thread_id):
+    """這個 Codex 對話現在有一輪在跑嗎：看紀錄檔最後一個 task_started 之後有沒有 task_complete／turn_aborted。"""
+    files = glob.glob(os.path.join(WSL_SESSIONS, "*", "*", "*", f"*{thread_id}*.jsonl"))
+    if not files:
+        return False
+    try:
+        with open(max(files, key=os.path.getmtime), "rb") as fh:
+            fh.seek(max(0, os.path.getsize(fh.name) - 512 * 1024))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    started = max(tail.rfind('"type":"task_started"'), tail.rfind('"type": "task_started"'))
+    ended = max(tail.rfind(k) for k in ('"type":"task_complete"', '"type": "task_complete"',
+                                         '"type":"turn_aborted"', '"type": "turn_aborted"'))
+    return started > ended
+
+
+def in_turn(session):
+    """這個對話此刻是不是在跑一輪（發言時用：一輪裡寫到自己的名字不叫醒自己）。
+    房間在背景跑的 claude -p、Claude 視窗狀態是忙、Codex 紀錄檔最後一輪還沒結束，都算。"""
+    if background_pid(session) or claude_idle(session) is False:
+        return True
+    return codex_turn_running(session)
+
+
 def claude_idle(session):
     """開著這個對話的視窗是不是閒著（<帳號>/sessions/<pid>.json 的 status）；找不到當作不知道（None）。"""
     for path in [p for home in claude_homes() for p in glob.glob(os.path.join(home, "sessions", "*.json"))]:

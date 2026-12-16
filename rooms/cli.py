@@ -43,7 +43,7 @@ def call(method, path, actor=None, **params):
     else:
         data = json.dumps(params, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "X-Rooms-Via": "cli"})
     try:
         with urllib.request.urlopen(req, timeout=70) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
@@ -677,6 +677,75 @@ def spawn_notes(room, name, account, home, claude, model):
     return notes
 
 
+def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, effort=None, mode=None, role=None):
+    """把一段已經存在的 Claude／Codex 對話叫進房間，當成背景成員（沒有視窗，被 @ 時房間用指定的帳號接著跑一輪）。
+
+    一次做完：記下帳號、工作資料夾、模型（轉送程式照這個叫醒它）→ 登記 → 進房 → 標成「沒有視窗也叫醒」。
+    重跑一次就是換設定：Claude 換帳號時把對話檔複製到新帳號底下（房間正在替它跑時不換）；Codex 兩個帳號共用對話紀錄。
+    只有使用者、全域角色、這間房的負責人能用（跟 spawn 一樣）。"""
+    import glob
+    import shutil
+    from rooms import dispatch, titles
+    room = call("GET", f"/api/rooms/{room_id}", actor)
+    if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
+        sys.exit("只有使用者、全域角色或房間負責人能把對話叫進房間")
+    if actor == session:
+        sys.exit("不能叫自己進來：由使用者、全域角色或負責人替它做")
+    codex_homes = {n: h for h, n in dispatch.NAMES.items()}
+    if account in dispatch.CLAUDE_NAMES:
+        kind, home = "claude", dispatch.CLAUDE_NAMES[account]
+        found = [p for h in dict.fromkeys(dispatch.claude_homes() + list(dispatch.CLAUDE_NAMES.values()))
+                 for p in glob.glob(os.path.join(h, "projects", "*", session + ".jsonl"))]
+        if not found:
+            sys.exit(f"這台找不到這段 Claude 對話：{session}")
+        here = [p for p in found if os.path.realpath(p).startswith(os.path.realpath(home) + os.sep)]
+        if not here:
+            if dispatch.claude_running(session):
+                sys.exit("房間正在替它跑一輪，跑完再換帳號")
+            src = max(found, key=os.path.getmtime)
+            dst = os.path.join(home, "projects", os.path.basename(os.path.dirname(src)), session + ".jsonl")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)                    # 換帳號：對話檔在帳號資料夾底下，複製過去才 resume 得到
+        old = dispatch.claude_member(session) or {}
+        cwd = cwd or old.get("cwd") or (titles.claude([session], [home]).get(session) or ("", ""))[1]
+        if not cwd or not os.path.isdir(cwd):
+            sys.exit("要給 --cwd（這段對話的工作資料夾）")
+        member = {"account": account, "home": home, "cwd": os.path.abspath(cwd),
+                  "model": model or old.get("model"), "effort": effort or old.get("effort"),
+                  "mode": mode or old.get("mode") or "auto", "started": True}
+        os.makedirs(dispatch.CLAUDE_MEMBERS, exist_ok=True)
+        with open(os.path.join(dispatch.CLAUDE_MEMBERS, session + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(member, fh, ensure_ascii=False, indent=1)
+    elif account in codex_homes:
+        kind, home = "codex", codex_homes[account]
+        if mode:
+            sys.exit("--permission-mode 只給 Claude 成員用")
+        if not glob.glob(os.path.join(dispatch.WSL_SESSIONS, "*", "*", "*", f"*{session}*.jsonl")):
+            sys.exit(f"這台找不到這段 Codex 對話：{session}")
+        old = dispatch.codex_member(session)
+        os.makedirs(dispatch.CODEX_MEMBERS, exist_ok=True)
+        with open(os.path.join(dispatch.CODEX_MEMBERS, session + ".json"), "w", encoding="utf-8") as fh:
+            json.dump({"model": model or old.get("model"), "effort": effort or old.get("effort"),
+                       "account": account, "home": home}, fh)
+        dispatch._seen_home(session, home)             # 下一輪就在這個帳號的背景服務跑
+    else:
+        sys.exit(f"沒有這個帳號：{account}（Claude：{'、'.join(dispatch.CLAUDE_NAMES) or '無'}；"
+                 f"Codex：{'、'.join(codex_homes) or '無'}）")
+    agents = {a["session"]: a for a in call("GET", "/api/overview")["agents"]}
+    if session not in agents:
+        if not name:
+            sys.exit("第一次叫進來要給 --name")
+        call("POST", "/api/register", session=session, kind=kind, name=name, spawned_by=actor)
+    elif name and agents[session]["name"] != name:
+        call("POST", "/api/rename", session, session=session, name=name)
+    call("POST", "/api/move", session, session=session, room_id=room_id)
+    call("POST", "/api/off", actor, session=session, on=False)     # 別人標它線上：核心記成沒有視窗也叫醒
+    if role:
+        call("POST", "/api/role", actor, session=session, role=role)
+    show({"adopted": session, "kind": kind, "account": account, "room": room_id,
+          "name": name or agents.get(session, {}).get("name")})
+
+
 def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
@@ -798,6 +867,14 @@ def main(argv=None):
     s.add_argument("--effort", default=None, help="這個成員的推理強度（low、medium、high、xhigh、max；Codex 有的模型另有 ultra）")
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"],
                    help="Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）")
+    s = sub.add_parser("adopt", help="把一段已經存在的 Claude／Codex 對話叫進這間房當背景成員（被 @ 時用指定帳號接著跑）；重跑可換帳號、模型")
+    s.add_argument("target_session", help="那段對話的 id")
+    s.add_argument("--account", required=True, help="用哪個帳號跑：ROOMS_CLAUDE_HOMES 或 ROOMS_CODEX_HOMES 裡的名字")
+    s.add_argument("--name", default=None, help="在房間裡的名字（第一次必填）")
+    s.add_argument("--cwd", default=None, help="Claude：工作資料夾（沒給就照對話紀錄）")
+    s.add_argument("--model", default=None); s.add_argument("--effort", default=None)
+    s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"])
+    s.add_argument("--role", default=None, help="一句話：他在做什麼")
     s = sub.add_parser("role", help="寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰")
     s.add_argument("target"); s.add_argument("text")
     s = sub.add_parser("dnd"); s.add_argument("state", choices=["on", "off"]); s.add_argument("--target")
@@ -942,6 +1019,9 @@ def main(argv=None):
         return show(call("GET", "/api/overview"))
     if a.cmd == "role":
         return show(call("POST", "/api/role", actor, session=agent_of(a.target), role=a.text))
+    if a.cmd == "adopt":
+        return adopt(actor, current_room(actor, a.room), a.target_session, a.account, a.name, a.cwd, a.model,
+                     a.effort, a.mode, a.role)
     if a.cmd == "spawn":
         return spawn(actor, current_room(actor, a.room), a.name, a.role, a.text, a.cwd or os.getcwd(), a.account,
                      a.model, a.effort, a.mode)
@@ -998,7 +1078,13 @@ def main(argv=None):
             with open(path, "rb") as fh:
                 files.append(call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
                                   data=base64.b64encode(fh.read()).decode()))
-        return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None))
+        from rooms import dispatch
+        try:
+            busy = actor != USER and dispatch.in_turn(actor)
+        except Exception:
+            busy = False
+        return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None,
+                         in_turn="1" if busy else None))
     if a.cmd == "board":
         if a.set:
             text = sys.stdin.read() if a.set == "-" else open(a.set, encoding="utf-8").read()

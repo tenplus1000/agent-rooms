@@ -628,3 +628,53 @@ class AutoNameTest(unittest.TestCase):
         self.core.register("s-2", kind="claude", name="x2", auto_name=True)
         self.core.set_auto_names({"s-1": {"title": "同一個名稱"}, "s-2": {"title": "同一個名稱"}})
         self.assertEqual({self.name("s-1"), self.name("s-2")}, {"同一個名稱", "同一個名稱 2"})
+
+
+class SelfMentionInTurnTest(unittest.TestCase):
+    """一輪還在跑時寫到自己的名字（例如交代別人「好了 @我」）不叫醒自己；排程在那一輪結束後才發的照樣叫醒。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+        self.core.register("s-me", kind="codex", name="編曲")
+        self.core.register("s-other", kind="claude", name="挑音")
+        self.room = self.core.create_room(USER, "測試")["room_id"]
+        for sid in ("s-me", "s-other"):
+            self.core.move(sid, sid, self.room)
+
+    def test_mentioning_yourself_inside_your_own_turn_does_not_wake_you(self):
+        ev = self.core.post("s-me", self.room, "@挑音 可以測了再 @編曲", in_turn=True)
+        self.assertEqual(ev["wake"], ["s-other"])
+        self.assertTrue(ev.get("self_in_turn"))
+        self.assertNotIn("self_call", ev)
+
+    def test_a_scheduled_self_call_after_the_turn_still_wakes_you(self):
+        ev = self.core.post("s-me", self.room, "@編曲 背景測試跑完了")
+        self.assertIn("s-me", ev["wake"])
+        self.assertTrue(ev.get("self_call"))
+
+
+class UserPostSourceTest(unittest.TestCase):
+    """掛使用者名字的發言記下從哪裡發：不是房間網頁打的，房裡標出來，也不算他親自回到房裡。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+        self.core.register("s-a", kind="claude", name="甲")
+        self.room = self.core.create_room(USER, "測試")["room_id"]
+        self.core.move("s-a", "s-a", self.room)
+
+    def test_page_posts_look_as_before(self):
+        ev = self.core.post(USER, self.room, "@甲 你好", via="page")
+        self.assertEqual(ev["from_name"], USER_NAME)
+        self.assertNotIn("via", ev)
+
+    def test_other_sources_are_labelled(self):
+        ev = self.core.post(USER, self.room, "@甲 測試", via="挑 sample 頁面")
+        self.assertEqual(ev["from_name"], f"{USER_NAME}（經由 挑 sample 頁面）")
+        self.assertEqual(ev["from"], USER)                      # 權限照舊是使用者
+        self.assertEqual(self.core.post(USER, self.room, "@甲 x", via="cli")["via"], "room 指令")
+        self.assertIn("s-a", ev["wake"])
+
+    def test_only_a_post_from_the_page_resumes_a_paused_room(self):
+        self.core.state["rooms"][self.room]["paused"] = True
+        self.core.post(USER, self.room, "@甲 程式發的", via="program")
+        self.assertTrue(self.core.state["rooms"][self.room]["paused"])
+        self.core.post(USER, self.room, "@甲 我回來了", via="page")
+        self.assertFalse(self.core.state["rooms"][self.room]["paused"])

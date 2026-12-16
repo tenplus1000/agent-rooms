@@ -191,6 +191,8 @@ def invoke(name, arguments):
         room_id = current_room(session, params.pop('room_id', None))
         method, suffix = ROOM_ROUTES[name]
         path = '/api/rooms/' + urllib.parse.quote(room_id, safe='') + suffix
+        if name == 'room_say':
+            params['in_turn'] = True        # MCP 工具只在一輪裡面被呼叫：寫到自己的名字不叫醒自己（見 core.post）
     elif name == 'room_thread_close':
         path = '/api/threads/' + urllib.parse.quote(params.pop('thread_id'), safe='') + '/close'
         method = 'POST'

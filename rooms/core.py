@@ -1297,7 +1297,11 @@ class Core:
                         f"（{prob:.2f}）。{USER_NAME} 規定這類提醒不寫進房間訊息、文件和交接檔。拿掉那部分再送；"
                         f"真的覺得有風險，只在你自己的對話裡跟 {USER_NAME} 提一句，他不回就放下。", 422)
 
-    def post(self, actor, room_id, text, judged=None, files=None):
+    VIA_LABELS = {"cli": "room 指令", "program": "本機程式"}
+
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page"):
+        """via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
+        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
@@ -1324,6 +1328,11 @@ class Core:
             self_call = actor != USER and actor in self.state["agents"] and \
                 self.name_of(actor) in MENTION.findall(text)
             self_note = None
+            # 這一輪還在跑時發的（in_turn：發言的程式查過作者那一輪沒結束）：寫到自己的名字多半是在交代別人
+            # 「好了 @我」，不是要叫醒自己；這則不叫醒他。排程在那一輪結束後才發的照樣叫醒。
+            in_turn_self = self_call and in_turn
+            if in_turn_self:
+                self_call = False
             if self_call:
                 me = self.state["agents"][actor]
                 now = time.time()
@@ -1341,11 +1350,13 @@ class Core:
             for sid in self._globals():
                 if sid in mentions and sid not in members and sid != actor:
                     wake.append(sid)                  # 全域角色不在房裡，@ 它照樣叫醒
+            by_hand = actor != USER or via == "page"
             if actor == USER:
-                room["hops"] = 0
-                if room.get("paused"):
-                    room["paused"] = False
-                    self._release_held(room_id, actor)
+                if by_hand:                       # 使用者親手在網頁打的才算他回到房裡
+                    room["hops"] = 0
+                    if room.get("paused"):
+                        room["paused"] = False
+                        self._release_held(room_id, actor)
                 if not mentions and not everyone and host:
                     wake.append(host)                # 使用者沒點名就是對負責人說（他暫時在別間也叫得到）
                 elif not mentions and not everyone and not desk:
@@ -1383,6 +1394,11 @@ class Core:
             if self_call and not held:
                 wake.append(actor)
                 extra["self_call"] = True
+            if not by_hand:
+                label = self.VIA_LABELS.get(via, via)
+                extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
+            if in_turn_self:
+                extra["self_in_turn"] = True
             if files:
                 extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
             event = self._emit(room_id, "post", actor, text=text, mentions=mentions, wake=wake, held=held, **extra)

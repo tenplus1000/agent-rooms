@@ -112,6 +112,14 @@ def make_handler(core, remote=False):
             args["as"] = actor
             return actor
 
+        def _via(self, a):
+            """這則是從哪裡發的（只用在使用者身分的發言）：房間網頁（瀏覽器同源請求）、room 指令、或其他程式自報的名字。
+            只是標示，本機程式要假冒網頁還是做得到；用來讓房裡看得出「不是使用者親手在網頁打的」。"""
+            if self.headers.get("Sec-Fetch-Site") == "same-origin":
+                return "page"
+            given = (self.headers.get("X-Rooms-Via") or str(a.get("via") or "")).strip()
+            return " ".join(given.split())[:24] or "program"
+
         def _route(self, method, path, a, actor):
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():
@@ -264,7 +272,8 @@ def make_handler(core, remote=False):
                     text = a.get("text", "")
                     core.screen_rights(actor, room_id, text)
                     judged = core.judge_wake(actor, room_id, text) if text.strip() else None
-                    return core.post(actor, room_id, text, judged=judged, files=a.get("files"))
+                    return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
+                                     in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a))
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":

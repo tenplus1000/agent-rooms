@@ -226,3 +226,26 @@ class ReopenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodexTurnRunningTest(unittest.TestCase):
+    def test_reads_the_last_turn_state_from_the_rollout(self):
+        import tempfile
+        from rooms import dispatch
+        tid = "00000000-0000-0000-0000-000000000000"
+        root = tempfile.mkdtemp()
+        day = os.path.join(root, "2026", "12", "17")
+        os.makedirs(day)
+        path = os.path.join(day, f"rollout-2026-12-17T10-00-00-{tid}.jsonl")
+        def write(*kinds):
+            with open(path, "w") as fh:
+                for k in kinds:
+                    fh.write(json.dumps({"type": "event_msg", "payload": {"type": k}}) + "\n")
+        with mock.patch.object(dispatch, "WSL_SESSIONS", root):
+            write("task_started", "task_complete", "task_started")
+            self.assertTrue(dispatch.codex_turn_running(tid))
+            write("task_started", "task_complete")
+            self.assertFalse(dispatch.codex_turn_running(tid))
+            write("task_started", "turn_aborted")
+            self.assertFalse(dispatch.codex_turn_running(tid))
+            self.assertFalse(dispatch.codex_turn_running("no-such-thread"))
