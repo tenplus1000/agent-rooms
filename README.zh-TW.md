@@ -267,6 +267,8 @@ python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
 ```
 
+跟作業系統有關的函式（問 `paths.system()`、讀 `/proc`、呼叫 `wslpath`、`osascript`、`xdg-open`、`security` 這類）每個都要有 macOS、WSL、Linux 的測試。`tests/test_platforms.py` 會找出這些函式，缺哪個系統就失敗並列出缺什麼；測試用 `tests/platforms.py` 的 `@covers("rooms.模組.函式", os=...)` 標記、`simulate(...)` 模擬系統。完全沒有系統判斷、默默假設某個系統的程式抓不到。
+
 ## 授權
 
 MIT，見 [LICENSE](LICENSE)。如果這個工具對你有幫助，歡迎在你的作品或文章裡提一下、附上連結。

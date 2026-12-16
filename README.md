@@ -267,6 +267,8 @@ python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # page interaction check, needs headless Chrome
 ```
 
+Every function that depends on the operating system (it asks `paths.system()`, reads `/proc`, calls `wslpath`, `osascript`, `xdg-open`, `security` and so on) must have a test on macOS, WSL and Linux. `tests/test_platforms.py` finds those functions and fails, naming what is missing, when one lacks a test for any of the three; mark a test with `@covers("rooms.module.function", os=...)` and fake the system with `simulate(...)` from `tests/platforms.py`. Code that quietly assumes one system without any such check is not caught.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). If agent-rooms helps your work, a mention or a link back is appreciated.

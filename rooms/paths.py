@@ -8,14 +8,30 @@ from pathlib import Path
 
 
 @functools.lru_cache(maxsize=1)
+def system():
+    """這台跑在哪種系統："darwin"（macOS）、"wsl"、"linux"、"windows"。跟系統有關的分支都問這裡，測試才模擬得了。"""
+    import sys
+    if sys.platform == "darwin":
+        return "darwin"
+    if sys.platform.startswith("win"):
+        return "windows"
+    try:
+        if "microsoft" in Path("/proc/version").read_text().lower():
+            return "wsl"
+    except OSError:
+        pass
+    return "linux"
+
+
+@functools.lru_cache(maxsize=1)
 def windows_home():
     """WSL 上的 Windows 使用者資料夾（例如 /mnt/c/Users/<名字>）；不是 WSL 就回 None。"""
     given = os.environ.get("ROOMS_WINDOWS_HOME", "").strip()
     if given:
         return Path(given)
+    if system() != "wsl":
+        return None
     try:
-        if "microsoft" not in Path("/proc/version").read_text().lower():
-            return None
         # 用系統服務啟動時 PATH 裡沒有 Windows 的資料夾，只寫 cmd.exe 會找不到
         cmd = shutil.which("cmd.exe") or "/mnt/c/Windows/System32/cmd.exe"
         win = subprocess.run([cmd, "/c", "echo %USERPROFILE%"], capture_output=True,

@@ -110,10 +110,16 @@ def holding(fragment):
                 continue
             fd_dir = f"/proc/{name}/fd"
             try:
-                if any(fragment in os.readlink(os.path.join(fd_dir, fd)) for fd in os.listdir(fd_dir)):
-                    found.add(int(name))
+                fds = os.listdir(fd_dir)
             except OSError:
                 continue
+            for fd in fds:
+                try:                # 列出來之後才關掉的檔讀不到：跳過那一個，不要整個程式都不算
+                    if fragment in os.readlink(os.path.join(fd_dir, fd)):
+                        found.add(int(name))
+                        break
+                except OSError:
+                    continue
         return sorted(found)
     try:
         out = subprocess.run(["lsof", "-nP", "-Fpn"], capture_output=True, text=True, timeout=20).stdout

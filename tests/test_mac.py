@@ -60,7 +60,7 @@ class MacProcs(unittest.TestCase):
 class MacWindow(unittest.TestCase):
     def test_launch_uses_terminal(self):
         with mock.patch.object(dispatch, "CLAUDE_OPEN", ""), \
-                mock.patch.object(dispatch.sys, "platform", "darwin"), \
+                mock.patch.object(dispatch.paths, "system", lambda: "darwin"), \
                 mock.patch("subprocess.Popen") as popen:
             self.assertIsNone(dispatch.launch_window("/Users/a b/reopen.sh", '標"1'))
         cmd = popen.call_args.args[0]
@@ -71,7 +71,7 @@ class MacWindow(unittest.TestCase):
 
     def test_custom_command_still_wins(self):
         with mock.patch.object(dispatch, "CLAUDE_OPEN", "echo {script} {title}"), \
-                mock.patch.object(dispatch.sys, "platform", "darwin"), \
+                mock.patch.object(dispatch.paths, "system", lambda: "darwin"), \
                 mock.patch("subprocess.Popen") as popen:
             dispatch.launch_window("/x.sh", "n")
         self.assertEqual(popen.call_args.args[0], "echo /x.sh n")
@@ -133,20 +133,6 @@ if __name__ == "__main__":
 
 class OpenFolder(unittest.TestCase):
     """房間資料夾按鈕：各系統用自己的檔案管理員打開。"""
-    def test_command_per_platform(self):
-        from rooms import local
-        self.assertEqual(local.folder_command("/d/files/R8", "darwin"), ["open", "/d/files/R8"])
-        self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=False), ["xdg-open", "/d/files/R8"])
-        self.assertEqual(local.folder_command("C:/d/files/R8", "win32")[0], "explorer")
-        with mock.patch.object(local.shutil, "which", return_value=None), \
-                mock.patch.object(local.subprocess, "run", side_effect=OSError):
-            self.assertTrue(local.windows_explorer().endswith("explorer.exe"))     # 系統服務的 PATH 沒有 Windows 資料夾也找得到
-            self.assertTrue(local.windows_explorer().startswith("/"))
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="\\\\wsl$\\Ubuntu\\d\\files\\R8\n")), \
-                mock.patch.object(local, "windows_explorer", return_value="/mnt/c/Windows/explorer.exe"):
-            self.assertEqual(local.folder_command("/d/files/R8", "linux", wsl=True),
-                             ["/mnt/c/Windows/explorer.exe", "\\\\wsl$\\Ubuntu\\d\\files\\R8"])
-
     def test_creates_folder_and_rejects_bad_room(self):
         import tempfile
         from rooms import local

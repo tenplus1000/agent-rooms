@@ -151,7 +151,7 @@ def _security(*args):
 
 def _in_keychain(home):
     """這個資料夾的帳號在鑰匙圈裡有登入嗎（只看有沒有這個項目，不讀內容，所以不會跳出授權視窗）。"""
-    return sys.platform == "darwin" and any(_security("find-generic-password", "-s", n) is not None
+    return paths.system() == "darwin" and any(_security("find-generic-password", "-s", n) is not None
                                             for n in _keychain_service(home))
 
 
@@ -168,7 +168,7 @@ def _claude_creds(home):
     """登入資料裡的 claudeAiOauth。有 .credentials.json 就讀它；macOS 沒有時讀鑰匙圈
     （第一次讀時 macOS 會問要不要讓 python 讀這個項目，按「永遠允許」）。內容不印、不存。"""
     path = Path(home) / ".credentials.json"
-    if path.is_file() or sys.platform != "darwin":
+    if path.is_file() or paths.system() != "darwin":
         return json.loads(path.read_text(encoding="utf-8"))["claudeAiOauth"]
     for name in _keychain_service(home):
         got = _security("find-generic-password", "-s", name, "-w")

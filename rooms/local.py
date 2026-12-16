@@ -91,19 +91,15 @@ def windows_explorer():
     return "/mnt/c/Windows/explorer.exe"
 
 
-def folder_command(path, platform=None, wsl=None):
+def folder_command(path):
     """用這台電腦的檔案管理員打開資料夾的指令：macOS 用 Finder、WSL 用 Windows 檔案總管、Windows 用 explorer、其他 Linux 用 xdg-open。"""
-    platform = platform or sys.platform
-    if platform == "darwin":
+    from rooms import paths
+    system = paths.system()
+    if system == "darwin":
         return ["open", str(path)]
-    if platform.startswith("win"):
+    if system == "windows":
         return ["explorer", str(path)]
-    if wsl is None:
-        try:
-            wsl = "microsoft" in Path("/proc/version").read_text().lower()
-        except OSError:
-            wsl = False
-    if wsl:
+    if system == "wsl":
         win = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=5).stdout.strip()
         return [windows_explorer(), win or str(path)]
     return ["xdg-open", str(path)]

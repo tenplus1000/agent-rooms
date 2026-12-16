@@ -116,9 +116,14 @@ def _open_files(pids):
     for pid in pids:
         fd_dir = f"/proc/{pid}/fd"
         try:
-            rows += [(pid, os.readlink(os.path.join(fd_dir, fd))) for fd in os.listdir(fd_dir)]
+            fds = os.listdir(fd_dir)
         except OSError:
             continue
+        for fd in fds:
+            try:                    # 列出來之後才關掉的檔（例如 listdir 自己用的那個）讀不到：跳過那一個就好
+                rows.append((pid, os.readlink(os.path.join(fd_dir, fd))))
+            except OSError:
+                continue
     return rows
 
 

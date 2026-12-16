@@ -752,17 +752,46 @@ def _launch_mac(script, name):
     return None
 
 
+# Linux 桌面：依序找得到哪個終端機就用哪個（x-terminal-emulator 是 Debian／Ubuntu 設定的預設終端機）
+LINUX_TERMINALS = (("x-terminal-emulator", ["-T", "{title}", "-e"]), ("gnome-terminal", ["--title", "{title}", "--"]),
+                   ("konsole", ["-p", "tabtitle={title}", "-e"]), ("xfce4-terminal", ["-T", "{title}", "-x"]),
+                   ("kitty", ["--title", "{title}"]), ("alacritty", ["-t", "{title}", "-e"]), ("xterm", ["-T", "{title}", "-e"]))
+
+
+def linux_command(script, name):
+    """Linux 桌面開新終端機跑這支腳本的指令；這台一個終端機都找不到回 None。"""
+    import shutil
+    for exe, args in LINUX_TERMINALS:
+        if shutil.which(exe):
+            return [exe] + [a.format(title=name) for a in args] + ["/bin/bash", "-l", script]
+    return None
+
+
+def _launch_linux(script, name):
+    command = linux_command(script, name)
+    if not command:
+        return "這台 Linux 找不到終端機程式（x-terminal-emulator、gnome-terminal、konsole、xterm…），可以設 ROOMS_CLAUDE_OPEN"
+    try:
+        subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        return f"開不了終端機：{error}"
+    return None
+
+
 def launch_window(script, name):
     """在使用者的桌面開一個新終端機跑這支腳本。成功回 None，不行就回原因。"""
     if CLAUDE_OPEN:
         command = CLAUDE_OPEN.format(script=script, title=name)
         subprocess.Popen(command, shell=True, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return None
-    if sys.platform == "darwin":
+    system = paths.system()
+    if system == "darwin":
         return _launch_mac(script, name)
+    if system == "linux":
+        return _launch_linux(script, name)
     home = paths.windows_home()
     if not home:
-        return "不是 WSL 也不是 macOS，又沒設 ROOMS_CLAUDE_OPEN，不知道怎麼開視窗"
+        return "找不到 Windows 的使用者資料夾，開不了 Windows Terminal（可以設 ROOMS_CLAUDE_OPEN 或 ROOMS_WINDOWS_HOME）"
     wt = home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
     wsl = ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-l", script]
     command = [str(wt), "-w", "new", "--title", name] + wsl if wt.exists() else \

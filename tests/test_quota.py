@@ -181,7 +181,7 @@ class MacTest(unittest.TestCase):
             if item is None:
                 return None
             return json.dumps({"claudeAiOauth": item}) if "-w" in args else "keychain: ...\n"
-        self.p = [mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(quota.sys, "platform", "darwin"),
+        self.p = [mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(quota.paths, "system", lambda: "darwin"),
                   mock.patch.object(quota, "_security", side_effect=security),
                   mock.patch.object(quota, "CONFIG", self.home / "none.json"),
                   mock.patch.dict(os.environ, {"ROOMS_CLAUDE_HOMES": "", "ROOMS_CODEX_HOMES": "", "HOME": str(self.home)})]
