@@ -66,7 +66,7 @@ NEIGHBOR_SIDES = {"右後": (_CW * _COS, _CW * _SIN), "左前": (-_CW * _COS, -_
                   "上": (0, -_CH), "下": (0, _CH)}
 NEIGHBOR_SLACK = 2.0
 JUDGE_LAST_CHARS = 1200   # 判官看前文時，最後一則給這麼長（其他每則 200 字）
-NEW_ROOM_GAP = 340        # 新房放在現有房間群最右邊那間的右邊這麼遠（遠大於貼邊的距離，不會自動接上）
+NEW_ROOM_GAP = 340        # 新房離旁邊那間的格距（遠大於貼邊的距離，不會自動接上）
 NEW_ROOM_CLEAR = 260      # 跟任何一間在兩個方向都近於這個距離就算擠到，往下挪一格
 
 
@@ -395,15 +395,30 @@ class Core:
             return dict(self.state["rooms"][room_id])
 
     def _new_room_pos(self):
-        """新房的位置：現有房間群最右邊那間的右邊，跟最上面那排同高；那裡有房就往下挪。
-        沒給位置的話畫面會照排序套固定格子，常常落在別人拖好的房間群外面、畫面看不到的地方。
+        """新房的位置：看得到的房間旁邊、最靠近那群房間中心的空位（跟任何一間，包括隱藏的，都不重疊）。
+
+        2026-12-17 以前是放在「最右邊那間」的右邊，但隱藏的房也算進去：隱藏的房擺在很遠的地方時，
+        新房就跟著跑到畫面外（使用者：開新房間會出現在離其他房間很遠的地方）。
+        候選位置是每間看得到的房往八個方向、一到兩格（NEW_ROOM_GAP）的地方，間距夠大不會自動接上。
         還沒有任何房擺過位置就回 None（畫面照舊排）。"""
-        taken = [r["pos"] for r in self.state["rooms"].values() if r.get("pos") and not r.get("desk")]
-        if not taken:
+        placed = [r for r in self.state["rooms"].values() if r.get("pos") and not r.get("desk")]
+        if not placed:
             return None
-        x = max(p[0] for p in taken) + NEW_ROOM_GAP
-        y = min(p[1] for p in taken)
-        while any(abs(px - x) < NEW_ROOM_CLEAR and abs(py - y) < NEW_ROOM_CLEAR for px, py in taken):
+        taken = [r["pos"] for r in placed]
+        anchors = [r["pos"] for r in placed if not r.get("hidden")] or taken
+        cx = sum(p[0] for p in anchors) / len(anchors)
+        cy = sum(p[1] for p in anchors) / len(anchors)
+        free = lambda x, y: not any(abs(px - x) < NEW_ROOM_CLEAR and abs(py - y) < NEW_ROOM_CLEAR for px, py in taken)
+        for ring in (1, 2, 3):
+            spots = [(ax + dx * NEW_ROOM_GAP, ay + dy * NEW_ROOM_GAP) for ax, ay in anchors
+                     for dx in range(-ring, ring + 1) for dy in range(-ring, ring + 1) if max(abs(dx), abs(dy)) == ring]
+            spots = [s for s in spots if free(*s)]
+            if spots:
+                x, y = min(spots, key=lambda s: ((s[0] - cx) ** 2 + (s[1] - cy) ** 2, s[1], s[0]))
+                return [float(x), float(y)]
+        x = max(p[0] for p in anchors) + NEW_ROOM_GAP        # 擠到三圈都滿了：放在最右邊那間的右邊
+        y = min(p[1] for p in anchors)
+        while not free(x, y):
             y += NEW_ROOM_GAP
         return [float(x), float(y)]
 

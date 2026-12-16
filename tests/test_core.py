@@ -502,16 +502,32 @@ class NewRoomPlacement(unittest.TestCase):
         r = self.core.create_room(USER, "a")
         self.assertNotIn("pos", r)
 
-    def test_new_room_goes_right_of_the_cluster_and_touches_nothing(self):
+    def touches(self, pos, rid):
+        from rooms.core import NEW_ROOM_CLEAR
+        return any(abs(r["pos"][0] - pos[0]) < NEW_ROOM_CLEAR and abs(r["pos"][1] - pos[1]) < NEW_ROOM_CLEAR
+                   for k, r in self.core.state["rooms"].items() if k != rid and r.get("pos"))
+
+    def test_new_room_goes_next_to_the_rooms_and_touches_nothing(self):
         a = self.core.create_room(USER, "a")["room_id"]
         b = self.core.create_room(USER, "b")["room_id"]
         self.core.set_room_pos(USER, a, 100, 200)
         self.core.set_room_pos(USER, b, 400, 500)
-        c = self.core.create_room(USER, "c")
-        self.assertEqual(c["pos"], [400 + NEW_ROOM_GAP, 200.0])
-        self.assertEqual(self.core.neighbors(c["room_id"]), {})
-        d = self.core.create_room(USER, "d")                   # 那個位置已經有 c：往下挪
-        self.assertEqual(d["pos"][0], c["pos"][0] + NEW_ROOM_GAP)
+        for name in ("c", "d", "e"):
+            r = self.core.create_room(USER, name)
+            self.assertFalse(self.touches(r["pos"], r["room_id"]))
+            self.assertEqual(self.core.neighbors(r["room_id"]), {})        # 不會自動接上
+            near = min(abs(r["pos"][0] - x) + abs(r["pos"][1] - y) for x, y in ((100, 200), (400, 500)))
+            self.assertLessEqual(near, 2 * NEW_ROOM_GAP)                    # 就在旁邊一格（斜的是兩個方向各一格）
+
+    def test_hidden_rooms_far_away_do_not_pull_new_rooms_off_screen(self):
+        # 2026-12-17：隱藏的房擺在很右邊，新房跟著跑到 x=2700，看得到的房都在 1000 以內
+        a = self.core.create_room(USER, "a")["room_id"]
+        far = self.core.create_room(USER, "far")["room_id"]
+        self.core.set_room_pos(USER, a, 0, 0)
+        self.core.set_room_pos(USER, far, 2400, 0)
+        self.core.state["rooms"][far]["hidden"] = True
+        r = self.core.create_room(USER, "new")
+        self.assertLessEqual(abs(r["pos"][0]) + abs(r["pos"][1]), 2 * NEW_ROOM_GAP)
 
 
 class QuoteCheck(unittest.TestCase):
