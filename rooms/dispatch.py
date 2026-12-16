@@ -1198,6 +1198,40 @@ class HeadlessClaudeWorker(Worker):
             return
         self.reported = None
         log(self.session, "那一輪跑完", f"{result.get('duration_ms', 0) / 1000:.0f} 秒")
+        self.relay_if_silent(room_id, events, said)
+
+    RELAY_CLIP = 3000
+
+    def relay_if_silent(self, room_id, events, said):
+        """這一輪一句都沒在房裡說：把它最後的輸出代貼進房間，叫醒找它的人。
+
+        背景成員最後寫的話只在它自己的輸出裡，房間看不到；它忘了 say、或以為「等一下會被叫醒」時，
+        找它的人會一直等（2026-12-15 R40 物資補帳：改完說「測試跑完房間會叫醒我」就結束，升級沒收到）。
+        不靠規則文字提醒它，由程式看這一輪有沒有發言。"""
+        if not said.strip():
+            return
+        try:
+            after = call("GET", f"/api/rooms/{room_id}/history", since=events[-1]["seq"], limit=500,
+                         **{"as": self.session})
+            if any(e.get("from") == self.session and e.get("type") == "post" for e in after):
+                return
+            me = call("GET", "/api/overview")["agents"]
+            names = {a["session"]: a["name"] for a in me}
+            askers = []
+            for e in events:
+                if self.session in e.get("wake", ()) and e.get("from") != self.session:
+                    who = USER_NAME if e.get("from") == USER else names.get(e.get("from"))
+                    if who and who not in askers:
+                        askers.append(who)
+            text = said.strip()
+            if len(text) > self.RELAY_CLIP:
+                text = text[:self.RELAY_CLIP] + f"…（全文在 {os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl')}）"
+            head = "（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）"
+            call("POST", f"/api/rooms/{room_id}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
+                 **{"as": self.session})
+            self.note("relayed", "這一輪沒在房裡回話，最後的輸出已代貼進房間")
+        except Exception as error:
+            log(self.session, "代貼最後的輸出失敗", error)
 
 
 def render_claude(room, session, events):

@@ -112,6 +112,32 @@ sys.exit(1 if fail else 0)
             worker.run()
         turn.assert_not_called()                     # 使用者要接手：不在背景另開一輪
 
+    def _relay_call(self, said_in_room):
+        def call(method, path, **kw):
+            self.posts.append((path, kw))
+            if path.endswith("/history"):
+                return [{"seq": 9, "type": "post", "from": "me"}] if said_in_room else []
+            if path == "/api/overview":
+                return {"agents": [{"session": "boss", "name": "升級"}]}
+            return {}
+        return call
+
+    def test_silent_turn_gets_its_last_output_posted(self):
+        dispatch.call = self._relay_call(False)
+        worker = dispatch.HeadlessClaudeWorker("me")
+        worker.relay_if_silent("R1", [{"seq": 7, "from": "boss", "wake": ["me"]}], "兩處都改完了，測試還在跑")
+        posted = [kw for p, kw in self.posts if p == "/api/rooms/R1/post"]
+        self.assertEqual(len(posted), 1)
+        self.assertTrue(posted[0]["text"].startswith("@升級 "))         # 叫醒找它的人
+        self.assertIn("由房間代貼", posted[0]["text"])
+        self.assertIn("兩處都改完了", posted[0]["text"])
+        self.assertEqual(posted[0]["as"], "me")                        # 以它的身分貼
+
+    def test_turn_that_spoke_in_the_room_is_left_alone(self):
+        dispatch.call = self._relay_call(True)
+        dispatch.HeadlessClaudeWorker("me").relay_if_silent("R1", [{"seq": 7, "from": "boss", "wake": ["me"]}], "做完了")
+        self.assertNotIn("/api/rooms/R1/post", [p for p, kw in self.posts])
+
     def test_member_that_cannot_start_keeps_the_batch(self):
         session, _ = dispatch.spawn_claude(str(self.work), "c2")
         dispatch.CLAUDE_BIN = "/nonexistent/claude"

@@ -8,7 +8,7 @@
 環境變數：
   ROOMS_JUDGE=off        關掉判官（沒 @ 的訊息退回叫負責人）
   ROOMS_JUDGE_URL        端點，預設 OpenRouter 的 decisions
-  ROOMS_JUDGE_MODEL      模型，預設 typesafe/jev-1.13
+  ROOMS_JUDGE_MODEL      模型，預設 typesafe/jev-1.14
   ROOMS_JUDGE_KEY_FILE   金鑰檔，每一發重讀，換檔不用重啟；優先於下面兩個
   ROOMS_JUDGE_KEY        金鑰；沒設就用 OPENROUTER_API_KEY
   ROOMS_JUDGE_TIMEOUT    秒數，預設 8
@@ -24,7 +24,10 @@ import urllib.request
 from rooms.identity import USER_NAME
 
 URL = "https://openrouter.ai/api/alpha/decisions"
-MODEL = "typesafe/jev-1.13"
+# 打 OpenRouter 時只走不收資料、零保留的供應商（2026-12-16 使用者：用判官的專案全部改成不留資料）。
+# 沒有這種路線的模型會回 404「No endpoints found matching your data policy」，照一般判官錯誤處理。
+NO_RETENTION = {"data_collection": "deny", "zdr": True}
+MODEL = "typesafe/jev-1.14"
 THRESHOLD = 0.5
 QUESTION = "這則訊息是在對「{x}」說話，或需要「{x}」讀到、回應或去做什麼嗎？只問{x}本人，房裡其他成員不算。"
 IMPACT = "這則訊息說的事，會不會改變「{x}」正在做的工作（例如要停下、要接手、要配合，或會碰到他的檔案、程序）？只問{x}本人。"
@@ -38,6 +41,13 @@ def enabled():
 
 def _url():
     return os.environ.get("ROOMS_JUDGE_URL", "").strip() or URL
+
+
+def request_body(model, state, questions):
+    body = {"model": model, "state": state, "questions": questions}
+    if "openrouter.ai" in _url():
+        body["provider"] = NO_RETENTION
+    return json.dumps(body).encode("utf-8")
 
 
 def _key():
@@ -83,7 +93,7 @@ def addressees(log_path, room_name, roles, speaker, text, targets, mentioned=(),
         headers = {"Content-Type": "application/json"}
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
-        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
         with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
@@ -124,7 +134,7 @@ def rights(log_path, speaker, text):
         headers = {"Content-Type": "application/json"}
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
-        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
         with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
@@ -160,7 +170,7 @@ def shelve_hint(log_path, state):
         headers = {"Content-Type": "application/json"}
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
-        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
         with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
@@ -207,7 +217,7 @@ def relay_rooms(log_path, state, rooms, meta):
         headers = {"Content-Type": "application/json"}
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
-        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
         with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8")) * 2) as resp:
             got = json.loads(resp.read().decode("utf-8"))
@@ -256,7 +266,7 @@ def host(log_path, state, x, room, rid, take):
         headers = {"Content-Type": "application/json"}
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
-        body = json.dumps({"model": model, "state": state, "questions": questions}).encode("utf-8")
+        body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
         with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))

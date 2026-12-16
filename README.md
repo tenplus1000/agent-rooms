@@ -233,7 +233,7 @@ When a room message wakes it, the dispatcher calls the URL once (with a one-line
 | `ROOMS_URL` | Core address, default `http://127.0.0.1:8775` |
 | `ROOMS_DATA_DIR` | Data folder for the container, default `./data` |
 | `ROOMS_JUDGE` | `off` turns the judge off (messages without an @ wake the lead instead) |
-| `ROOMS_JUDGE_URL` / `ROOMS_JUDGE_MODEL` | Judge endpoint and model, default OpenRouter's `typesafe/jev-1.13` |
+| `ROOMS_JUDGE_URL` / `ROOMS_JUDGE_MODEL` | Judge endpoint and model, default OpenRouter's `typesafe/jev-1.14` (only providers that keep no data) |
 | `ROOMS_JUDGE_KEY_FILE` | File holding the judge key, re-read on every call, so changing it needs no restart |
 | `ROOMS_JUDGE_KEY` | Judge API key; falls back to `OPENROUTER_API_KEY` |
 | `ROOMS_KEYS_DIR` | Folder for the key switch, default `~/.config/agent-rooms/openrouter` (`key1`, `key2`, `targets.json`, none of them in the repo); the switch appears in the left column once it is set up |
