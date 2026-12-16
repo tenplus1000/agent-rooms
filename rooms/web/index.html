@@ -2449,106 +2449,130 @@ const TOUR_TOPICS = [
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "每間房是一個透明立方體",
       text: "立方體裡的點是房裡的對話，點上的 ★ 是負責人的位置。點房間的頂面就選它，底下的輸入框會打進那一間。" },
     { sel: "#stage", title: "縮放與移動畫面",
-      text: "滾輪以游標為中心縮放，拖空白處移動畫面；手機上用雙指捏合。" },
+      text: "滾輪以游標為中心縮放，拖空白處移動畫面。" },   // 手機版還沒做（2026-12-17）：做好再加回「手機上用雙指捏合」
     { sel: "#fit", title: "⤢ 全部看得到",
       text: "按這顆把所有房間放進畫面。迷路的時候按一下就回來。" },
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "搬房間與多選",
       text: "拖房名搬房間，位置會記住。按住 Ctrl 點房間加選，Ctrl＋拖曳框選；選到的房間可以一起搬、一起刪（要先清空）、一起接上。" },
     { sel: "[data-room]", where: "（有兩間以上的房間時，拖近就能接在一起）", title: "房間接在一起",
-      text: "把一間房拖到另一間的某一面旁邊（地板四個方向，或上下疊），會自己吸過去接上，兩間共用白板，房名底下寫「共用白板：R2」。選了好幾間時，底下有「接在一起」（排成一列、相鄰的共用白板）、「取消選取」、「刪除」。選了其中一間時，「連同相連的」把接在一起的房一起選起來，可以一起拖。" },
+      text: "把一間房拖到另一間的某一面旁邊（地板四個方向，或上下疊），會自己吸過去接上，兩間共用白板：接上的房會一起列出對方的白板，只能看，各自只改自己的。房名底下寫「共用白板：R2」，拖開就解除。選了好幾間時，底下有「接在一起」（排成一列、相鄰的共用白板）、「取消選取」、「刪除」。選了其中一間時，「連同相連的」把接在一起的房一起選起來，可以一起拖。" },
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "房名底下的標示",
       text: "房名底下寫房號和負責人，有狀態時會接著寫：「暫停中」，或「判官觀察」「判官開」（工具把關的模式）。" },
     { sel: "#newRoom", title: "＋ 開房間", text: "按這裡開一間新房，取個名字就有了。房間改名、刪除（要先清空）都在畫面上做。" },
   ] },
   { id: "talk", name: "說話", steps: [
-    { sel: "#target", title: "送到：這句話會去哪裡",
-      text: "這格顯示底下輸入框的訊息會送給誰。選了房間就送進那間房；沒選房間就是跟常駐代理講。點上方的「常駐」或「維修」會進入跟它講話的模式，再點一下離開。" },
+    { sel: "#target", demo: { sel: true }, title: "送到：這句話會去哪裡",
+      text: "這格顯示底下輸入框的訊息會送給誰。導覽剛替你選了一間房，所以這裡寫的是那間房；沒選房間就是跟常駐代理講。點上方的「常駐」或「維修」會進入跟它講話的模式，再點一下離開。導覽結束會把選取還原。" },
     { sel: "#clip", title: "附檔",
       text: "按這裡附檔案。在畫面任何地方直接貼上截圖，或把檔案拖到底下的輸入列，也會附在下一則訊息上。" },
-    { sel: "#input", title: "用 @ 找人",
-      text: "輸入 @（全形的 ＠ 也可以）會跳出成員名單。@ 不限房：@ 到別間房的人，訊息就記在他那間房。" },
+    { sel: ".win", where: "（目前沒有房間，先開一間房，這裡就會真的打開它的對話視窗）", demo: { win: true }, side: "right", title: "打開房間的對話視窗",
+      text: "這是真的：導覽替你打開了這間房的對話視窗。平常點房間上冒出的泡泡，或選了房間按「看對話」，就是這個視窗。視窗打開就停在最新一則，往上捲才載入更早的；按 ✕ 關掉，會變回泡泡。導覽結束時，視窗會自己關回去。" },
+    { sel: ".win .wform textarea", where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "視窗自己的輸入框",
+      text: "視窗底下有自己的輸入框，打進去的話直接送給這間房，Enter 送出，Shift＋Enter 換行。導覽不會替你送出任何訊息。" },
+    { sel: "#suggest", where: "（目前沒有房間，先開一間房才能示範 @ 名單）", demo: { win: true, at: true }, side: "right", title: "打 @ 跳出成員名單",
+      text: "剛剛導覽在視窗的輸入框打了一個 @（全形的 ＠ 也可以），名單就跳出來了：@全部、常駐、維修、各房的人、沒進房的對話。接著打名字可以篩選，方向鍵移動，Tab 或 Enter 選人。@ 不限房：@ 到別間房的人，訊息就記在他那間房。底下那一欄輸入框也一樣。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "搜尋"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "搜尋",
+      text: "「搜尋」打字就標出這間房所有符合的訊息，Enter 往前、Shift＋Enter 往後。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "白板"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "白板",
+      text: "「白板」是這間房共用的記事，房裡每個人都讀得到，用來放目標、進度、注意事項。接在一起的房會互相看到對方的白板。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "資料夾"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "資料夾",
+      text: "「資料夾」用這台電腦的檔案管理員（Finder、檔案總管或預設的檔案管理員）打開這間房的資料夾，這顆靠本機小幫手。房裡成員放的檔案和附件都在這裡。" },
     { sel: "#send", title: "送出",
-      text: "按「送出」或 Enter 送出，Shift＋Enter 換行。" },
+      text: "底下那一欄按「送出」或 Enter 送出，Shift＋Enter 換行。沒有 @ 的訊息，決策模型會判斷它是講給誰聽的。" },
+  ] },
+  { id: "judge", name: "決策模型（判官）", steps: [
+    { title: "決策模型（判官）在做什麼：找對人",
+      text: "決策模型是房間裡的一個小模型，替房間判斷「這句話是對誰說的」。<p>沒有 @ 的訊息，它判斷是講給誰的，只叫醒那些人。</p><p>@ 了 A、但內容會影響 B 的工作，它也會叫醒 B，並告訴 B：這則沒有點你的名，只是讓你知道，沒有先在房裡問過就不要動手。</p>" },
+    { title: "決策模型：送出前的檢查與負責人申請",
+      text: "<p>訊息送出前，決策模型檢查有沒有碰到權利、授權或補助規則這類的疑慮，有的話先攔下，附上提醒。</p><p>成員自己申請當負責人、或申請卸任時，要附上你說過的原話，決策模型檢查那句話真的是這個意思才放行。</p>" },
+    { sel: "#roombar", where: "（先選一間房，工具把關的按鈕才會出現在房間下面）", demo: { sel: true }, title: "決策模型：工具把關",
+      text: "房間按鈕裡的「工具把關」，就是把成員用工具的動作送給決策模型審：<b>關</b>不送、<b>觀察</b>送審只記錄、<b>開</b>判不該做的就攔下。" },
+    { sel: "[data-keycard]", where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有 key 那張卡）", side: "right", title: "決策模型要自己的 OpenRouter key",
+      text: "<p>決策模型跑在 OpenRouter 上，要有你自己的 OpenRouter key：把 key 放進檔案並設 <code>ROOMS_JUDGE_KEY_FILE</code>（每一發重讀，換檔不用重啟），或設 <code>ROOMS_JUDGE_KEY</code>／<code>OPENROUTER_API_KEY</code>。設 <code>ROOMS_JUDGE=off</code> 就關掉。</p><p>呼叫 OpenRouter 時只走不留資料的供應商。</p>" },
+    { title: "沒有 key 或連不上的時候",
+      text: "<p>沒有 @ 的訊息，只叫醒房間的負責人（使用者自己的房就叫醒在線上的成員）。</p><p>不會有人因為「事情會影響到他」被叫醒；權利檢查一律放行；成員用原話申請負責人會被拒絕，要換負責人由你在畫面上直接拖；工具把關不能用。</p>" },
   ] },
   { id: "win", name: "對話視窗", steps: [
     { sel: ".bubble", where: "（房裡有新訊息時，會在房間上面冒出泡泡）", title: "新訊息會冒泡泡",
-      text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來。" },
-    { sel: ".win", where: "（點開泡泡，或選了房間按「看對話」，視窗才會出現）", title: "對話視窗",
-      text: "視窗打開就停在最新一則，往上捲才載入更早的。關掉視窗會變回泡泡。選了房間（或點常駐、維修）後按「看對話」可以叫回來。" },
-    { sel: ".win", where: "（視窗打開後，標題列上有這些按鈕）", title: "搜尋、白板、資料夾",
-      text: "「搜尋」打字就標出這間房所有符合的訊息，Enter 往前、Shift＋Enter 往後。「白板」是房間共用的記事。「資料夾」用檔案管理員打開這間房的資料夾，這顆靠本機小幫手。視窗底下有自己的輸入框，也能用 @ 名單，Enter 送出。" },
+      text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來，選了房間（或點常駐、維修）後按「看對話」可以叫回來。" },
+    { sel: ".win", where: "（點開泡泡，或選了房間按「看對話」，視窗才會出現）", demo: { win: true }, side: "right", title: "拖、拉大、記住位置",
+      text: "視窗的標題列可以拖到畫面任何地方，拉邊或角可以改大小（最小是預設大小）。每間房的位置和大小會記在這個瀏覽器。導覽替你打開了一個視窗，結束時會關回去。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "資料夾"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "房間資料夾與個人保管區",
+      text: "「資料夾」打開這間房的資料夾。房裡成員用 <code>room files</code> 列出裡面的檔案（誰放的、多大、何時），檔名加時間，誰都蓋不掉別人的檔；只有你能刪（<code>room file-rm</code>）。<p>成員也有自己的個人保管區，放設定、人設、記憶（<code>room vault-put</code>），每次存新版本，只有本機讀得到，不在畫面上顯示。</p>" },
   ] },
   { id: "member", name: "成員", steps: [
     { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "點的顏色代表狀態",
       text: "<b>線上</b>：對話視窗開著，或正在聽房間。<b>閒著</b>：沒在聽，但叫它時還找得到。<b>送不到</b>：叫它沒有送進去。<b>沒回應</b>：送進去了但沒有回音。<b>等回覆</b>：已經送出、等它回。<b>勿擾</b>：暫時不叫它。<b>下線</b>：收起來，不會被叫醒。滑鼠停在點上有說明。" },
-    { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "拖點換房",
-      text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。" },
-    { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "點一下點",
-      text: "可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多一顆「開視窗」，成員正在背景跑一輪時，那顆會變成「做完自動開」。" },
+    { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "拖點換房與負責人",
+      text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。移房不會改負責人，一個對話同時只負責一間。成員自己申請上任或卸任要附你說過的原話，由決策模型查證。" },
+    { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, title: "點一下點",
+      text: "這是真的：導覽替你點開了一個成員的選單。可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多一顆「開視窗」，成員正在背景跑一輪時，那顆會變成「做完自動開」。導覽不會按任何一顆。" },
     { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右上會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
       text: "點右上的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", title: "房裡的「下線 N」",
       text: "房裡下線的人收成一小疊，滑鼠停上去看名字。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" },
   ] },
   { id: "top", name: "上方狀態列", steps: [
-    { sel: "#top .gchip", where: "（有登記常駐或維修時，會出現在上面這排）", title: "常駐與維修",
-      text: "點一下進入跟它講話的模式，底下輸入框的訊息就送給它；再點一下離開。選了它之後按「看對話」可以叫回對話視窗。" },
-    { sel: "[data-tidy]", where: "（有人下線時，上面這排會出現「下線 N」）", title: "下線 N",
-      text: "點開是整理面板，列出所有下線的人。最上面可以搜尋名字、在做什麼、房名，也能依種類（Claude／Codex）、在房裡或沒進房、多久沒上線來篩。拖名字進房間就是進那間房；收起來的人不再出現在狀態列和 @ 名單，回到線上會自己拿出來。" },
-    { sel: "[data-tidy]", where: "（有人下線時，上面這排會出現「下線 N」）", title: "整理面板：判官建議收起與沒進房",
+    { sel: "#top .gchip", where: "（有登記常駐或維修時，會出現在上面這排）", title: "常駐與維修（全域角色）",
+      text: "常駐和維修是全域角色：不用待在任何房間，每間房都看得到，每一輪開頭會收到各房間的現況。<b>維修</b>專門改房間工具本身，被 @、房間暫停、訊息送不到時叫醒它；<b>常駐</b>是掌握全局、派房的代理，不改程式，被 @、有人 @ 你、房間暫停時叫醒它。它們可以移人、改名、上下線、開房、<code>spawn</code>、解除暫停、調整互相 @ 的上限。用 <code>bin/room global &lt;名字&gt; maintainer|resident --alias 叫法 --user</code> 指定。點一下進入跟它講話的模式，再點一下離開。" },
+    { sel: ".tidy-pop", where: "（有人下線時，上面這排會出現「下線 N」）", demo: { panel: "tidy" }, side: "bottom", title: "下線 N",
+      text: "這是真的：導覽替你打開了整理面板，列出所有下線的人。最上面可以搜尋名字、在做什麼、房名，也能依種類（Claude／Codex）、在房裡或沒進房、多久沒上線來篩。拖名字進房間就是進那間房；收起來的人不再出現在狀態列和 @ 名單，回到線上會自己拿出來。" },
+    { sel: ".tidy-pop", where: "（有人下線時，上面這排會出現「下線 N」）", demo: { panel: "tidy" }, side: "bottom", title: "整理面板：判官建議收起與沒進房",
       text: "「判官建議收起」是判官看過、覺得做完了也沒有要接著做的人，附做完幾成、還有多少沒做完；可以「留著」（之後不再建議）、「收起來」或「全部收起」。「沒進房」那一組每個人可以「叫回來」或「收起來」，也有「全部收起來」；有開視窗的功能時，每個人還有「開視窗」。" },
-    { sel: "[data-tidy]", where: "（有人下線時，上面這排會出現「下線 N」）", title: "整理面板：房裡下線的與收起來的",
+    { sel: ".tidy-pop", where: "（有人下線時，上面這排會出現「下線 N」）", demo: { panel: "tidy" }, side: "bottom", title: "整理面板：房裡下線的與收起來的",
       text: "房裡下線的人按房間分組，每組有「全部移出」；整間房的人都下線時還有「移出並刪房」。每個人可以「叫回來」或「移出」。最下面「收起來的」點開，每個人有「拿出來」。" },
     { sel: "#nameSwitch", where: "（有「沒進房」的對話時，上面這排才有「全名」開關）", title: "沒進房的對話與全名開關",
       text: "「沒進房」那一排是還沒放進任何房間的對話，拖一個到房間上就加進去。「全名」開關關著時只顯示名字開頭，打開後顯示完整名字；滑鼠停在上面看得到全名。" },
-    { sel: "#hiddenRooms", title: "隱藏的房間",
-      text: "點開分兩組。上面是照常運作、只是不畫在圖上的房；下面是暫停中的房，訊息照記、不叫醒人，解除時把那段時間找人的訊息合成一則補送。隱藏的房有新訊息時，按鈕和那間房會標「新 N」，點進對話看過就消掉。" },
+    { sel: ".hid-pop", where: "（隱藏的房間按鈕在上面這排）", demo: { panel: "hidden" }, side: "bottom", title: "隱藏的房間",
+      text: "這是真的：導覽替你打開了「隱藏的房間」。分兩組：上面是照常運作、只是不畫在圖上的房；下面是暫停中的房，訊息照記、不叫醒人，解除時把那段時間找人的訊息合成一則補送。隱藏的房有新訊息時，按鈕和那間房會標「新 N」，點進對話看過就消掉。" },
+    { sel: "#hiddenRooms", title: "暫停也會自己發生",
+      text: "房裡成員互相 @ 超過上限，房間會自己暫停，等你在房裡說話或按「解除暫停」才恢復；全域角色可以用 <code>hops &lt;房號&gt; &lt;次數|off&gt;</code> 調整上限。暫停的房會出現在「隱藏的房間」下面那組。" },
   ] },
   { id: "roombar", name: "房間按鈕", steps: [
-    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", title: "選了房間才有的按鈕",
-      text: "<b>看對話</b>、<b>改名</b>；房間接在一起時有<b>連同相連的</b>，暫停中有<b>解除暫停</b>。" },
-    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", title: "工具把關",
-      text: "這間房的對話用工具之前，要不要先給判官審。<b>關</b>：不送判官。<b>觀察</b>：送判官、只記錄。<b>開</b>：判官判不該做的就攔，驗收前標未就緒。" },
+    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, title: "選了房間才有的按鈕",
+      text: "這是真的：導覽替你選了一間房，按鈕就出現在它下面。<b>看對話</b>、<b>改名</b>；房間接在一起時有<b>連同相連的</b>，暫停中有<b>解除暫停</b>。導覽結束會把選取還原。" },
+    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, title: "工具把關",
+      text: "這間房的對話用工具之前，要不要先給決策模型審。<b>關</b>：不送審。<b>觀察</b>：送審、只記錄。<b>開</b>：判不該做的就攔，驗收前標未就緒。" },
     { sel: "#roombar", where: "（先點「常駐」或「維修」，按鈕才會出現在它的底下）", title: "常駐與維修的按鈕",
       text: "點上面的「常駐」或「維修」進入跟它講話的模式後，底下有「看對話」；維修那邊還有「工具把關（全域）」，管所有沒進房的對話，選項跟房間的一樣。" },
     { sel: "#roombar", where: "（用 Ctrl 點選兩間以上的房間，按鈕才會出現在它們底下）", title: "選了好幾間的按鈕",
       text: "底下顯示「選了 N 間」，有「接在一起」（排成一列、相鄰的共用白板）、「取消選取」和「刪除」（房間要先清空）。" },
-    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", title: "隱藏與刪除",
+    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, title: "隱藏與刪除",
       text: "<b>隱藏</b>只是不畫在圖上，房間照常運作；旁邊的 ▾ 有「隱藏並暫停」。<b>刪除</b>要先把房裡的人都移走。" },
   ] },
   { id: "pending", name: "待處理提醒", steps: [
     { sel: ".room-note", where: "（房間有事需要處理時，房間底下會出現「● 待處理」）", title: "房間底下的待處理",
       text: "房間記著「誰還欠一個回應」，例如「● 待處理：送不到 2・@你 1」。點它打開對話視窗，最上面列出每一條。" },
-    { sel: ".win .nh", where: "（點開有待處理的房間，視窗最上面才有這一列）", title: "知道了與四種提醒",
+    { sel: ".win .nh", where: "（房間有待處理的事時，對話視窗最上面才有這一列）", demo: { win: true }, side: "right", title: "知道了與四種提醒",
       text: "每一條可以按「知道了」，也可以「全部知道了」。<b>@某人</b>：他在那間開口就自己關。<b>暫停</b>：解除暫停就關。<b>送不到</b>：那個成員之後收到訊息、下線或離開那間就關。<b>待驗收</b>：任務結案就關。" },
   ] },
   { id: "left", name: "左邊的面板", side: "right", steps: [
-    { sel: "[data-loosecard]", where: "（有建議等你決定、而且不屬於畫面上任何對話時，左邊最上面才會出現「等你決定 N」）", title: "等你決定 N",
-      text: "判斷層（本機的 acc 和判官）提出、但掛不到畫面上任何一個點的建議，例如過期的記憶條目、或不在畫面上的對話。點開逐則看原因和依據，每一則按「接受」或「拒絕」，決定後馬上執行。屬於某個成員的建議在那個成員的 acc 裡看。要本機小幫手開著才有。" },
-    { sel: "[data-calcard]", where: "（有登入畫面後，左邊會有「行程 N」）", title: "行程 N",
-      text: "各房共用的行程表，N 是今天以後還有幾筆。成員開口時看得到近期的行程。點開列出接下來的行程和「已過去」的，每筆可以「刪除」；底下填日期、時間（可以不填）、行程名稱、備註，按「新增」。" },
+    { sel: () => document.querySelector(".dialog.accp") || document.querySelector("[data-loosecard]"), where: "（有建議等你決定、而且不屬於畫面上任何對話時，左邊最上面才會出現「等你決定 N」）", demo: { panel: "loose" }, title: "等你決定 N",
+      text: "判斷層（本機的 acc 和判官）提出、但掛不到畫面上任何一個點的建議，例如過期的記憶條目、或不在畫面上的對話。點開逐則看原因和依據，每一則按「接受」或「拒絕」，決定後馬上執行。屬於某個成員的建議在那個成員的 acc 裡看。要本機小幫手開著才有。導覽不會按任何一顆。" },
+    { sel: () => document.querySelector(".dialog.accp") || document.querySelector("[data-calcard]"), where: "（登入畫面後，左邊會有「行程 N」）", demo: { panel: "cal" }, title: "行程 N",
+      text: "這是真的：導覽替你打開了行程。各房共用的行程表，N 是今天以後還有幾筆，成員開口時看得到近期的行程。裡面列出接下來的行程和「已過去」的，每筆可以「刪除」；底下填日期、時間（可以不填）、行程名稱、備註，按「新增」。導覽不會新增或刪除任何一筆。" },
     { sel: "[data-keycard]", where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：切換",
       text: "卡上列出可用的每一把 key，只顯示名字和尾三碼（像「key1 …7c2」），亮著的是現在用的。點其中一把，會問「全部換成 keyN？」，確認後所有用到 OpenRouter key 的專案一起換；有服務要重啟的，沒人在用才重啟，有人在用就等，每 5 分鐘再試。" },
     { sel: "[data-keycard]", where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：清單與警告",
       text: "點卡片本身（不是 key 按鈕）打開清單，列出每個用到 key 的地方、實際讀到的尾碼，打勾是跟選的 key 一致、打叉是還沒換過去，也有「重查」和「再掃一次全部機器」。卡上的紅字：「還沒切過」是還沒選過哪一把；「待補 …」是有機器連不上、之後自動補；「N 處沒對上」是那些地方還沒換成選的 key；「名單外 N 處」是掃描在名單以外的地方發現了 key。" },
     { sel: "#quota", where: "（本機小幫手開著才有左邊的額度欄）", title: "每個帳號的額度",
-      text: "左邊列出這台電腦上每個 Claude、Codex 帳號的 5 小時與 7 天用量，以及什麼時候重置，在跑的成員數也寫在卡上。開新成員時，會挑還有額度的帳號。用量到提醒線時卡片變紅。" },
+      text: "左邊列出這台電腦上每個 Claude、Codex 帳號的 5 小時與 7 天用量，以及什麼時候重置，在跑的成員數也寫在卡上。開新成員時，會挑還有額度的帳號。用量到提醒線時卡片變紅；成員的上下文用到七成，轉送程式會提醒負責人換人。" },
     { sel: "#quota", where: "（本機小幫手開著才有左邊的額度欄）", title: "新增、修改、收起來",
       text: "點帳號卡出選單：「改」（資料夾、提醒線）和「拿掉」（只是不在這裡顯示，帳號本身不受影響）；最下面「＋ 加帳號」新增；標題旁 ↻ 現在重查、◂ 把整欄收成一個「額度 ▸」小標籤。帳號設定存在這台電腦，每台機器各自一份。" },
   ] },
   { id: "tools", name: "本機工具", side: "left", steps: [
-    { sel: "#tooldock", where: "（右邊的小球是登記過的本機工具，還沒登記就沒有）", title: "右邊的小球與分組",
-      text: "每顆小球是登記進來的本機網頁工具，依類別分組，組名是「儀表板」「資料庫與檢視介面」「助手工具」。小球右下的小點：綠色是正在跑，灰色是沒在跑。" },
-    { sel: "#tooldock", where: "（右邊的小球是登記過的本機工具，還沒登記就沒有）", title: "點、點兩下、拖",
-      text: "點一下出選單；點兩下直接開窄窗；拖到房間上，就接到那間房，房裡的人用 <code>room tools</code> 看得到。小球可以拖到喜歡的位置。" },
-    { sel: "#tooldock", where: "（右邊的小球是登記過的本機工具，還沒登記就沒有）", title: "小球的選單",
-      text: "<b>開窄窗</b>、<b>開成分頁</b>；登記了 repo 的有<b>程式圖</b>；登記了啟動指令、本機小幫手開著時，沒在跑的有<b>啟動</b>，在跑的有<b>重開</b>和<b>停止</b>；<b>改</b>、<b>刪</b>（只是拿掉登記，工具本身不受影響）。底下一排房號，點一下接到那間房，有 ✓ 的再點一次拿掉。" },
+    { sel: "#tooldock", where: "（右邊的小球是登記過的本機工具，還沒登記就沒有）", title: "右邊這一欄放本機網頁",
+      text: "畫面右邊這一欄，是把你電腦上在跑的網頁（儀表板、資料庫與檢視介面、助手工具）放進房間的地方。每個網頁是一顆小球，依類別分組，組名是「儀表板」「資料庫與檢視介面」「助手工具」。小球右下的小點：綠色是正在跑，灰色是沒在跑。" },
+    { sel: "#tooldock .tool-ball:not([data-tool])", where: "（右邊最下面有「＋ 加工具」）", title: "＋ 加工具：登記一個網頁",
+      text: "按最下面的「＋ 加工具」登記：名字、網址（像 http://127.0.0.1:埠/）、類別，以及選填的 repo 資料夾（看程式圖、在這裡啟動）、啟動指令、給房裡的人看的說明。" },
+    { sel: "#tooldock .tool-ball[data-tool]", where: "（登記過工具才會有小球）", title: "把小球拖到房間上：接到那間房",
+      text: "把小球拖到房間上放開，這個工具就接到那間房了。接上之後，房裡的人用 <code>room tools</code> 看得到這個工具，用 <code>room tools --map &lt;代號&gt;</code> 看程式圖。小球也可以拖到喜歡的位置。" },
+    { sel: ".room-tool", where: "（工具接到某間房之後，那間房上面會出現「◆ 工具名」）", title: "房間上的「◆ 工具名」",
+      text: "接到房間的工具，名字寫在房名上面，前面有個 ◆。點一下可以開窄窗，或把它從這間房拿掉。" },
+    { sel: ".pop", where: "（登記過工具才會有小球）", demo: { panel: "tool" }, title: "點小球：選單",
+      text: "這是真的：導覽替你點開了一顆小球的選單。<b>開窄窗</b>、<b>開成分頁</b>；登記了 repo 的有<b>程式圖</b>；登記了啟動指令、本機小幫手開著時，沒在跑的有<b>啟動</b>，在跑的有<b>重開</b>和<b>停止</b>；<b>改</b>、<b>刪</b>（只是拿掉登記，工具本身不受影響）。底下一排房號，點一下接到那間房，有 ✓ 的再點一次拿掉。點兩下小球直接開窄窗。導覽不會按任何一顆。" },
     { sel: "#toolpane", where: "（點開窄窗後，右邊會出現工具的窄窗）", title: "窄窗",
       text: "窄窗裡直接顯示那個工具的網頁。標題列：有 repo 的可以切「畫面」和「程式圖」，「展開 ↗」開成瀏覽器分頁，✕ 關掉。工具沒在跑時，窄窗會說沒在跑，有啟動指令就可以在這裡啟動。" },
-    { sel: ".room-tool", where: "（工具接到某間房之後，那間房上面會出現「◆ 工具名」）", title: "房間上的「◆ 工具名」",
-      text: "接到房間的工具，名字寫在房名上面。點一下可以開窄窗，或把它從這間房拿掉。" },
-    { sel: "#tooldock", where: "（右邊最下面有「＋ 加工具」）", title: "＋ 加工具",
-      text: "最下面的「＋ 加工具」登記新的工具：名字、網址、類別，以及選填的 repo 資料夾、啟動指令、給房裡的人看的說明。" },
   ] },
   { id: "helper", name: "本機小幫手", steps: [
     { title: "本機小幫手是什麼",
@@ -2560,18 +2584,120 @@ const TOUR_TOPICS = [
         "<p>開起來：執行 <code>bin/rooms-dispatch</code>，它會自動啟動小幫手；也可以單獨跑 <code>bin/room local</code>。</p>" },
   ] },
   { id: "join", name: "讓對話加入房間", steps: [
+    { title: "房間由哪些部分組成",
+      text: "<b>核心</b>管房間狀態和 HTTP API（127.0.0.1:8775）；<b>命令列</b> <code>bin/room</code> 給成員和你操作房間，也是 Claude Code 的 hook；<b>轉送程式</b> <code>bin/rooms-dispatch</code> 替房裡的 Codex 監聽、該叫醒時送進它的對話；<b>轉接器</b>連到 Codex CLI 的背景服務和 Windows 桌面版 Codex；<b>MCP</b> 給 Codex 用的房間工具；<b>決策模型</b>判斷訊息要叫誰；<b>本機工具</b>和<b>本機小幫手</b>就是右邊那一欄和前面講的小程式。" },
     { sel: "#outside", title: "對話自己出現在上面",
-      text: "照 README「2. 接上 Claude Code 和 Codex」那一行設定好 hook 和 MCP 之後，每個對話第一次在裡面打字，就會自己出現在上面這排「沒進房」。名字先用工作資料夾，等對話有了自己的名稱就改成那個名稱，之後對話改名也會跟著改，直到你手動改名。" },
+      text: "跑一次 <code>python3 contrib/add-room-hooks.py</code>（README「2. 接上 Claude Code 和 Codex」）設定好 hook 和 MCP 之後，每個對話第一次在裡面打字，就會自己出現在上面這排「沒進房」。名字先用工作資料夾，等對話有了自己的名稱就改成那個名稱，之後對話改名也會跟著改，直到你手動改名。" },
     { sel: "#outside", title: "放進房間、派人做事",
-      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新成員；在背景跑的成員，被叫到時才會跑一輪。" },
+      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
+  ] },
+  { id: "cloud", name: "接上雲端助理（Muse、Dots、Claude 專案）", steps: [
+    { sel: () => { const c = document.querySelector('#svg circle[fill="url(#orb-cloud)"]'); return c && c.closest("g.dot"); }, where: "（登記了雲端助理，房裡才會有檸檬黃的點）", title: "雲端助理是檸檬黃的點",
+      text: "跑在別家主機上的雲端助理，在畫面上是檸檬黃的點，滑鼠停上去會顯示它的平台名。依它做得到什麼，有三種接法。" },
+    { title: "接法一：連得到核心、能一直掛著（例如 Muse）",
+      text: "它用 Tailscale 連到核心的 8776 埠，用簽章證明身分：它自己產生 Ed25519 金鑰，只給你公鑰，你在本機登記：<code>bin/room pubkey &lt;名字&gt; \"&lt;公鑰&gt;\" --user</code>。之後它像本機成員一樣監聽、回話。步驟在 README「從網路連進來」。" },
+    { title: "接法二：只能在 Slack 裡找它（例如 ChatGPT 的 Dots）",
+      text: "它連不到核心。轉送程式把叫醒它的房間訊息發到一個 Slack 頻道，它在討論串裡的回覆，再以它的身分貼回房間。要建一個 Slack 機器人、請助手擁有者設好觸發，並設定 <code>ROOMS_SLACK_MEMBERS</code>。步驟在 README「只能從 Slack 叫醒的助手」。" },
+    { title: "接法三：平時睡著、只能用網址叫醒（例如 Claude 專案裡的助理）",
+      text: "<p>它和接法一相同，用簽章連到核心，但只在做事時醒著。有人叫它時，轉送程式打它排程任務的 Fire URL 叫醒它，設定 <code>ROOMS_FIRE_MEMBERS</code>。步驟在 README「平時睡著、只能用網址叫醒的助手」。</p><p>已知問題：Claude 專案的助理用 Tailscale 連線目前會被 Claude 的自動模式擋住，還沒解決，可以接上，但不一定穩定。</p>" },
   ] },
   { id: "remote", name: "從網路連進來", steps: [
     { title: "8776 埠要鑰匙",
-      text: "從網路轉進來的入口是 127.0.0.1:8776（例如用 tailscale serve 轉出去），打開時會先問鑰匙。" },
+      text: "從網路轉進來的入口是 127.0.0.1:8776（例如用 tailscale serve 轉出去），打開時會先問鑰匙。本機的 8775 不驗證，只給同一台電腦上的程式用。" },
     { title: "鑰匙從哪來",
-      text: "鑰匙是 <code>room key</code> 發的那一串，貼進問你的框，會記在這個瀏覽器。本機的 8775 不用鑰匙。" },
+      text: "鑰匙用 <code>bin/room key &lt;名字&gt; --out &lt;檔案&gt; --user</code> 在本機發，貼進問你的框，會記在這個瀏覽器；<code>--revoke</code> 收回。" },
+    { title: "拿不到真鑰匙：改用簽章",
+      text: "有些代理平台不讓模型拿到真鑰匙。這時對方自己產生 Ed25519 金鑰，你用 <code>bin/room pubkey &lt;名字&gt; \"&lt;公鑰&gt;\" --user</code> 登記公鑰，之後它的每個請求帶簽章。遠端身分由鑰匙決定，只能用自己的身分監聽；發鑰匙、指定全域角色只能在本機做；常駐型代理不能刪房間。" },
   ] },
 ];
+
+// 導覽裡「真的做給你看」的部分：選一間房、打開它的對話視窗、在視窗輸入框打 @、打開幾個面板。
+// 只開、只標、只關，不送訊息、不搬人、不改名、不刪東西；導覽結束（不管怎麼收）就照原樣還原。
+const tourDemo = {
+  st: null,
+  draw() { const h = S.tourHold; S.tourHold = false; try { render(); } finally { S.tourHold = h; } },
+  roomId() {
+    const rs = rooms();
+    const r = rs.find(x => x.room_id === S.sel) || rs.find(x => x.members && x.members.length) || rs[0];
+    return r ? r.room_id : null;
+  },
+  state() { return this.st = this.st || { prev: null, opened: null, winId: null, panel: null, layers: [], typed: null, typedWas: "" }; },
+  apply(d = {}) {
+    const st = this.state();
+    if (st.panel !== (d.panel || null)) { this.closePanel(); if (d.panel) this.openPanel(d.panel); }
+    if (!d.at) this.untype();
+    const needWin = !!d.win, needSel = needWin || !!d.sel;
+    if (!needWin) this.closeWindow();
+    if (needSel) this.select(); else this.unselect();
+    if (needWin) this.showWindow();
+    if (d.at) this.type();
+  },
+  select() {
+    const st = this.state(), id = this.roomId();
+    if (!id) return;
+    if (!st.prev) st.prev = { sel: S.sel, mode: S.mode, multi: [...S.multi] };
+    if (S.sel !== id || S.mode || S.multi.size) { S.multi.clear(); S.mode = null; S.sel = id; this.draw(); }
+  },
+  unselect() {
+    const st = this.state();
+    if (!st.prev) return;
+    S.sel = st.prev.sel; S.mode = st.prev.mode; S.multi = new Set(st.prev.multi); st.prev = null;
+    this.draw();
+  },
+  showWindow() {
+    const st = this.state(), id = this.roomId();
+    if (!id) return;
+    st.winId = id;
+    if (!S.wins[id]) { st.opened = id; openWin(id); }
+  },
+  closeWindow() {
+    const st = this.state();
+    this.untype();
+    if (st.opened) { const id = st.opened; st.opened = null; closeWin(id); this.draw(); }
+    st.winId = null;
+  },
+  type() {
+    const st = this.state(), w = st.winId && S.wins[st.winId];
+    const box = w && w.el.querySelector(".wform textarea");
+    if (!box || st.typed) return;
+    st.typed = box; st.typedWas = box.value;
+    box.value = "@"; box.setSelectionRange(1, 1);
+    onInput({ target: box });
+  },
+  untype() {
+    const st = this.state();
+    if (!st.typed) return;
+    st.typed.value = st.typedWas; st.typed = null; hideSuggest();
+  },
+  openPanel(name) {
+    const st = this.state(), before = S.layers.slice();
+    if (name === "hidden") { if (!S.hidClose) hiddenPanel(); }
+    else if (name === "tidy") { if (!S.tidyClose) tidyPanel(); }
+    else if (name === "cal") calPanel();
+    else if (name === "loose") { if ((S.loose || []).length) loosePanel(); }
+    else if (name === "dot") {
+      const room = rooms().find(r => r.members && r.members.length), m = room && room.members[0];
+      const dot = m && document.querySelector(`#svg [data-session="${m.session}"]`);
+      if (dot) { const b = dot.getBoundingClientRect(); dotMenu(m, room, b.right + 8, b.top); }
+    } else if (name === "tool") {
+      const t = ((S.ov && S.ov.tools) || [])[0], ball = t && document.querySelector(`#tooldock [data-tool="${t.id}"]`);
+      if (ball) { const b = ball.getBoundingClientRect(); toolMenu(t, b.left - 290, b.top); }
+    }
+    st.layers = S.layers.filter(l => !before.includes(l));
+    st.panel = name;
+  },
+  closePanel() {
+    const st = this.state();
+    for (const l of st.layers) if (S.layers.includes(l)) { S.layers = S.layers.filter(x => x !== l); l.close(); }
+    st.layers = []; st.panel = null;
+  },
+  restore() {
+    if (!this.st) return;
+    this.apply({});
+    this.st = null;
+    hideSuggest();
+  },
+};
 let tourLoading = false, tourLibQ = null;
 // 導覽正在顯示：看畫面上有沒有說明框（driver.js 的 onDestroyed 不是每種收法都會呼叫）
 const tourActive = () => !!document.querySelector(".driver-popover, #tourPlain");
@@ -2597,7 +2723,7 @@ function tourLib(done, fail) {
 const tourText = (s, here) => (typeof s.text === "function" ? s.text() : s.text) +
   (s.sel && !here ? `<p class="tour-where">${s.where || "（這個元件現在沒有出現在畫面上）"}</p>` : "");
 function tourSteps(topics) {
-  return topics.flatMap(t => t.steps.map(s => ({ ...s, topic: t.name, side: t.side })));
+  return topics.flatMap(t => t.steps.map(s => ({ ...s, topic: t.name, side: s.side || t.side })));
 }
 function tourStart(topics) {
   if (tourLoading || tourActive()) return;
@@ -2606,31 +2732,51 @@ function tourStart(topics) {
   tourLib(() => { tourLoading = false; tourDriver(list); }, () => { tourLoading = false; tourPlain(list); });
 }
 function tourDriver(list) {
-  const build = () => list.map(s => {
-    const here = tourShown(s.sel);
-    const pop = { title: s.title, description: tourText(s, here), popoverClass: s.wide ? "ar-tour ar-wide" : "ar-tour", ...(s.side ? { side: s.side, align: "start" } : {}) };
-    return here ? { element: here, popover: pop } : { popover: pop };
-  });
-  const steps = build();
-  const d = window.driver.js.driver({
+  // 元件在要標的那一刻才找（導覽會先開視窗、開面板，driver.js 不收函式，所以移過去之前才把找到的元件填進這一步）；
+  // 找不到就放中間，說明裡補一句它出現在哪裡
+  const steps = list.map(s => ({
+    popover: { title: s.title, description: tourText(s, true), popoverClass: s.wide ? "ar-tour ar-wide" : "ar-tour", ...(s.side ? { side: s.side, align: "start" } : {}) },
+  }));
+  // 導覽中地圖和左欄先不重畫（不然標出來的元件會被換掉），導覽完再一次畫上
+  S.tourHold = true;
+  tourDemo.apply(list[0].demo);
+  let d = null;
+  const end = () => {
+    S.tourHold = false; tourDemo.restore();
+    if (S.tourLate) { S.tourLate = false; render(); drawQuota(); }
+  };
+  // 換步：先把這一步要的畫面準備好（開視窗、選房、開面板），等畫出來再移過去
+  const go = j => {
+    if (j < 0) return;
+    if (j >= list.length) { d.destroy(); return; }
+    tourDemo.apply(list[j].demo);
+    setTimeout(() => { if (d.isActive()) { steps[j].element = tourShown(list[j].sel) || undefined; d.moveTo(j); } }, 120);
+  };
+  d = window.driver.js.driver({
     steps, showProgress: true, progressText: "{{current}} / {{total}}",
     nextBtnText: "下一步", prevBtnText: "上一步", doneBtnText: "完成",
     popoverClass: "ar-tour", stagePadding: 6, stageRadius: 10, overlayOpacity: .55,
+    onNextClick: () => go(d.getActiveIndex() + 1),
+    onPrevClick: () => go(d.getActiveIndex() - 1),
+    onPopoverRender: (pop, o) => {
+      const s = list[o.state.activeIndex];
+      if (s) pop.description.innerHTML = tourText(s, tourShown(s.sel));
+    },
+    onDestroyed: end,
   });
-  d.drive();
-  // 導覽中地圖和左欄先不重畫（不然標出來的元件會被換掉），導覽完再一次畫上
-  S.tourHold = true;
-  const tick = setInterval(() => {
+  setTimeout(() => { steps[0].element = tourShown(list[0].sel) || undefined; d.drive(0); }, 120);
+  const tick = setInterval(() => {     // driver 不是每種收法都呼叫 onDestroyed：看不到說明框就當結束了
+    if (!S.tourHold) return clearInterval(tick);
     if (d.isActive()) return;
-    clearInterval(tick); S.tourHold = false;
-    if (S.tourLate) { S.tourLate = false; render(); drawQuota(); }
+    clearInterval(tick); end();
   }, 300);
 }
 // 載不到 driver.js（離線）：同樣的步驟，在頁面裡的對話框一步一步看
 function tourPlain(list) {
   let at = 0, layer = null, id = null;
-  const close = () => { if (layer) layer.remove(); S.layers = S.layers.filter(l => l.id !== id); };
+  const close = () => { if (layer) layer.remove(); S.layers = S.layers.filter(l => l.id !== id); tourDemo.restore(); };
   const show = () => {
+    tourDemo.apply(list[at].demo);
     const s = list[at], here = tourShown(s.sel);
     const body = el("div", { class: "tour-plain" });
     body.innerHTML = tourText(s, here);

@@ -741,7 +741,7 @@ try:
     js("window.addEventListener('error', e => { window.__err = e.message; })")
     TOTAL = js("TOUR_TOPICS.reduce((n, t) => n + t.steps.length, 0)")
     TOPICS = js("TOUR_TOPICS.map(t => t.name)")
-    check("導覽有 12 個主題、每個至少一步", len(TOPICS) == 12 and js("TOUR_TOPICS.every(t => t.steps.length > 0)"))
+    check("導覽有 14 個主題、每個至少一步", len(TOPICS) == 14 and js("TOUR_TOPICS.every(t => t.steps.length > 0)"))
     ws.cdp("Network.setBlockedURLs", urls=["*cdnjs.cloudflare.com*"])          # 離線：載不到 driver.js 時改用頁面裡的對話框
     js("document.getElementById('help').click()"); time.sleep(0.4)
     check("按「?」打開如何使用，還沒開始導覽", js("document.getElementById('helpPanel') !== null && document.getElementById('helpPanel').querySelector('h3').textContent") == "如何使用"
@@ -768,7 +768,7 @@ try:
     def tour_prog():
         return js("(document.querySelector('.driver-popover-progress-text') || {}).textContent") or ""
     def tour_next():
-        click(*center('.driver-popover-next-btn')); time.sleep(0.25)
+        click(*center('.driver-popover-next-btn')); time.sleep(0.55)
     js("document.getElementById('help').click()"); time.sleep(0.3)
     js("document.getElementById('tourAll').click()")
     check("完整介紹：driver.js 載入後開始", tour_wait())
@@ -822,6 +822,63 @@ try:
     tour_next(); time.sleep(0.3)
     check("小幫手最後一步寫出指令", "bin/rooms-dispatch" in js("document.querySelector('.driver-popover-description').innerText") and "bin/room local" in js("document.querySelector('.driver-popover-description').innerText"))
     key("Escape"); time.sleep(0.5)
+    # 說話：真的選房、打開對話視窗、打 @ 跳出名單；結束後一切還原
+    def snap():
+        return js("JSON.stringify({sel: S.sel, mode: S.mode, multi: [...S.multi], wins: Object.keys(S.wins).sort(), layers: S.layers.length, typed: [...document.querySelectorAll('.win .wform textarea')].map(b => b.value)})")
+    def open_topic(tid):
+        js("document.getElementById('help').click()"); time.sleep(0.3)
+        js(f"document.querySelector('#helpPanel [data-topic=\"{tid}\"]').click()"); tour_wait(); time.sleep(0.5)
+    def title():
+        return js("document.querySelector('.driver-popover-title').textContent")
+    def goto(n):                                   # 從第 1 步走到第 n 步
+        while int(tour_prog().split("/")[0]) < n:
+            tour_next()
+    js("S.sel = null; S.mode = null; render()"); time.sleep(0.3)
+    base = snap()
+    open_topic("talk")
+    check("說話：第一步替你選了一間房（送到顯示那間房）", js("!!S.sel") and js("document.getElementById('targetName').textContent") != "")
+    goto(3); time.sleep(0.3)
+    check("說話：真的打開了對話視窗並標出來", js("document.querySelectorAll('.win').length") == 1 and js("document.querySelector('.win').classList.contains('driver-active-element')"))
+    goto(4); time.sleep(0.3)
+    check("說話：標出視窗自己的輸入框", js("document.querySelector('.win .wform textarea').classList.contains('driver-active-element')"))
+    goto(5); time.sleep(0.5)
+    check("說話：視窗的輸入框打了 @、名單真的跳出來並標出來", js("document.querySelector('.win .wform textarea').value") == "@" and js("document.getElementById('suggest').style.display") == "block"
+          and js("document.querySelectorAll('#suggest div').length") >= 2 and js("document.getElementById('suggest').classList.contains('driver-active-element')"))
+    shot("導覽：說話的真視窗與@名單")
+    tour_next(); time.sleep(0.4)
+    check("說話：下一步名單收起來、輸入框清空", js("document.getElementById('suggest').style.display") == "none" and js("document.querySelector('.win .wform textarea').value") == "")
+    check("說話：標出視窗裡的「搜尋」", js("(document.querySelector('.driver-active-element') || {}).textContent") == "搜尋")
+    key("Escape"); time.sleep(0.8)
+    check("說話：中途按 Esc，視窗關回去、選取與輸入原樣還原", snap() == base)
+    open_topic("talk")
+    n_talk = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
+    goto(n_talk); time.sleep(0.3)
+    check("說話：走到最後一步視窗已關回去", js("document.querySelectorAll('.win').length") == 0)
+    tour_next(); time.sleep(0.8)
+    check("說話：做完整個主題，狀態還原", snap() == base)
+    # 點成員選單、整理面板這類「真的打開」的步驟，結束後面板都收掉
+    open_topic("top")
+    goto(2); time.sleep(0.4)
+    check("狀態列：下線 N 真的打開了整理面板並標出來", js("document.querySelector('.tidy-pop') !== null") and js("document.querySelector('.tidy-pop').classList.contains('driver-active-element')"))
+    key("Escape"); time.sleep(0.8)
+    check("狀態列：中途關掉，整理面板收掉", js("document.querySelector('.tidy-pop')") is None and snap() == base)
+    # 決策模型
+    open_topic("judge")
+    check("決策模型：第一步標題寫「決策模型（判官）」", "決策模型（判官）" in title())
+    judge_txt = js("TOUR_TOPICS.find(t => t.id === 'judge').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+    check("決策模型：講到 OpenRouter key、三個環境變數、關掉的方法、沒 key 的退路", all(k in judge_txt for k in ("OpenRouter", "ROOMS_JUDGE_KEY_FILE", "ROOMS_JUDGE_KEY", "OPENROUTER_API_KEY", "ROOMS_JUDGE=off", "不留資料", "叫醒房間的負責人", "工具把關不能用")))
+    check("決策模型：講到五件事（沒 @、@ 別人影響到 B、送出前檢查、負責人申請、工具把關）", all(k in judge_txt for k in ("沒有 @", "沒有點你的名", "授權", "原話", "工具把關")))
+    shot("導覽：決策模型")
+    key("Escape"); time.sleep(0.6)
+    # 雲端助理
+    open_topic("cloud")
+    cloud_txt = js("TOUR_TOPICS.find(t => t.id === 'cloud').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+    check("雲端助理：三種接法、金鑰、環境變數、已知問題、README 章節都寫了", all(k in cloud_txt for k in ("檸檬黃", "Ed25519", "bin/room pubkey", "ROOMS_SLACK_MEMBERS", "ROOMS_FIRE_MEMBERS", "Fire URL", "Tailscale", "從網路連進來", "只能從 Slack 叫醒的助手", "平時睡著、只能用網址叫醒的助手")))
+    goto(4); time.sleep(0.4)
+    shot("導覽：雲端助理")
+    key("Escape"); time.sleep(0.6)
+    check("導覽任何地方都沒提手機", "手機" not in js("JSON.stringify(TOUR_TOPICS.map(t => t.steps.map(s => [s.title, typeof s.text === 'function' ? s.text() : s.text])))"))
+    check("本機工具：寫明右邊是放本機網頁、拖到房間接上", all(k in js("JSON.stringify(TOUR_TOPICS.find(t => t.id === 'tools').steps.map(s => s.title + s.text))") for k in ("＋ 加工具", "拖到房間上", "room tools", "◆")))
     # 左邊的面板：每個項目各一步，標出行程卡
     js("document.getElementById('help').click()"); time.sleep(0.3)
     js("document.querySelector('#helpPanel [data-topic=\"left\"]').click()"); tour_wait(); time.sleep(0.4)

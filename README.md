@@ -144,7 +144,7 @@ Where someone is and who leads a room are recorded separately:
 
 ### The page
 
-Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and the dots inside are the conversations in it (★ marks the lead). Global roles and conversations not in a room sit in the status bar at the top. The wheel zooms around the cursor, dragging empty space pans (pinch on a phone), and ⤢ in the top bar fits all rooms on screen.
+Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and the dots inside are the conversations in it (★ marks the lead). Global roles and conversations not in a room sit in the status bar at the top. The wheel zooms around the cursor, dragging empty space pans, and ⤢ in the top bar fits all rooms on screen.
 
 - **Open notices**: the room tracks who still owes a response: an @ to someone (closes when they speak in that room), a pause (closes when lifted), a failed delivery (closes once that member receives messages again, goes offline or leaves the room), a task awaiting review (closes when closed). Notices for the user are written under the room's cube (for example "● open: failed delivery 2 · @you 1"); clicking it opens the chat, whose top lists each notice with "got it" and "got them all".
 - Buttons after clicking a room: open chat, rename, (when joined) select the joined ones, (when paused) resume, tool gate, hide (arrow: hide and pause), delete.
