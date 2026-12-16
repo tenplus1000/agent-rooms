@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import defaultdict
 from pathlib import Path
 
 from rooms import judge
@@ -799,15 +800,18 @@ class Core:
             rooms = [r for rid, r in self.state["rooms"].items() if self._can_see(actor, rid)]
             return [self._room_view(r["room_id"]) for r in rooms]
 
-    def _room_view(self, room_id):
+    def _room_view(self, room_id, member_ids=None):
         room = self._room(room_id)
+        if member_ids is None:
+            member_ids = self._members(room_id)
+        did = self._member_activity(room_id, member_ids)
         members = []
-        for sid in self._members(room_id):
+        for sid in member_ids:
             a = self.state["agents"][sid]
             members.append({"session": sid, "name": a["name"], "kind": a["kind"],
                             "platform": a.get("platform", ""), "account": a.get("account", ""),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
-                            "did": self._did(room_id, sid)})
+                            "did": did[sid]})
         lit = [t for t in self.state["threads"].values()
                if t["room_id"] == room_id and not t.get("closed") and t["whose"] == USER]
         kinds = {}
@@ -816,13 +820,21 @@ class Core:
         return {**room, "owner_name": self.name_of(room["owner"]), "members": members,
                 "lit": len(lit), "lit_kinds": kinds}
 
-    def _did(self, room_id, session):
-        """這個人在這間房做過什麼：發言數、交過的任務。"""
-        posts = sum(1 for e in self.events.get(room_id, []) if e["type"] == "post" and e["from"] == session)
-        submitted = [t["id"] for t in self.state["tasks"].values()
-                     if t["room_id"] == room_id and any(h["by"] == session and h["action"] == "submit"
-                                                        for h in t["history"])]
-        return {"posts": posts, "submitted": submitted}
+    def _member_activity(self, room_id, member_ids):
+        """整房統計一次。成員轉回原房時，過去的發言與交件也要算進去。"""
+        did = {sid: {"posts": 0, "submitted": []} for sid in member_ids}
+        if not did:
+            return did
+        for event in self.events.get(room_id, ()):
+            if event["type"] == "post" and event["from"] in did:
+                did[event["from"]]["posts"] += 1
+        for task in self.state["tasks"].values():
+            if task["room_id"] == room_id:
+                # 同一人重交同一任務只列一次，沿用任務原順序。
+                for sid in {h["by"] for h in task["history"] if h["action"] == "submit"}:
+                    if sid in did:
+                        did[sid]["submitted"].append(task["id"])
+        return did
 
     def room(self, actor, room_id):
         with self.cond:
@@ -2334,7 +2346,9 @@ class Core:
     def overview(self):
         with self.cond:
             agents = []
+            members = defaultdict(list)
             for sid, a in self.state["agents"].items():
+                members[a.get("room_id")].append(sid)
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
                                "platform": a.get("platform", ""), "account": a.get("account", ""),
                                "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
@@ -2344,11 +2358,17 @@ class Core:
                                "shelve_hint": a.get("shelve_hint")})
             rooms = []
             for rid in self.state["rooms"]:
-                view = self._room_view(rid)
-                posts = [e for e in self.events.get(rid, []) if e["type"] in ("post", "paused", "delivery")]
+                view = self._room_view(rid, members[rid])
+                events = self.events.get(rid, ())
+                posts = []
+                for event in reversed(events):
+                    if event["type"] in ("post", "paused", "delivery"):
+                        posts.append(event)
+                        if len(posts) == 3:
+                            break
                 view["recent"] = [{"seq": e["seq"], "at": e["at"], "from": e["from_name"], "type": e["type"],
-                                   "text": (e.get("text") or e.get("detail") or "")[:120]} for e in posts[-3:]]
-                view["last_at"] = (self.events.get(rid) or [{}])[-1].get("at")
+                                   "text": (e.get("text") or e.get("detail") or "")[:120]} for e in reversed(posts)]
+                view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()),

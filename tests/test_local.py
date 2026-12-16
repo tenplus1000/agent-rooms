@@ -40,6 +40,17 @@ class LocalHelperTest(unittest.TestCase):
         self.assertEqual((status, body), (200, {"acc": False, "jl": False}))
         self.assertEqual(headers["Access-Control-Allow-Origin"], "http://localhost:8775")
 
+    def test_window_batch_checks_only_requested_candidates(self):
+        headers = {"X-Rooms-Local": "1", "Origin": "http://localhost:8775"}
+        req = urllib.request.Request(self.url + "/local/windows", headers=headers,
+                                     data=b'{"sessions":["a","b","c","inactive","a"]}')
+        with mock.patch.object(local.os, "listdir", side_effect=[["a.pid", "c.pid", "other.pid"], ["b"]]), \
+             mock.patch.object(local, "window_state", side_effect=lambda s: {"background": s == "a", "pending": s == "b"}) as check:
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.load(r), {"a": {"background": True, "pending": False},
+                                                "b": {"background": False, "pending": True}})
+            self.assertCountEqual(check.call_args_list, [mock.call(s) for s in ("a", "b", "c")])
+
     def test_decide_rejects_unknown_choice(self):
         req = urllib.request.Request(self.url + "/local/decide", data=b'{"choice": "maybe"}', method="POST",
                                      headers={"X-Rooms-Local": "1", "Origin": "http://localhost:8775"})

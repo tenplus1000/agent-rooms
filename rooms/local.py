@@ -72,7 +72,7 @@ def jl(*args):
 
 
 def caps():
-    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True}
+    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True, "window_batch": True}
 
 
 def windows_explorer():
@@ -148,6 +148,24 @@ def window_state(session):
     from rooms import dispatch
     return {"background": dispatch.claude_running(session),
             "pending": os.path.exists(dispatch.open_after_path(session))}
+
+
+def window_states(sessions):
+    """只回傳名單裡有背景工作或排隊的成員。不逐人開檔，也不接受外來的檔案路徑。"""
+    from rooms import dispatch
+
+    def names(folder):
+        try:
+            return os.listdir(os.path.join(dispatch.CLAUDE_MEMBERS, folder))
+        except FileNotFoundError:
+            return []
+
+    if not isinstance(sessions, list) or not all(isinstance(s, str) for s in sessions):
+        raise ValueError("sessions 必須是字串清單")
+    active = {name[:-4] for name in names("running") if name.endswith(".pid")}
+    active.update(names("open-after"))
+    return {sid: state for sid in active.intersection(sessions)
+            if any((state := window_state(sid)).values())}
 
 
 _after_lock = threading.Lock()
@@ -469,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"ok": True, "result": decide(data)})
             if urlparse(self.path).path == "/local/folder":
                 return self._send(open_folder(data.get("room_id", "")))
+            if urlparse(self.path).path == "/local/windows":
+                return self._send(window_states(data.get("sessions")))
             if urlparse(self.path).path == "/local/open":
                 return self._send(open_window(data.get("session", "")))
             if urlparse(self.path).path == "/local/open_after":

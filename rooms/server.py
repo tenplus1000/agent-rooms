@@ -8,6 +8,7 @@
     不靠來源位址判斷。鑰匙用 `room key` 在本機發。
 """
 
+import hashlib
 import json
 import sys
 import os
@@ -55,14 +56,30 @@ def make_handler(core, remote=False):
         def log_message(self, fmt, *args):  # 安靜；錯誤照樣回給呼叫端
             pass
 
-        def _send(self, status, payload, content_type="application/json; charset=utf-8"):
+        def _send(self, status, payload, content_type="application/json; charset=utf-8", *, conditional=False):
             body = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            if conditional:
+                # Chromium 不會為 HTTP/1.0 回應自動帶回 ETag。只升級總覽回應，
+                # 仍是一請求一連線，其他入口不變。
+                if self.request_version == "HTTP/1.1":
+                    self.protocol_version = "HTTP/1.1"
+                # 視窗狀態與心跳過期都不一定寫檔，以實際回應為準。
+                etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                for field in self.headers.get_all("If-None-Match", []):
+                    if field.strip() == "*" or any(t.strip().removeprefix("W/") == etag for t in field.split(",")):
+                        status = 304
+                        break
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-cache")      # 頁面改了，重新整理就要拿到新的
+            if conditional:
+                self.send_header("ETag", etag)
+                self.send_header("Connection", "close")
+            self.send_header("Cache-Control", "private, no-cache" if conditional else "no-cache")
+            if status != 304:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if status != 304:
+                self.wfile.write(body)
 
         def _body(self):
             length = int(self.headers.get("Content-Length") or 0)
@@ -84,7 +101,8 @@ def make_handler(core, remote=False):
                 if isinstance(result, tuple):
                     self._send(200, result[0], result[1])
                 else:
-                    self._send(200, {"ok": True, "result": result})
+                    self._send(200, {"ok": True, "result": result},
+                               conditional=method == "GET" and url.path == "/api/overview")
             except RoomError as error:
                 self._send(error.status, {"ok": False, "error": str(error)})
             except (ValueError, KeyError) as error:
