@@ -561,3 +561,28 @@ class QuoteCheck(unittest.TestCase):
             self.assertEqual(len(fh.readlines()), 2)
         with self.assertRaises(RoomError):
             self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "好")
+
+
+class WindowsTest(unittest.TestCase):
+    """轉送程式回報視窗開著：Codex、背景成員不會一直來聽房間，視窗開著也要算線上（網頁畫綠框）。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+        self.core.register("s-cx", kind="codex", name="編曲")
+        self.core.register("s-cl", kind="claude", name="挑音")
+
+    def online(self, sid):
+        return next(a for a in self.core.overview()["agents"] if a["session"] == sid)["online"]
+
+    def test_open_window_counts_as_online_and_closing_it_does_not(self):
+        self.assertFalse(self.online("s-cx"))
+        self.core.set_windows(["s-cx", "不認識的"])
+        self.assertTrue(self.online("s-cx"))
+        self.assertFalse(self.online("s-cl"))
+        self.core.set_windows([])                       # 視窗關了：下一次回報就不在名單上
+        self.assertFalse(self.online("s-cx"))
+
+    def test_report_expires_when_the_dispatcher_stops(self):
+        from rooms import core as core_mod
+        self.core.set_windows(["s-cx"])
+        with mock.patch.object(core_mod.time, "time", return_value=time.time() + core_mod.ONLINE_SECONDS + 1):
+            self.assertFalse(self.online("s-cx"))

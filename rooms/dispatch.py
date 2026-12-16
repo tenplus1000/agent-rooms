@@ -1424,9 +1424,36 @@ def revive(watch):
             log(session, "使用者回來了，標回線上")
 
 
+WINDOW_EVERY = 15
+
+
+def open_windows():
+    """此刻有視窗開著的對話 id（見 rooms/windows.py）。"""
+    from rooms import windows
+    background = set()
+    for path in glob.glob(os.path.join(CLAUDE_MEMBERS, "running", "*.pid")):
+        try:
+            with open(path) as fh:
+                background.add(int(fh.read().strip() or 0))
+        except (OSError, ValueError):
+            continue
+    return windows.claude_open(claude_homes(), background) | windows.codex_open(ACCOUNTS)
+
+
+def window_loop():
+    """每 15 秒告訴核心哪些對話有視窗開著：網頁照這個畫綠框（不用等成員自己來聽房間）。"""
+    while True:
+        try:
+            call("POST", "/api/windows", sessions=sorted(open_windows()))
+        except Exception as error:
+            log("回報視窗狀態失敗", error)
+        time.sleep(WINDOW_EVERY)
+
+
 def main():
     workers = {}
     start_local_helper()
+    threading.Thread(target=window_loop, daemon=True).start()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
     from rooms import fire, slack

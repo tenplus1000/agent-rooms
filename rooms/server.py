@@ -35,7 +35,7 @@ def _log_rejected(path, token):
 NONCES = sigauth.NonceCache()
 SigError = sigauth.SigError
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/windows")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 
@@ -175,6 +175,8 @@ def make_handler(core, remote=False):
                                    heartbeat=flag("heartbeat", "1"))
             if method == "POST" and path == "/api/ack":
                 return core.ack(a["session"], a["room_id"], a["seq"])
+            if method == "POST" and path == "/api/windows":
+                return core.set_windows(a.get("sessions") or ())
             if method == "POST" and path == "/api/touch":
                 return core.touch(a["session"], a.get("gone") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/delivery":

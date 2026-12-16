@@ -134,7 +134,8 @@ def open_window(session):
         codex = dispatch.codex_target(session)
         if not codex:
             return {"opened": False, "why": "這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）"}
-        if dispatch.window_open(session):
+        from rooms import windows
+        if dispatch.window_open(session) or session in windows.codex_open(dispatch.ACCOUNTS):
             return {"opened": False, "why": "這個對話已經有視窗開著了"}
         why = dispatch.open_codex(session, session[:8], codex[0], codex[1])
         return {"opened": not why, "why": why, "cwd": codex[1]}

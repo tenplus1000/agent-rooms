@@ -272,8 +272,10 @@ class Core:
         return self._admin(actor) or self._room(room_id)["owner"] == actor
 
     def _online(self, agent):
-        seen = agent.get("listening_at")
-        return bool(seen) and time.time() - seen < ONLINE_SECONDS
+        """在聽房間，或轉送程式剛看到它有視窗開著（Codex、背景成員不會一直來聽，視窗開著也算線上）。"""
+        now = time.time()
+        seen, window = agent.get("listening_at"), agent.get("window_at")
+        return bool(seen) and now - seen < ONLINE_SECONDS or bool(window) and now - window < ONLINE_SECONDS
 
     # ── agent 登記 ──────────────────────────────────────
 
@@ -1916,6 +1918,18 @@ class Core:
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
                             "headless": agent.get("headless"), "events": []}
                 self.cond.wait(left)
+
+    def set_windows(self, sessions):
+        """轉送程式回報此刻有視窗開著的對話（本機才收）。不在名單上的就是沒開；轉送程式停了，記號過期也就不算。
+        只記在記憶體：重啟核心後等下一次回報（最多 15 秒）。"""
+        now, open_ = time.time(), set(sessions)
+        with self.cond:
+            for sid, agent in self.state["agents"].items():
+                if sid in open_:
+                    agent["window_at"] = now
+                else:
+                    agent.pop("window_at", None)
+        return {"open": len(open_ & set(self.state["agents"]))}
 
     def touch(self, session, gone=False):
         """轉送程式確認 Codex 那邊找得到這個對話時，替它記一次心跳。
