@@ -160,5 +160,78 @@ class UsageCacheTest(unittest.TestCase):
         self.assertEqual(calls, [["auth", "status"]])     # 換新了就不送請求，不耗額度
 
 
+class MacTest(unittest.TestCase):
+    """macOS：claude 把登入存在鑰匙圈，資料夾裡沒有 .credentials.json。"""
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude-work").mkdir()
+        (self.home / ".claude-nobody").mkdir()                        # 鑰匙圈裡沒有它
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex" / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
+        work = str(self.home / ".claude-work")
+        import hashlib
+        self.items = {"Claude Code-credentials": {"accessToken": "a", "subscriptionType": "max"},
+                      "Claude Code-credentials-" + hashlib.sha256(work.encode()).hexdigest()[:8]: {"accessToken": "w"}}
+        self.calls = []
+
+        def security(*args):
+            self.calls.append(args)
+            item = self.items.get(args[args.index("-s") + 1])
+            if item is None:
+                return None
+            return json.dumps({"claudeAiOauth": item}) if "-w" in args else "keychain: ...\n"
+        self.p = [mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(quota.sys, "platform", "darwin"),
+                  mock.patch.object(quota, "_security", side_effect=security),
+                  mock.patch.object(quota, "CONFIG", self.home / "none.json"),
+                  mock.patch.dict(os.environ, {"ROOMS_CLAUDE_HOMES": "", "ROOMS_CODEX_HOMES": "", "HOME": str(self.home)})]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+
+    def test_accounts_in_the_keychain_are_found_without_reading_the_secret(self):
+        self.assertEqual(sorted(a["name"] for a in quota.detect()), ["claude", "claude-work", "codex"])
+        self.assertFalse(any("-w" in c for c in self.calls))         # 找帳號只看有沒有，不讀內容、不跳授權視窗
+
+    def test_usage_reads_the_token_from_the_keychain(self):
+        self.assertEqual(quota._claude_creds(str(self.home / ".claude"))["accessToken"], "a")
+        self.assertEqual(quota._claude_creds(str(self.home / ".claude-work"))["accessToken"], "w")
+        with self.assertRaises(OSError):
+            quota._claude_creds(str(self.home / ".claude-nobody"))
+        seen = {}
+
+        class Resp:
+            def __init__(self, req):
+                seen["auth"] = req.headers.get("Authorization")
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return json.dumps({"five_hour": {"utilization": 12, "resets_at": "x"}, "seven_day": {"utilization": 3}}).encode()
+        with mock.patch.object(quota.urllib.request, "urlopen", lambda req, timeout: Resp(req)):
+            got = quota._claude(str(self.home / ".claude"))
+        self.assertEqual((got["five_hours"]["used"], got["week"]["used"], got["plan"]), (12, 3, "max"))
+        self.assertEqual(seen["auth"], "Bearer a")
+
+    def test_a_file_login_still_wins_on_mac(self):
+        (self.home / ".claude-nobody" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "f"}}))
+        self.assertEqual(quota._claude_creds(str(self.home / ".claude-nobody"))["accessToken"], "f")
+
+    def test_programs_installed_by_homebrew_are_found_from_a_service(self):
+        from rooms import paths
+        brew = self.home / "brew"
+        brew.mkdir()
+        for name in ("claude", "codex"):
+            (brew / name).write_text("#!/bin/sh\n"); (brew / name).chmod(0o755)
+        with mock.patch.object(paths, "_BIN_DIRS", (str(brew),)), \
+                mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "ROOMS_CLAUDE_BIN": "", "ROOMS_CODEX_BIN": ""}):
+            self.assertEqual(quota.claude_bin(), str(brew / "claude"))
+            self.assertEqual(paths.codex_bin(str(self.home / ".codex")), str(brew / "codex"))
+
+
 if __name__ == "__main__":
     unittest.main()

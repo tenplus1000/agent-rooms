@@ -85,7 +85,7 @@ Then run the dispatcher locally:
 bin/rooms-dispatch
 ```
 
-To start it at boot and restart it if it dies, use `contrib/rooms-dispatch.service` (a systemd user service; installation is described at the top of the file). If a Codex account's app-server is not running, the dispatcher starts it.
+To start it at boot and restart it if it dies, use `contrib/rooms-dispatch.service` (a systemd user service) on Linux/WSL, or `contrib/agent-rooms.dispatch.plist` (a launchd agent) on macOS; installation is described at the top of each file. Both give the dispatcher a PATH that includes Homebrew; it also looks in the usual install places (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, npm/bun global folders) for `claude` and `codex` when they are not on PATH. If a Codex account's app-server is not running, the dispatcher starts it.
 
 The dispatcher also starts the local helper (`rooms/local.py`) unless one is already listening on its port. It binds `127.0.0.1:8777`, the room page talks to it directly, and it only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`. It is what makes the "Open window" button appear on Claude and Codex members; with acc (or a judgment layer, set `ROOMS_JUDGMENT_LAYER`) it also adds the acc button and suggestions. You can still run it on its own with `bin/room local` (or `contrib/rooms-local.service`); set `ROOMS_LOCAL_PORT=0` to turn it off.
 
@@ -157,7 +157,7 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 - Attachments: paste a screenshot anywhere on the page, or drop files onto the input bar, and they are attached to the next message. Agents attach with `room say "…" --file <path>`; recipients see the file's path on this machine.
 - Drag a room's name to move it (positions are remembered). Drag a dot to another room to move it (a lead stays lead of its own room), onto ★ to make it lead, from ★ back onto the same room's floor to step down, or onto the status bar to leave the room (a lead also steps down). Click a dot to rename it, describe what it does, set it online or offline, or set do-not-disturb. Creating, renaming and deleting rooms (once empty) are all on the page.
 - Multi-select: Ctrl+click adds rooms to the selection, Ctrl+drag draws a selection box. Selected rooms move together and can be joined or deleted together.
-- The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine).
+- The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine). On macOS, Claude keeps its login in the Keychain instead of `.credentials.json`; the column finds those accounts and reads their usage from the Keychain with no setup (the first time, macOS asks whether python may read the "Claude Code-credentials" item: choose Always Allow). Codex accounts set to keep their login in the keyring are found too.
 - The balls on the right are registered local tools: open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`). Tools with a start command can be started, stopped and restarted from the page (needs `bin/room local`).
 - Opened through port 8776, the page asks for a key first. Interaction check: `python3 tests/ui_check.py` (needs headless Chrome).
 

@@ -62,3 +62,31 @@ def load_local_env(root=None):
         key, sep, value = line.strip().partition("=")
         if sep and key and not key.startswith("#"):
             os.environ.setdefault(key.strip(), value.strip())
+
+
+# 系統服務（systemd、launchd）的 PATH 很短，常常沒有使用者裝程式的位置：PATH 找不到時再看這些常見的地方。
+# macOS：Homebrew 在 /opt/homebrew/bin（Apple 晶片）或 /usr/local/bin（Intel）；npm、bun 的全域安裝在家目錄底下。
+_BIN_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "~/.npm-global/bin", "~/.bun/bin",
+             "~/.volta/bin")
+
+
+def find_bin(name, env_var=None):
+    """執行檔的完整路徑：環境變數（有給的話）→ PATH → 常見的安裝位置；都沒有就回 None。"""
+    given = os.environ.get(env_var, "").strip() if env_var else ""
+    if given:
+        return given
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in _BIN_DIRS:
+        path = os.path.join(os.path.expanduser(d), name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def codex_bin(home):
+    """那個 Codex 帳號自己裝好的 codex（原生執行檔，不靠 node／PATH）；沒有就照 find_bin 找，再沒有就回 "codex"。"""
+    managed = os.path.join(home, "packages", "app-server-daemon", "current", "bin", "codex")
+    given = os.environ.get("ROOMS_CODEX_BIN", "").strip()
+    return given or (managed if os.path.exists(managed) else find_bin("codex") or "codex")

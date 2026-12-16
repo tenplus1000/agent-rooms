@@ -66,8 +66,7 @@ CAP_PER_HOUR = 30         # 每個 agent 每小時最多被房間叫醒幾次
 BACKOFF = {"unavailable": 600, "desktop_closed": 300, "race": 3, "error": 60, "detached": 60, "user_turn": 5}
 DETACHED = "already has an active writer"
 CLAUDE_HOME = os.path.expanduser(os.environ.get("ROOMS_CLAUDE_HOME", "~/.claude"))
-CLAUDE_BIN = os.environ.get("ROOMS_CLAUDE_BIN", "").strip() or next(
-    (p for p in (os.path.expanduser("~/.local/bin/claude"), "/usr/local/bin/claude", "/usr/bin/claude") if os.path.exists(p)), "claude")
+CLAUDE_BIN = paths.find_bin("claude", "ROOMS_CLAUDE_BIN") or "claude"
 # 重開 Claude 視窗的指令：{script} 換成要跑的 shell 腳本、{title} 換成視窗標題。沒設時在 WSL 用 Windows Terminal
 # 開一個 WSL 分頁（發行版 ROOMS_WSL_DISTRO，預設 Ubuntu）；不是 WSL 又沒設就不開，只記錄
 CLAUDE_OPEN = os.environ.get("ROOMS_CLAUDE_OPEN", "").strip()
@@ -162,8 +161,7 @@ def _start_daemon(home):
         _daemon_tried[home] = time.time()
     try:
         # 先用那個帳號自己裝好的 codex（原生執行檔，不靠 node／PATH）；沒有才找 PATH 上的
-        managed = os.path.join(home, "packages", "app-server-daemon", "current", "bin", "codex")
-        exe = os.environ.get("ROOMS_CODEX_BIN", "").strip() or (managed if os.path.exists(managed) else "codex")
+        exe = paths.codex_bin(home)
         out = subprocess.run([exe, "app-server", "daemon", "start"], env=dict(os.environ, CODEX_HOME=home),
                              capture_output=True, text=True, timeout=90)
         log(account_name(home), "背景服務不在，開起來了" if out.returncode == 0 else "背景服務開不起來",
@@ -801,8 +799,7 @@ def open_codex(thread_id, name, home, cwd):
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     script = os.path.join(state, f"reopen-{thread_id}.sh")
-    managed = os.path.join(home, "packages", "app-server-daemon", "current", "bin", "codex")
-    exe = os.environ.get("ROOMS_CODEX_BIN", "").strip() or (managed if os.path.exists(managed) else "codex")
+    exe = paths.codex_bin(home)
     with open(script, "w", encoding="utf-8") as fh:
         fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接手 Codex 對話\n"
                  f"cd {shlex.quote(cwd)} || cd ~\n"

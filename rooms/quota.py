@@ -5,25 +5,29 @@
 ROOMS_CLAUDE_HOMES／ROOMS_CODEX_HOMES 裡取的名字優先用。
 
 用量只讀、不叫模型：
-- Claude：拿那個帳號登入檔裡的 token 問 api.anthropic.com/api/oauth/usage。登入檔裡的通行碼大約 8 小時到期，
+- Claude：拿那個帳號登入檔（Linux／WSL 是資料夾裡的 .credentials.json；macOS 存在鑰匙圈，見 _keychain_service）裡的 token 問 api.anthropic.com/api/oauth/usage。登入檔裡的通行碼大約 8 小時到期，
   帳號閒著就不會換新（登入本身沒過期）：到期了先跑一次 `claude auth status` 讓 claude 自己換新，不動登入檔。
 - Codex：開那個帳號的 `codex app-server` 問 account/rateLimits/read。
 結果存在 ~/.cache/agent-rooms/usage.json，所有程式共用（畫面、命令列、轉送程式不會各問各的）；
 Claude 10 分鐘、Codex 5 分鐘內不重問。用量網址查太頻繁會回 429：這時照舊顯示上次查到的數字並註明時間，
 隔 10、20、40… 分鐘（最多 1 小時）再試。token 只在這台機器上用，不印、不存。
 """
-import re
 import fcntl
+import hashlib
+import re
 import json
 import os
 import select
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from rooms import paths
 
 CONFIG = Path(os.environ.get("ROOMS_ACCOUNTS_FILE", "").strip() or os.path.expanduser("~/.config/agent-rooms/accounts.json"))
 WARN = 80            # 預設提醒線（%）：5 小時額度到這裡就提醒先停
@@ -56,7 +60,8 @@ def detect():
                                      ("codex", ".codex", "auth.json", codex_names)):
         for d in [home / base] + sorted(home.glob(base + "-*")):
             real = os.path.realpath(d)
-            if real in seen or not (d / login).is_file():
+            if real in seen or not ((d / login).is_file() or (kind == "claude" and _in_keychain(d))
+                                    or (kind == "codex" and _codex_keyring(d))):
                 continue
             seen.add(real)
             name = names.get(real) or (kind if d.name == base else d.name.lstrip("."))
@@ -123,18 +128,58 @@ def claude_token(home):
         return None
 
 
+def _keychain_service(home):
+    """macOS 上 claude 把登入存在鑰匙圈，不寫 .credentials.json。項目名稱是「Claude Code-credentials」；
+    用 CLAUDE_CONFIG_DIR 指到別的資料夾的帳號，名稱後面多一段「-」加那個資料夾路徑的 sha256 前 8 碼。"""
+    if os.path.realpath(home) == os.path.realpath(os.path.expanduser("~/.claude")):
+        return ["Claude Code-credentials"]
+    names = []
+    for form in (str(home), os.path.expanduser(str(home)), os.path.realpath(home)):
+        name = "Claude Code-credentials-" + hashlib.sha256(form.encode("utf-8")).hexdigest()[:8]
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _security(*args):
+    try:
+        out = subprocess.run(["/usr/bin/security", *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def _in_keychain(home):
+    """這個資料夾的帳號在鑰匙圈裡有登入嗎（只看有沒有這個項目，不讀內容，所以不會跳出授權視窗）。"""
+    return sys.platform == "darwin" and any(_security("find-generic-password", "-s", n) is not None
+                                            for n in _keychain_service(home))
+
+
+def _codex_keyring(home):
+    """Codex 設成把登入存在系統鑰匙圈（cli_auth_credentials_store = "keyring"）時資料夾裡沒有 auth.json。"""
+    try:
+        text = (Path(home) / "config.toml").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return bool(re.search(r'^\s*cli_auth_credentials_store\s*=\s*"(keyring|auto)"', text, re.M))
+
+
 def _claude_creds(home):
-    return json.loads((Path(home) / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]
+    """登入資料裡的 claudeAiOauth。有 .credentials.json 就讀它；macOS 沒有時讀鑰匙圈
+    （第一次讀時 macOS 會問要不要讓 python 讀這個項目，按「永遠允許」）。內容不印、不存。"""
+    path = Path(home) / ".credentials.json"
+    if path.is_file() or sys.platform != "darwin":
+        return json.loads(path.read_text(encoding="utf-8"))["claudeAiOauth"]
+    for name in _keychain_service(home):
+        got = _security("find-generic-password", "-s", name, "-w")
+        if got:
+            return json.loads(got)["claudeAiOauth"]
+    raise OSError("no login")
 
 
 def claude_bin():
-    """claude 執行檔：系統服務的 PATH 常常沒有 ~/.local/bin，所以常見的位置也找。"""
-    import shutil
-    given = os.environ.get("ROOMS_CLAUDE_BIN", "").strip()
-    if given:
-        return given
-    return shutil.which("claude") or next((p for p in (os.path.expanduser("~/.local/bin/claude"), "/usr/local/bin/claude")
-                                           if os.path.exists(p)), None)
+    """claude 執行檔：系統服務的 PATH 常常沒有使用者裝程式的位置，所以常見的位置也找（見 paths.find_bin）。"""
+    return paths.find_bin("claude", "ROOMS_CLAUDE_BIN")
 
 
 def _claude_refresh(home):
@@ -210,10 +255,9 @@ def _claude(home):
 
 
 def _codex(home, timeout=20):
-    if not (Path(home) / "auth.json").is_file():
+    if not (Path(home) / "auth.json").is_file() and not _codex_keyring(home):
         return {"error": "這個帳號沒有登入（找不到登入檔）"}
-    managed = Path(home) / "packages" / "app-server-daemon" / "current" / "bin" / "codex"
-    exe = os.environ.get("ROOMS_CODEX_BIN", "").strip() or (str(managed) if managed.exists() else "codex")
+    exe = paths.codex_bin(home)
     try:
         p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, env=dict(os.environ, CODEX_HOME=home), text=True)

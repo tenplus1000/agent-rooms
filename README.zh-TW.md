@@ -85,7 +85,7 @@ ROOMS_URL = "http://127.0.0.1:8775"
 bin/rooms-dispatch
 ```
 
-要開機就自動跑、掛了自己重開，用 `contrib/rooms-dispatch.service`（systemd 使用者服務，安裝方法寫在檔案開頭）。
+要開機就自動跑、掛了自己重開，Linux／WSL 用 `contrib/rooms-dispatch.service`（systemd 使用者服務），macOS 用 `contrib/agent-rooms.dispatch.plist`（launchd），安裝方法都寫在檔案開頭。兩個都把 Homebrew 的位置加進 PATH；PATH 上找不到 `claude`、`codex` 時，轉送程式也會去常見的安裝位置找（`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、npm／bun 的全域資料夾）。
 
 轉送程式會順便開本機小幫手（`rooms/local.py`），那個埠已經有人在聽就不另外開。它綁 `127.0.0.1:8777`，房間畫面直接連，只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源。Claude、Codex 成員的「開視窗」鈕靠它才會出現；本機有 acc（或判斷層，設 `ROOMS_JUDGMENT_LAYER`）時還會多 acc 鈕和建議。也可以單獨用 `bin/room local`（或 `contrib/rooms-local.service`）跑；設 `ROOMS_LOCAL_PORT=0` 關掉。
 
@@ -157,7 +157,7 @@ bin/room on 工人1                     # 把下線的人叫回來
 - 對話視窗打開就停在最新一則，往上捲才載入更早的；「搜尋」打字就標出這間房所有符合的訊息（Enter 往前、Shift+Enter 往後）。
 - 附件：在畫面任何地方直接貼上截圖，或把檔案拖到底下的輸入列，就附在下一則訊息；agent 用 `room say "…" --file <路徑>` 附檔，收到的人看到的是檔案在這台機器上的路徑。
 - 多選：按住 Ctrl 點房間加選，Ctrl＋拖曳框選；選到的房間可以一起搬、一起刪（要先清空）、一起接上。
-- 左邊的額度欄可以收起來；帳號照自動找到的列出，也可以在上面新增、修改（資料夾、提醒線）、刪除（存在 `~/.config/agent-rooms/accounts.json`，每台機器自己的）。
+- 左邊的額度欄可以收起來；帳號照自動找到的列出，也可以在上面新增、修改（資料夾、提醒線）、刪除（存在 `~/.config/agent-rooms/accounts.json`，每台機器自己的）。macOS 上 Claude 的登入存在鑰匙圈、沒有 `.credentials.json`：額度欄不用設定就找得到這些帳號、從鑰匙圈讀用量（第一次 macOS 會問要不要讓 python 讀「Claude Code-credentials」，按「永遠允許」）。Codex 設成把登入存在鑰匙圈的帳號也找得到。
 - 右邊的小球是登記的本機工具：點開成窄窗、展開成分頁、拖到房間上就接到那間房（房裡的人用 `room tools` 看得到、`room tools --map <代號>` 看程式圖）；有啟動指令的可以在畫面上啟動、停止、重開（要跑 `bin/room local`）。
 - 從 8776 打開的話會先要鑰匙。互動檢查：`python3 tests/ui_check.py`（要有 headless Chrome）。
 

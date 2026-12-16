@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 轉送程式的 macOS launchd 範本（Linux／WSL 用 rooms-dispatch.service）：登入後就跑，掛了自己重開。
+     安裝：把下面三個 /Users/YOU/agent-rooms 改成你的 repo 位置，存成 ~/Library/LaunchAgents/agent-rooms.dispatch.plist，然後
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/agent-rooms.dispatch.plist
+     停掉：launchctl bootout gui/$(id -u)/agent-rooms.dispatch
+     轉送程式會順便開本機小幫手（開視窗、資料夾、額度欄），不用另外裝。
+     第一次查 Claude 額度時 macOS 會問要不要讓 python 讀鑰匙圈裡的「Claude Code-credentials」，按「永遠允許」。 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>agent-rooms.dispatch</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/YOU/agent-rooms/bin/rooms-dispatch</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd 的 PATH 只有系統目錄：加上 Homebrew 與使用者自己的程式位置 -->
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- 重啟只停轉送程式本身：背景 Claude 成員正在跑的那一輪不跟著被砍 -->
+  <key>AbandonProcessGroup</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/agent-rooms/data/dispatch.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/agent-rooms/data/dispatch.log</string>
+</dict>
+</plist>
