@@ -297,3 +297,25 @@ class KeyScan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenFilesTest(unittest.TestCase):
+    @covers("rooms.procs.open_files", os=("wsl", "linux"))
+    def test_proc_lists_a_file_this_test_holds_open(self):
+        import tempfile
+        from rooms import procs
+        for system in ("wsl", "linux"):
+            with simulate(system), tempfile.NamedTemporaryFile() as fh:
+                got = procs.open_files()
+                self.assertIn(os.path.realpath(fh.name), got)
+
+    @covers("rooms.procs.open_files", os="darwin")
+    def test_macos_asks_lsof_and_treats_no_answer_as_unknown(self):
+        from rooms import procs
+        out = "p123\nfcwd\nn/Users/a\nf3\nn/Users/a/.codex/sessions/x.jsonl\np456\nf1\nn/dev/null\n"
+        with simulate("darwin"):
+            with mock.patch.object(procs.subprocess, "run", return_value=mock.Mock(stdout=out, returncode=1)) as run:
+                self.assertEqual(procs.open_files(), {"/Users/a", "/Users/a/.codex/sessions/x.jsonl", "/dev/null"})
+                self.assertEqual(run.call_args[0][0][0], "lsof")
+            with mock.patch.object(procs.subprocess, "run", side_effect=OSError):
+                self.assertIsNone(procs.open_files())                    # 沒有 lsof：不確定，不動檔案

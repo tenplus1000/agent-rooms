@@ -132,3 +132,30 @@ def holding(fragment):
         elif line.startswith("n") and pid and fragment in line:
             found.add(pid)
     return sorted(found)
+
+
+def open_files():
+    """這台機器上程式開著的檔案路徑。Linux／WSL 看 /proc/<pid>/fd，macOS 問 lsof。
+    查不到回 None：呼叫的一方要當作「不確定」，不去動那些檔案。"""
+    if LINUX:
+        got = set()
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                fds = os.listdir(f"/proc/{pid}/fd")
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    got.add(os.readlink(f"/proc/{pid}/fd/{fd}"))
+                except OSError:
+                    pass
+        return got
+    try:
+        out = subprocess.run(["lsof", "-Fn", "-n", "-P"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # lsof 讀不到某些程式時也會回非 0，但其他程式的照樣印出來；什麼都沒印才算查不到
+    names = {line[1:] for line in out.stdout.splitlines() if line.startswith("n/")}
+    return names or None

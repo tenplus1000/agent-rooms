@@ -321,3 +321,92 @@ def restore_codex_creators(path=None):
         with con:
             con.executemany("UPDATE threads SET creator_user_id = ?, creator_account_id = ? WHERE id = ?", rows)
         con.close()
+
+
+# Codex 對話檔開頭的 session_meta 也記著帳號（account_scoped、creator_user_id、creator_account_id），
+# resume 選單照這個篩；只清資料庫不夠，檔案裡也要拿掉。
+META_KEYS = ("account_scoped", "creator_user_id", "creator_account_id")
+
+
+def _open_files():
+    from rooms import procs
+    return procs.open_files()
+
+
+def codex_session_dirs(homes):
+    found = {}
+    for home in homes:
+        for sub in ("sessions", "archived_sessions"):
+            path = os.path.join(home, sub)
+            if os.path.isdir(path):
+                st = os.stat(path)
+                found.setdefault((st.st_dev, st.st_ino), path)
+    return sorted(found.values())
+
+
+def strip_codex_meta(homes, log=print, now=None):
+    """閒置、沒有程式開著的 Codex 對話檔：拿掉 session_meta 裡的帳號欄位。原本那幾行存在 codex-meta-backup/。"""
+    if not codex_enabled():
+        return 0
+    now = now or time.time()
+    seen = _load("codex-meta-seen.json", {})
+    todo = []
+    for root in codex_session_dirs(homes):
+        for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            mark = [st.st_size, st.st_mtime_ns]
+            if seen.get(path) == mark:
+                continue
+            with open(path, "rb") as fh:
+                head = fh.read(262144)
+            if b'"account_scoped"' not in head and b'"creator_account_id"' not in head:
+                seen[path] = mark
+                continue
+            todo.append((path, st))
+    opened = _open_files() if todo else set()
+    changed = 0
+    for path, st in todo:
+        if now - st.st_mtime < IDLE or opened is None or os.path.realpath(path) in opened or path in opened:
+            continue
+        tmp = path + ".meta-strip.tmp"
+        old = []
+        try:
+            with open(path, "rb") as src, open(tmp, "wb") as out:
+                for no, line in enumerate(src, 1):
+                    if b'"session_meta"' in line[:300] and (b'"account_scoped"' in line or b'"creator_account_id"' in line):
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            d = None
+                        if d and d.get("type") == "session_meta" and isinstance(d.get("payload"), dict):
+                            old.append([no, line.decode("utf-8", "replace")])
+                            for k in META_KEYS:
+                                d["payload"].pop(k, None)
+                            line = (json.dumps(d, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                    out.write(line)
+            after = os.stat(path)
+            if not old or (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                os.remove(tmp)
+                continue
+            os.makedirs(os.path.join(STATE_DIR, "codex-meta-backup"), exist_ok=True)
+            with open(os.path.join(STATE_DIR, "codex-meta-backup", f"{os.path.basename(path)}.{int(now)}.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"path": path, "lines": old}, fh, ensure_ascii=False)
+            os.chmod(tmp, st.st_mode & 0o7777)
+            os.replace(tmp, path)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))     # 不改修改時間：resume 選單的順序照舊
+            st = os.stat(path)
+            seen[path] = [st.st_size, st.st_mtime_ns]
+            changed += 1
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    if changed:
+        log("拿掉 Codex 對話檔的帳號欄位", changed, "個檔")
+    _save("codex-meta-seen.json", seen)
+    return changed

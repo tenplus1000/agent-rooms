@@ -137,3 +137,28 @@ class CodexCreatorTest(unittest.TestCase):
             con = sqlite3.connect(db)
             self.assertEqual(con.execute("SELECT creator_account_id FROM threads WHERE id='t2'").fetchone()[0], "acc2")
             con.close()
+
+
+class CodexMetaTest(unittest.TestCase):
+    def test_account_fields_leave_the_session_file_but_not_while_open(self):
+        tmp = tempfile.mkdtemp()
+        home = os.path.join(tmp, "codex")
+        os.makedirs(os.path.join(home, "sessions", "2026", "12"))
+        path = os.path.join(home, "sessions", "2026", "12", "rollout-x.jsonl")
+        meta = {"timestamp": "t", "type": "session_meta", "payload": {"id": "x", "cwd": "/w", "account_scoped": True,
+                                                                     "creator_user_id": "u", "creator_account_id": "a"}}
+        with open(path, "w") as fh:
+            fh.write(json.dumps(meta, separators=(",", ":")) + "\n" + '{"type":"response_item","payload":{}}\n')
+        old = time.time() - 3600
+        os.utime(path, (old, old))
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")):
+            with mock.patch.object(cr, "_open_files", return_value={path}):
+                self.assertEqual(cr.strip_codex_meta([home], log=lambda *a: None), 0)     # 有程式開著：不動
+            with mock.patch.object(cr, "_open_files", return_value=set()):
+                self.assertEqual(cr.strip_codex_meta([home], log=lambda *a: None), 1)
+                self.assertEqual(cr.strip_codex_meta([home], log=lambda *a: None), 0)     # 沒變就不再讀
+        lines = open(path).read().splitlines()
+        payload = json.loads(lines[0])["payload"]
+        self.assertEqual(payload, {"id": "x", "cwd": "/w"})
+        self.assertEqual(lines[1], '{"type":"response_item","payload":{}}')
+        self.assertEqual(int(os.stat(path).st_mtime), int(old))
