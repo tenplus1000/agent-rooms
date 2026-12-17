@@ -711,8 +711,8 @@ function drawOutside() {
     const desk = gl && S.ov.rooms.find(r => r.desk === gl.sid);
     const n = desk ? unread(desk) : 0;
     const chip = el("span", { class: "gchip" + (gl ? "" : " empty") + (S.mode === key ? " on" : ""), "data-global": key, "data-role": kind,
-      title: gl ? `${title}：${nameOf(gl.sid)}・${ROLE_INFO[kind]}` : `${title}：還沒指定・${ROLE_INFO[kind]}` },
-      document.createTextNode(title), el("small", { text: gl ? (nameOf(gl.sid) !== title ? nameOf(gl.sid) : ROLE_KIND[kind]) : "未指定" }),
+      title: `${gl ? nameOf(gl.sid) : "還沒指定"}・職位：${title}（${ROLE_KIND[kind]}：${ROLE_INFO[kind]}）` },
+      document.createTextNode(gl ? nameOf(gl.sid) : "未指定"), el("small", { text: title }),     // 大字是誰、小字是職位
       n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null);
     chip.addEventListener("click", () => { S.mode = S.mode === key ? null : key; if (S.mode) S.sel = null; render(); });
     box.append(chip);
@@ -2582,7 +2582,7 @@ const TOUR_TOPICS = [
   ] },
   { id: "top", name: "上方狀態列", steps: [
     { sel: "#top [data-role]", side: "bottom", title: "維修與常駐：兩個職位鈕",
-      text: "上面這排一直有兩顆職位鈕。<b>維修</b>專門改房間工具本身，房間壞了、訊息送不到時叫醒它；<b>常駐</b>掌握全局、幫你派房，不改程式。兩個都不用待在任何房間，每間房都看得到。鈕上大字是職位，小字是現在由哪個對話擔任；虛線、標「未指定」就是還沒有人當。" },
+      text: "上面這排一直有兩顆職位鈕。<b>維修</b>專門改房間工具本身，房間壞了、訊息送不到時叫醒它；<b>常駐</b>掌握全局、幫你派房，不改程式。兩個都不用待在任何房間，每間房都看得到。鈕上大字是現在擔任的對話名字，小字是職位；虛線、大字寫「未指定」就是還沒有人當。" },
     { sel: "#roombar", demo: { role: "maintainer" }, title: "點開職位鈕",
       text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
     { sel: ".dialog", demo: { role: "maintainer", panel: "rolePick" }, title: "指定：選一個對話",
