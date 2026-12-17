@@ -121,6 +121,7 @@ class TcpWS(WS):
 
 page = [t for t in json.loads(urllib.request.urlopen("http://127.0.0.1:9333/json").read()) if t["type"] == "page"][0]
 ws = TcpWS(page["webSocketDebuggerUrl"])
+ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])   # 系統設了減少動態：導覽換步不播動畫
 ws.cdp("Page.navigate", url=BASE + "/")
 time.sleep(2.5)
 shot_n = [0]
@@ -158,7 +159,7 @@ def drag(a, b, mods=0):
         mouse("mouseMoved", a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10, mods)
         time.sleep(0.03)
     mouse("mouseReleased", *b, mods)
-    time.sleep(1.2)
+    settle(1.2)
 
 
 def type_text(text):
@@ -168,6 +169,37 @@ def type_text(text):
 def key(k):
     ws.cdp("Input.dispatchKeyEvent", type="keyDown", key=k, code=k, windowsVirtualKeyCode={"Enter": 13, "Escape": 27}[k])
     ws.cdp("Input.dispatchKeyEvent", type="keyUp", key=k, code=k, windowsVirtualKeyCode={"Enter": 13, "Escape": 27}[k])
+
+
+# ── 等待：等到畫面真的好了就往下，不寫死秒數（原本的秒數當上限，不會比以前慢）──
+QUIET_JS = """(() => { if (!window.__q) { const q = window.__q = { busy: 0, last: performance.now() };
+  const f = window.fetch; window.fetch = (...a) => { q.busy++; return f(...a).finally(() => { q.busy--; q.last = performance.now(); }); };
+  new MutationObserver(() => { q.last = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
+  return window.__q.busy === 0 && performance.now() - window.__q.last > 100; })()"""
+
+
+def settle(cap=1.5):
+    """沒有請求在跑、畫面 0.1 秒沒變就回來；最多等 cap 秒。"""
+    end = time.monotonic() + max(cap, 0.3)
+    time.sleep(0.05)
+    while time.monotonic() < end:
+        if js(QUIET_JS):
+            return
+        time.sleep(0.03)
+
+
+def sync(cap=4.5):
+    """核心那邊變了：叫頁面馬上重抓一次（不等每 2.5 秒那一輪），再等畫面畫好。"""
+    js("Promise.resolve(typeof refresh === 'function' && refresh()).then(() => 1, () => 1)")
+    settle(cap)
+
+
+def wait_load(cap=8):
+    end = time.monotonic() + cap
+    time.sleep(0.2)
+    while time.monotonic() < end and not js("document.readyState === 'complete' && !!(window.S && S.ov)"):
+        time.sleep(0.05)
+    settle(2)
 
 
 results = []
@@ -180,7 +212,7 @@ def check(name, ok):
 
 try:
     call("POST", f"/api/rooms/{r1}/post", text="@主持甲 我做完第一份了", **{"as": "a2"})   # 打開之後才來的才冒泡泡
-    time.sleep(3)
+    sync()
     shot("初始")
     check("看到兩間房", js("document.querySelectorAll('[data-room]').length") == 2)
     check("有泡泡", js("document.querySelectorAll('.bubble').length") >= 1)
@@ -198,69 +230,69 @@ try:
     check("拖畫面不會反白泡泡的字", js("getSelection().toString()") == "")
     drag((way[1], way[2]), (way[0], way[2]))
     # 點泡泡 → 彈窗
-    click(*center(".bubble .txt")); time.sleep(1.2)
+    click(*center(".bubble .txt")); settle(1.2)
     check("彈窗打開", js("document.querySelectorAll('.win').length") == 1)
     check("彈窗有那則訊息", "我做完第一份了" in (js("document.querySelector('.win .log').innerText") or ""))
     shot("彈窗")
     # 對話視窗底下的輸入框打 @（全形＠也算）：跳出跟底下那欄一樣的名單、蓋在視窗上面、Enter 選人不送出
     js("document.querySelector('.win .wform textarea').focus()")
-    type_text("＠工人"); time.sleep(0.5)
+    type_text("＠工人"); settle(0.5)
     check("對話視窗打＠跳出名單", js("getComputedStyle(document.getElementById('suggest')).display") == "block"
           and "工人" in (js("document.getElementById('suggest').innerText") or ""))
     check("名單在輸入框上方、沒被視窗蓋住", js("""(() => { const b = document.getElementById('suggest').getBoundingClientRect();
         const t = document.querySelector('.win .wform textarea').getBoundingClientRect();
         const top = document.elementFromPoint(b.left + 20, b.top + 10); return b.bottom <= t.top + 1 && !!top.closest('#suggest'); })()"""))
     shot("對話視窗的@名單")
-    key("Enter"); time.sleep(0.3)
+    key("Enter"); settle(0.3)
     got = js("document.querySelector('.win .wform textarea').value")
     check("Enter 選人換成半形 @、沒送出", bool(re.fullmatch(r"@工人\S+ ", got or "")) and js("getComputedStyle(document.getElementById('suggest')).display") == "none")
     js("document.querySelector('.win .wform textarea').value = ''")
     # 搜尋對話：打字標出符合的、跳到最新那則；Esc 先關搜尋再關彈窗
     for t in ("第二份交了", "順便說第一份有改"):
         call("POST", f"/api/rooms/{r1}/post", text=t, **{"as": "a2"})
-    time.sleep(2.5)
-    click(*center(".win header button[title^='搜尋']")); time.sleep(0.4)
+    sync()
+    click(*center(".win header button[title^='搜尋']")); settle(0.4)
     check("搜尋框打開", js("!!document.querySelector('.win .find input')") and js("document.activeElement === document.querySelector('.win .find input')"))
-    type_text("第一份"); time.sleep(0.8)
+    type_text("第一份"); settle(0.8)
     check("搜尋找到兩則", js("document.querySelector('.win .find .n').textContent") == "2/2")
     check("搜尋停在最新那則", "順便說" in (js("document.querySelector('.win .msg.cur').innerText") or ""))
     check("符合的字有標記", js("document.querySelectorAll('.win mark').length") == 2)
-    key("Enter"); time.sleep(0.4)
+    key("Enter"); settle(0.4)
     check("Enter 跳到前一則", js("document.querySelector('.win .find .n').textContent") == "1/2"
           and "我做完第一份了" in (js("document.querySelector('.win .msg.cur').innerText") or ""))
     shot("搜尋")
-    key("Escape"); time.sleep(0.5)
+    key("Escape"); settle(0.5)
     check("Esc 先關搜尋", js("document.querySelectorAll('.win').length") == 1 and not js("!!document.querySelector('.win .find')")
           and js("document.querySelectorAll('.win mark').length") == 0)
-    key("Escape"); time.sleep(0.8)
+    key("Escape"); settle(0.8)
     check("Esc 關彈窗", js("document.querySelectorAll('.win').length") == 0)
     # 選房間 → 輸入框送到那間
     top = js(f"""(() => {{ const g = document.querySelector('[data-room="{r1}"]'); const ps = g.querySelectorAll('polygon'); const p = ps[ps.length - 1];
         const b = p.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height * 0.3]; }})()""")
-    click(*top); time.sleep(0.8)
+    click(*top); settle(0.8)
     check("選了房間，送到顯示專案甲", "專案甲" in js("document.getElementById('targetName').textContent"))
     check("房間操作列出現", js("getComputedStyle(document.getElementById('roombar')).display") == "flex")
     js("document.getElementById('input').focus()")
-    type_text("@工人B 你接第二份"); key("Enter"); time.sleep(1.5)
+    type_text("@工人B 你接第二份"); key("Enter"); settle(1.5)
     hist = call("GET", f"/api/rooms/{r1}/history", since=0)
     check("訊息送進專案甲、叫醒工人B", any(e.get("text") == "@工人B 你接第二份" and "a3" in e.get("wake", []) for e in hist))
     shot("選房送出")
     # 成員的帳號：轉送程式回報了就顯示帳號名（滑鼠提示、點成員的面板），不只寫 Claude／Codex
-    call("POST", "/api/accounts", accounts={"a3": "claude2"}); time.sleep(3)
+    call("POST", "/api/accounts", accounts={"a3": "claude2"}); sync()
     check("圓點提示寫帳號名", "claude2" in (js("[...document.querySelectorAll('[data-session=\"a3\"] title')].map(t => t.textContent).join(' ')") or ""))
-    js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); time.sleep(0.3)
+    js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
     check("點成員的面板也寫帳號名", "claude2" in (js("document.querySelector('.pop .name').textContent") or ""))
-    key("Escape"); time.sleep(0.2)
+    key("Escape"); settle(0.2)
     # 視窗開著就畫綠（線上）：轉送程式回報哪些對話有視窗，Codex、背景成員不用自己來聽房間
     state = lambda sid: js(f"stateOf(S.ov.rooms.flatMap(r => r.members).find(m => m.session === '{sid}'))[0]")
     before = state("a3")
-    call("POST", "/api/windows", sessions=["a3"]); time.sleep(4.5)
+    call("POST", "/api/windows", sessions=["a3"]); sync()
     check("視窗開著畫成線上（綠）", before != "線上" and state("a3") == "線上")
     shot("視窗開著是綠的")
-    call("POST", "/api/windows", sessions=[]); time.sleep(4.5)
+    call("POST", "/api/windows", sessions=[]); sync()
     check("視窗關了就不是線上", state("a3") != "線上")
     js("document.getElementById('input').focus()")
-    type_text("＠工人B 全形也叫得到"); key("Enter"); time.sleep(1.5)
+    type_text("＠工人B 全形也叫得到"); key("Enter"); settle(1.5)
     hist = call("GET", f"/api/rooms/{r1}/history", since=0)
     check("全形＠送出也點名、叫醒工人B", any(e.get("text") == "＠工人B 全形也叫得到" and "a3" in e.get("wake", []) for e in hist))
     # 拖點換房：工人A 拖到專案乙
@@ -271,22 +303,22 @@ try:
     ov = call("GET", "/api/overview")
     check("工人A 拖進專案乙", next(x for x in ov["agents"] if x["session"] == "a2")["room_id"] == r2)
     # 拖到主持位置：工人B 當專案甲的主持
-    time.sleep(1.5)
+    settle(1.5)
     a = center('[data-session="a3"] circle')
     seat = center(f'[data-seat="{r1}"]')
     drag(a, seat)
     ov = call("GET", "/api/overview")
     check("工人B 當專案甲主持", next(r for r in ov["rooms"] if r["room_id"] == r1)["owner"] == "a3")
     # 散客拖進專案乙
-    time.sleep(1.5)
+    settle(1.5)
     drag(center('#outside [data-session="a4"]'), b2)
     ov = call("GET", "/api/overview")
     check("外面的散客拖進專案乙", next(x for x in ov["agents"] if x["session"] == "a4")["room_id"] == r2)
     shot("拖拉後")
     # 點常駐 → 模式；送出 → 專屬管道
-    click(*center('#outside [data-global="r"]')); time.sleep(0.8)
+    click(*center('#outside [data-global="r"]')); settle(0.8)
     check("點總管進入常駐模式", "總管" in js("document.getElementById('targetName').textContent"))
-    js("document.getElementById('input').focus()"); type_text("今天先做哪一件？"); key("Enter"); time.sleep(1.8)
+    js("document.getElementById('input').focus()"); type_text("今天先做哪一件？"); key("Enter"); settle(1.8)
     desk = next(r for r in call("GET", "/api/overview")["rooms"] if r.get("desk") == "r")
     check("訊息進總管的專屬管道且叫醒它", any(e.get("text") == "今天先做哪一件？" and e.get("wake") == ["r"]
                                      for e in call("GET", f"/api/rooms/{desk['room_id']}/history", since=0)))
@@ -294,47 +326,47 @@ try:
     check("送出後打開跟總管的對話視窗", "總管" in (js("document.querySelector('.win header .t') && document.querySelector('.win header .t').textContent") or "")
           or "管家" in (js("document.querySelector('.win header .t') && document.querySelector('.win header .t').textContent") or ""))
     call("POST", f"/api/rooms/{desk['room_id']}/post", text="先做專案甲", **{"as": "r"})
-    key("Escape"); time.sleep(3.2)
+    key("Escape"); sync()
     check("總管回話時六角形旁冒泡泡", "先做專案甲" in (js("[...document.querySelectorAll('.bubble')].map(b => b.innerText).join('|')") or ""))
     shot("常駐模式")
-    key("Escape"); time.sleep(0.5)
-    click(*center('#outside [data-global="r"]')); time.sleep(0.8)
+    key("Escape"); settle(0.5)
+    click(*center('#outside [data-global="r"]')); settle(0.8)
     check("再點一次離開模式", "沒選房間" in js("document.getElementById('targetName').textContent"))
     # @ 別房的人：記在對方的房
-    js("document.getElementById('input').focus()"); type_text("@工人A 那份怎麼樣"); key("Enter"); time.sleep(1.5)
+    js("document.getElementById('input').focus()"); type_text("@工人A 那份怎麼樣"); key("Enter"); settle(1.5)
     check("@ 別房的人記在對方房（專案乙）", any("〔從" in (e.get("text") or "") and "@工人A 那份怎麼樣" in e.get("text", "")
                                           for e in call("GET", f"/api/rooms/{r2}/history", since=0)))
     # 開房間（自製對話框）
-    click(*center("#newRoom")); time.sleep(0.6)
+    click(*center("#newRoom")); settle(0.6)
     check("開房間是自製對話框", js("document.querySelectorAll('.layer .dialog').length") == 1)
-    type_text("專案丙"); key("Enter"); time.sleep(1.8)
+    type_text("專案丙"); key("Enter"); settle(1.8)
     check("開好專案丙", any(r["name"] == "專案丙" for r in call("GET", "/api/overview")["rooms"]))
     shot("開房後")
     # 刪房（空房）：自製確認框
     r3 = next(r["room_id"] for r in call("GET", "/api/overview")["rooms"] if r["name"] == "專案丙")
-    js("document.getElementById('roombar').querySelector('.danger').click()"); time.sleep(0.6)
+    js("document.getElementById('roombar').querySelector('.danger').click()"); settle(0.6)
     check("刪房要確認", "刪掉 專案丙" in (js("document.querySelector('.dialog h3') && document.querySelector('.dialog h3').textContent") or ""))
-    js("[...document.querySelectorAll('.dialog button')].pop().click()"); time.sleep(1.8)
+    js("[...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.8)
     check("專案丙刪掉了", not any(r["room_id"] == r3 for r in call("GET", "/api/overview")["rooms"]))
     # 房號重複使用：瀏覽器記著舊房看到第 999 則，同號的新房有新訊息照樣要冒泡
     js(f"seenSeq[{json.dumps(r3)}] = 999; hiddenSeq[{json.dumps(r3)}] = 999; roomBorn[{json.dumps(r3)}] = '2000-01-01T00:00:00+00:00'")
     again = call("POST", "/api/rooms", name="同號新房")["room_id"]
     call("POST", "/api/register", session="z9", kind="claude", name="新來的")
     call("POST", "/api/move", session="z9", room_id=again)
-    time.sleep(3)
-    call("POST", f"/api/rooms/{again}/post", text="同號新房的第一句", **{"as": "z9"}); time.sleep(3)
+    sync()
+    call("POST", f"/api/rooms/{again}/post", text="同號新房的第一句", **{"as": "z9"}); sync()
     check("房號重複使用：開到同一號", again == r3)
     check("房號重複使用：新訊息照樣冒泡", "同號新房的第一句" in (js("[...document.querySelectorAll('.bubble')].map(b => b.innerText).join('|')") or ""))
     call("POST", "/api/move", session="z9", room_id=None)
     call("POST", f"/api/rooms/{again}/delete")
-    time.sleep(1.5)
+    settle(1.5)
     # 泡泡收起：再來一則訊息 → 泡泡 ✕ → 不見；選房「看對話」叫回來
-    call("POST", f"/api/rooms/{r2}/post", text="乙這邊有個問題", **{"as": "a2"}); time.sleep(3)
+    call("POST", f"/api/rooms/{r2}/post", text="乙這邊有個問題", **{"as": "a2"}); sync()
     n = js("document.querySelectorAll('.bubble').length")
-    js("document.querySelector('.bubble .x').click()"); time.sleep(0.8)
+    js("document.querySelector('.bubble .x').click()"); settle(0.8)
     check("泡泡 ✕ 收起", js("document.querySelectorAll('.bubble').length") == n - 1)
     # 慢慢拖房間（中間會碰到每 2.5 秒的重畫）：途中不能彈回去，放下後畫面位置要等於存下的位置
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.5)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.5)
 
     def room_transform(rid):
         return js("document.querySelector('[data-room=" + json.dumps(rid) + "]').getAttribute('transform')")
@@ -344,22 +376,22 @@ try:
     mouse("mouseMoved", *lab); mouse("mousePressed", *lab)
     jumped = False
     for step in range(1, 31):
-        mouse("mouseMoved", lab[0] + step * 4, lab[1] + step * 2); time.sleep(0.11)
+        mouse("mouseMoved", lab[0] + step * 4, lab[1] + step * 2); time.sleep(0.11)   # 慢慢拖、跨過一次 2.5 秒的更新：真的要花時間
         if step > 3 and room_transform(r2) == before:
             jumped = True
-    mouse("mouseReleased", lab[0] + 120, lab[1] + 60); time.sleep(3.2)
+    mouse("mouseReleased", lab[0] + 120, lab[1] + 60); sync()
     check("拖房間途中沒有彈回原位", not jumped)
     pos = next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2)["pos"]
     shown = [float(v) for v in room_transform(r2)[len("translate("):-1].split(",")]
     check("放下後畫面位置＝存下的位置", all(abs(a - b) < 0.6 for a, b in zip(shown, pos)))
     # 縮放、平移
     k0 = js("S.view.k")
-    ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=700, y=450, deltaX=0, deltaY=-300); time.sleep(0.4)
+    ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=700, y=450, deltaX=0, deltaY=-300); settle(0.4)
     check("滾輪放大", js("S.view.k") > k0)
     x0 = js("S.view.x"); drag([1300, 800], [1100, 700])
     check("拖空白處平移", abs(js("S.view.x") - x0 - (-200)) < 5)
     # 主持拖離 ★：卸任（先按「全部看得到」，剛才放大平移後房間可能在畫面外）
-    js("Object.keys(S.wins).forEach(closeWin); document.getElementById('fit').click()"); time.sleep(1.5)
+    js("Object.keys(S.wins).forEach(closeWin); document.getElementById('fit').click()"); settle(1.5)
     seat_dot = center('[data-room="%s"] [data-session="a3"] circle' % r1)
     floor = js(f"""(() => {{ const g = document.querySelector('[data-room="{r1}"]'); const p = g.querySelectorAll('polygon')[0];
         const b = p.getBoundingClientRect(); return [b.left + b.width * 0.3, b.top + b.height * 0.35]; }})()""")
@@ -367,13 +399,13 @@ try:
     ov = call("GET", "/api/overview")
     check("主持拖離 ★ 就卸任", next(r for r in ov["rooms"] if r["room_id"] == r1)["owner"] == "user")
     # 專屬管道的對話叫得回來：點總管 → 看對話
-    click(*center('#outside [data-global="r"]')); time.sleep(0.8)
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '看對話').click()"); time.sleep(1.5)
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '看對話').click()"); settle(1.5)
     check("常駐模式按「看對話」叫回對話", "今天先做哪一件？" in (js("[...document.querySelectorAll('.win .log')].map(l => l.innerText).join('|')") or ""))
     check("常駐、維修、沒進房的都在狀態列", js("document.querySelectorAll('#outside .gchip').length") == 2)
     # @ 名單：列出全部的人（包含別房的、下線的、沒進房的），可以捲動
     js("document.getElementById('input').value=''; document.getElementById('input').focus()")
-    type_text("@"); js("onInput()"); time.sleep(0.4)
+    type_text("@"); js("onInput()"); settle(0.4)
     names = js("[...document.querySelectorAll('#suggest div')].map(d => d.firstChild.textContent)") or []
     check("@ 名單有全部的人", all("@" + n in names for n in ("全部", "主持甲", "工人A", "工人B", "散客", "總管", "維修")))
     key("Escape"); js("document.getElementById('input').value=''")
@@ -381,11 +413,11 @@ try:
     def bar_buttons():
         return js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent)") or []
     def press(text):
-        js(f"[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '{text}').click()"); time.sleep(0.6)
+        js(f"[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '{text}').click()"); settle(0.6)
     def dialog_ok():
-        js("document.querySelector('.dialog .row button:last-child').click()"); time.sleep(1.5)
-    js("Object.keys(S.wins).forEach(closeWin); S.mode = null; render()"); time.sleep(0.3)
-    click(*center('#outside [data-global="m"]')); time.sleep(0.6)
+        js("document.querySelector('.dialog .row button:last-child').click()"); settle(1.5)
+    js("Object.keys(S.wins).forEach(closeWin); S.mode = null; render()"); settle(0.3)
+    click(*center('#outside [data-global="m"]')); settle(0.6)
     check("維修鈕有看對話、改職位、改名、卸任", all(t in bar_buttons() for t in ("看對話", "改職位", "改名", "卸任")))
     shot("職位-有人當點開")
     press("卸任")
@@ -396,17 +428,17 @@ try:
     check("卸任後沒有維修、名字改回來", "m" not in ov["globals"] and next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
     check("沒人當的職位鈕還在、標未指定", js("!!document.querySelector('#outside .gchip.empty[data-role=\"maintainer\"]')") and
           "未指定" in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or ""))
-    time.sleep(3.2)                                           # 卸任後停在這個職位鈕上，等畫面更新
+    sync()                                           # 卸任後停在這個職位鈕上，等畫面更新
     shot("職位-未指定點開")
     check("沒人當時：指定、改職位，沒有看對話和改名", "指定" in bar_buttons() and "改職位" in bar_buttons() and not {"看對話", "改名"} & set(bar_buttons()))
     press("改職位")
     js("(() => { const f = document.querySelector('.dialog input'); f.value = '工具人'; })()"); dialog_ok()
     check("沒人當也能改職位名稱", call("GET", "/api/overview")["role_titles"]["maintainer"] == "工具人")
-    time.sleep(3.2)
+    sync()
     check("職位鈕顯示新名稱", "工具人" in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or ""))
     press("指定")
     check("指定視窗寫了怎麼讓對話出現在清單", "終端機輸入 claude" in (js("document.querySelector('.dialog').innerText") or ""))
-    js("[...document.querySelectorAll('.dialog .pick div')].find(d => d.textContent.startsWith('修房')).click()"); time.sleep(0.2)
+    js("[...document.querySelectorAll('.dialog .pick div')].find(d => d.textContent.startsWith('修房')).click()"); settle(0.2)
     shot("職位-指定選對話")
     dialog_ok()
     shot("職位-指定確認")
@@ -415,26 +447,26 @@ try:
     ov = call("GET", "/api/overview")
     check("從畫面指定：當上、職位叫工具人、名字不變", ov["globals"].get("m", {}).get("alias") == "工具人" and
           next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
-    time.sleep(3.2)
+    sync()
     check("職位鈕同時顯示職位和名字", all(t in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or "") for t in ("工具人", "修房")))
     shot("職位鈕")
-    call("POST", "/api/role_title", kind="maintainer", title="維修"); time.sleep(3.2)
+    call("POST", "/api/role_title", kind="maintainer", title="維修"); sync()
     ov = call("GET", "/api/overview")
     check("改職位只改叫法、名字不動", ov["globals"]["m"]["alias"] == "維修" and next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
     js("S.mode = null; render()")
     # Shift＋左鍵選兩間，拖其中一間整組一起搬
-    js("Object.keys(S.wins).forEach(closeWin); S.mode = null; document.getElementById('fit').click()"); time.sleep(1.5)
+    js("Object.keys(S.wins).forEach(closeWin); S.mode = null; document.getElementById('fit').click()"); settle(1.5)
     def top_of(rid):
         return js(f"""(() => {{ const g = document.querySelector('[data-room="{rid}"]'); const ps = g.querySelectorAll('polygon'); const p = ps[ps.length - 1];
             const b = p.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height * 0.3]; }})()""")
     pos0 = {rid: js(f"roomPos(S.ov.rooms.find(r => r.room_id === '{rid}'), rooms().findIndex(r => r.room_id === '{rid}'))") for rid in (r1, r2)}
-    t1 = top_of(r1); mouse("mouseMoved", *t1, 8); mouse("mousePressed", *t1, 8); mouse("mouseReleased", *t1, 8); time.sleep(0.5)
+    t1 = top_of(r1); mouse("mouseMoved", *t1, 8); mouse("mousePressed", *t1, 8); mouse("mouseReleased", *t1, 8); settle(0.5)
     check("Shift 點一間：加進多選", js("S.multi.size") == 0 and js("S.sel") == r1 or js("S.multi.has('%s')" % r1))
-    t2 = top_of(r2); drag(t2, [t2[0] + 80, t2[1] + 40], 8); time.sleep(2.5)
+    t2 = top_of(r2); drag(t2, [t2[0] + 80, t2[1] + 40], 8); sync()
     pos1 = {r["room_id"]: r.get("pos") for r in call("GET", "/api/overview")["rooms"]}
     moved = [round(pos1[rid][0] - pos0[rid][0]) for rid in (r1, r2)] + [round(pos1[rid][1] - pos0[rid][1]) for rid in (r1, r2)]
     check("Shift 選兩間一起拖", moved[0] == moved[1] != 0 and moved[2] == moved[3] != 0)
-    click(1300, 720); time.sleep(0.5)
+    click(1300, 720); settle(0.5)
     check("點空白處取消多選", js("S.multi.size") == 0)
     # 拖到別間旁邊會吸上去：兩間接上、共用白板（各自只改自己的）
     call("PUT", f"/api/rooms/{r1}/whiteboard", text="甲的規矩")
@@ -442,20 +474,20 @@ try:
     p2 = next(r for r in ov["rooms"] if r["room_id"] == r2)["pos"]
     kk = js("S.view.k"); a = center(f'[data-room="{r2}"] polygon[style*="pointer"]')
     want = [p1[0] + 150 * 0.866 + 25, p1[1] + 75 - 20]                        # 差一點點也會吸過去
-    drag(a, [a[0] + (want[0] - p2[0]) * kk, a[1] + (want[1] - p2[1]) * kk]); time.sleep(1.5)
+    drag(a, [a[0] + (want[0] - p2[0]) * kk, a[1] + (want[1] - p2[1]) * kk]); sync()
     ov = call("GET", "/api/overview")
     check("拖近就吸上去、兩間接上", r2 in next(r for r in ov["rooms"] if r["room_id"] == r1).get("neighbors", {}))
     check("接上的房標出共用白板", js(f"!!document.querySelector('[data-linked=\"{r2}\"]')"))
     shot("吸上去的兩間")
-    js("showBoard('%s'), 0" % r2); time.sleep(0.8)
+    js("showBoard('%s'), 0" % r2); settle(0.8)
     check("白板框列出隔壁的白板", "甲的規矩" in (js("document.querySelector('.dialog .board-near') && document.querySelector('.dialog .board-near').innerText") or ""))
     shot("接上的房")
-    key("Escape"); time.sleep(0.4)
+    key("Escape"); settle(0.4)
     # 下線的人：狀態列有「下線 N」，打開整理、收起來
     call("POST", "/api/register", session="a5", kind="codex", name="閒人")
-    call("POST", "/api/off", session="a5", on=1); time.sleep(3.2)
+    call("POST", "/api/off", session="a5", on=1); sync()
     check("狀態列出現下線整理", "下線" in (js("document.querySelector('[data-tidy]') && document.querySelector('[data-tidy]').textContent") or ""))
-    click(*center('[data-tidy]')); time.sleep(0.6)
+    click(*center('[data-tidy]')); settle(0.6)
     check("整理區列出閒人", js("!!document.querySelector('.tidy-pop [data-session=\"a5\"]')"))
     # 判官建議收起：畫面上排在最上面、寫出依據（判官的結果在測試裡直接塞進總覽）
     js("S.ov.agents.find(a => a.session === 'a5').shelve_hint = {suggest: true, done: 0.9, pending: 0.1, why: '交件了'}; S.tidyFill()")
@@ -465,30 +497,30 @@ try:
     check("整理區更新時不跳回最上面", js("document.querySelector('.tidy-list').scrollTop") > 0)
     js("document.getElementById('short').remove()")
     # 搜尋、篩選：打字只留符合的，打字中更新也不會把輸入框洗掉
-    js("{ const i = document.querySelector('.tidy-tools input'); i.focus() }"); type_text("沒這個人"); time.sleep(0.4)
+    js("{ const i = document.querySelector('.tidy-tools input'); i.focus() }"); type_text("沒這個人"); settle(0.4)
     check("下線搜尋：不符合就不列", not js("!!document.querySelector('.tidy-pop [data-session=\"a5\"]')") and "符合 0" in (js("document.querySelector('.tidy-pop').innerText") or ""))
     js("S.tidyFill()")
     check("下線搜尋：更新時輸入框還在、字還在", js("document.activeElement === document.querySelector('.tidy-tools input')") and js("document.querySelector('.tidy-tools input').value") == "沒這個人")
-    js("{ const i = document.querySelector('.tidy-tools input'); i.value = '閒'; i.dispatchEvent(new Event('input')) }"); time.sleep(0.3)
+    js("{ const i = document.querySelector('.tidy-tools input'); i.value = '閒'; i.dispatchEvent(new Event('input')) }"); settle(0.3)
     check("下線搜尋：名字找得到", js("!!document.querySelector('.tidy-pop [data-session=\"a5\"]')"))
-    js("{ const k = document.querySelectorAll('.tidy-tools select')[0]; k.value = 'claude'; k.dispatchEvent(new Event('change')) }"); time.sleep(0.3)
+    js("{ const k = document.querySelectorAll('.tidy-tools select')[0]; k.value = 'claude'; k.dispatchEvent(new Event('change')) }"); settle(0.3)
     check("下線篩選：只看 Claude 時 Codex 的閒人不列", not js("!!document.querySelector('.tidy-pop [data-session=\"a5\"]')"))
-    js("{ const k = document.querySelectorAll('.tidy-tools select')[0]; k.value = 'all'; k.dispatchEvent(new Event('change')); const i = document.querySelector('.tidy-tools input'); i.value = ''; i.dispatchEvent(new Event('input')) }"); time.sleep(0.3)
+    js("{ const k = document.querySelectorAll('.tidy-tools select')[0]; k.value = 'all'; k.dispatchEvent(new Event('change')); const i = document.querySelector('.tidy-tools input'); i.value = ''; i.dispatchEvent(new Event('input')) }"); settle(0.3)
     shot("下線整理")
-    js("[...document.querySelectorAll('.tidy-pop [data-session=\"a5\"] button')].find(b => b.textContent === '收起來').click()"); time.sleep(1.5)
+    js("[...document.querySelectorAll('.tidy-pop [data-session=\"a5\"] button')].find(b => b.textContent === '收起來').click()"); settle(1.5)
     check("收起來", next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a5")["shelved"])
-    key("Escape"); time.sleep(0.4)
+    key("Escape"); settle(0.4)
     # 房裡的人全部下線：跳確認框，按了就移出並刪房
     for m in call("GET", f"/api/rooms/{r2}")["members"]:
         call("POST", "/api/off", session=m["session"], on=1)
-    time.sleep(3.2)
+    sync()
     check("全部下線就跳確認框", "都下線了" in (js("document.querySelector('.dialog h3') && document.querySelector('.dialog h3').textContent") or ""))
     shot("全部下線確認框")
-    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '移出並刪房').click()"); time.sleep(1.8)
+    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '移出並刪房').click()"); settle(1.8)
     check("確認後移出並刪房", all(r["room_id"] != r2 for r in call("GET", "/api/overview")["rooms"]))
-    js("showBoard('%s'), 0" % r1); time.sleep(0.8)
+    js("showBoard('%s'), 0" % r1); settle(0.8)
     check("白板框可以編輯", js("!!document.querySelector('.dialog textarea.board-edit')"))
-    js("document.querySelector('.dialog textarea').value = '規矩：先讀再做'; [...document.querySelectorAll('.dialog button')].pop().click()"); time.sleep(1.2)
+    js("document.querySelector('.dialog textarea').value = '規矩：先讀再做'; [...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.2)
     check("白板存檔寫回核心", call("GET", "/api/rooms/%s/whiteboard" % r1) == "規矩：先讀再做")
     # 長的對話：打開就停在最新那則，更早的往上捲才拿
     # 內容照一般工作房會出現的對話編（截圖會被拿來看，不要放「灌水」這種字）：主持派工、成員回報、互相確認
@@ -502,71 +534,71 @@ try:
         who, text = lines[k % len(lines)]
         call("POST", f"/api/rooms/{r1}/post", text=text.format(n=k // len(lines) + 1), **{"as": who if who in here else "user"})
     last = lines[319 % len(lines)][1].format(n=319 // len(lines) + 1)
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
-    t0 = time.time(); js(f"openWin('{r1}')"); time.sleep(1.2)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
+    t0 = time.time(); js(f"openWin('{r1}')"); settle(1.2)
     check("長對話打開就在最下面", last in (js("document.querySelector('.win .log').lastElementChild.innerText") or "")
           and js("(() => { const l = document.querySelector('.win .log'); return l.scrollTop + l.clientHeight >= l.scrollHeight - 5; })()"))
     check("上面有更早的紀錄可以拿", "更早的紀錄" in (js("document.querySelector('.win .older') && document.querySelector('.win .older').textContent") or ""))
-    js("document.querySelector('.win .log').scrollTop = 0"); time.sleep(1.5)
+    js("document.querySelector('.win .log').scrollTop = 0"); settle(1.5)
     check("捲到頂就補更早的", js("document.querySelectorAll('.win .log .msg').length") > 160)
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
 
     # 附件：貼上的截圖跟訊息一起送，對話視窗裡看得到縮圖
     js(f"S.sel = '{r1}'; S.mode = null; render()")
     js("addFiles([new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0))], 'image.png', {type: 'image/png'})])")
-    time.sleep(0.4)
+    settle(0.4)
     check("貼上的截圖先列在輸入框上方", js("document.querySelectorAll('#attach .chip img').length") == 1)
-    js("document.getElementById('input').value = '看這張'; send()"); time.sleep(2)
+    js("document.getElementById('input').value = '看這張'; send()"); sync()
     hist = call("GET", f"/api/rooms/{r1}/history", before=10**9)
     check("截圖跟訊息一起送出", any(e.get("files") and e.get("text") == "看這張" for e in hist))
-    js(f"openWin('{r1}')"); time.sleep(1.5)
+    js(f"openWin('{r1}')"); settle(1.5)
     check("對話視窗裡有縮圖", js("(() => { const i = document.querySelector('.win .msg .att img'); return !!i && i.complete && i.naturalWidth > 0; })()"))
     shot("附件")
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
 
     # 多選：Ctrl＋點加選、Ctrl＋拖框選；選好的可以接在一起、一起刪
     ra = call("POST", "/api/rooms", name="多選甲")["room_id"]
     rb = call("POST", "/api/rooms", name="多選乙")["room_id"]
     call("POST", f"/api/rooms/{ra}/pos", x=1400, y=80); call("POST", f"/api/rooms/{rb}/pos", x=1900, y=80)
-    js("setMulti([])"); time.sleep(2.6); js("fitAll()"); time.sleep(0.6)
+    js("setMulti([])"); sync(); js("fitAll()"); settle(0.6)
     pa, pb = (js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{x}"] polygon:last-of-type').getBoundingClientRect();
         return [b.left + b.width / 2, b.top + b.height / 2]; }})()""") for x in (ra, rb))
-    mouse("mousePressed", *pa, 2); mouse("mouseReleased", *pa, 2); time.sleep(0.4)
-    mouse("mousePressed", *pb, 2); mouse("mouseReleased", *pb, 2); time.sleep(0.6)
+    mouse("mousePressed", *pa, 2); mouse("mouseReleased", *pa, 2); settle(0.4)
+    mouse("mousePressed", *pb, 2); mouse("mouseReleased", *pb, 2); settle(0.6)
     check("Ctrl＋點加選兩間", sorted(js("[...S.multi]") or []) == sorted([ra, rb]))
-    js("setMulti([])"); time.sleep(0.4)
+    js("setMulti([])"); settle(0.4)
     # 從兩間房外圍的空白處框（起點要落在空白的舞台上，不能點在房間或上方工具列）
     lo = (min(pa[0], pb[0]) - 60, max(60, min(pa[1], pb[1]) - 60)); hi = (max(pa[0], pb[0]) + 60, max(pa[1], pb[1]) + 60)
-    drag(lo, hi, 2); time.sleep(0.6)
+    drag(lo, hi, 2); settle(0.6)
     check("Ctrl＋拖框選", {ra, rb} <= set(js("[...S.multi]") or []))
-    js(f"setMulti(['{ra}', '{rb}'])"); time.sleep(0.4)
+    js(f"setMulti(['{ra}', '{rb}'])"); settle(0.4)
     shot("多選")
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '接在一起').click()"); time.sleep(2.5)
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '接在一起').click()"); sync()
     check("接在一起就共用白板", rb in (call("GET", f"/api/rooms/{ra}/neighbors") and [n["room_id"] for n in call("GET", f"/api/rooms/{ra}/neighbors")]))
     # 只選一間，按「連同相連的」：整串接在一起的房都選起來（用真的滑鼠點）
-    js("setMulti([])"); time.sleep(2.6)
+    js("setMulti([])"); sync()
     pa = js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{ra}"] polygon:last-of-type').getBoundingClientRect();
         return [b.left + b.width / 2, b.top + b.height / 2]; }})()""")
-    click(*pa); time.sleep(0.6)
+    click(*pa); settle(0.6)
     check("點一間：選了那一間", js("S.sel") == ra)
     shot("相連前")
     btn = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent === '連同相連的');
         if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()""")
     check("有「連同相連的」", bool(btn))
     if btn:
-        click(*btn); time.sleep(0.8)
+        click(*btn); settle(0.8)
         shot("相連後")
         check("按「連同相連的」選起整組", sorted(js("[...S.multi]") or []) == sorted([ra, rb]))
     # 工具把關：一顆按鈕，點開才是關／觀察／開
-    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); time.sleep(0.5)
+    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); settle(0.5)
     gb = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')); return b && b.textContent; })()""")
     check("工具把關是一顆按鈕、寫出現在的模式", gb == "工具把關：關 ▾")
     order = js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent.split('：')[0])")
     check("按鈕順序：看對話、改名…工具把關、隱藏▾、刪除", order and order[:2] == ["看對話", "改名"] and order[-4:] == ["工具把關", "隱藏", "▾", "刪除"])
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')).click()"); time.sleep(0.4)
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')).click()"); settle(0.4)
     check("點開工具把關有三個選項", js("document.querySelectorAll('.menu-pop button').length") == 3)
     shot("工具把關")
-    js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.startsWith('觀察')).click()"); time.sleep(1.5)
+    js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.startsWith('觀察')).click()"); settle(1.5)
     check("選觀察就切過去", next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == ra).get("gate") == "observe")
     call("POST", f"/api/rooms/{ra}/gate", mode="off")
     # 隱藏只是不畫（照常運作）；暫停另外分；隱藏列表上面運作中、下面暫停中
@@ -575,105 +607,105 @@ try:
     group = lambda: js(f"""(() => {{ let g = null; for (const n of document.querySelectorAll('.hid-list > *')) {{
         if (n.classList.contains('hid-h')) g = n.textContent.split('（')[0];
         if (n.dataset && n.dataset.hiddenRoom === '{ra}') return g; }} return null; }})()""")
-    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); time.sleep(0.4)
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '隱藏').click()"); time.sleep(2.8)
+    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); settle(0.4)
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '隱藏').click()"); sync()
     check("隱藏後圖上不畫", not js(f"!!document.querySelector('#svg [data-room=\"{ra}\"]')"))
     check("隱藏記在核心、沒有暫停", bool(room().get("hidden")) and not room().get("paused"))
     check("左上寫出隱藏的房間數", "隱藏的房間 1" in (js("document.getElementById('hiddenRooms').textContent") or ""))
-    click(*center("#hiddenRooms")); time.sleep(0.6)
+    click(*center("#hiddenRooms")); settle(0.6)
     check("隱藏的房間選單列出那間", js(f"!!document.querySelector('[data-hidden-room=\"{ra}\"]')"))
     check("選單裡是那間房的縮圖（同一套畫法）", js("document.querySelectorAll('[data-hidden-room=" + json.dumps(ra) + "] .hid-thumb polygon').length") >= 5)
     check("照常運作的排在上面那組", group() == "照常運作")
-    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.4)
+    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.4)
     check("上面那組的操作：看對話、改名、工具把關、暫停▾、刪除", acts() == ["看對話", "改名", "工具把關", "暫停", "▾", "刪除"])
     shot("隱藏的房間（運作中）")
-    js("[...document.querySelectorAll('.hid-acts button')].find(b => b.textContent === '暫停').click()"); time.sleep(2.8)
+    js("[...document.querySelectorAll('.hid-acts button')].find(b => b.textContent === '暫停').click()"); sync()
     check("按暫停：核心記成暫停、還隱藏著", room().get("paused") and room().get("hidden"))
     check("暫停的移到下面那組", group() == "暫停中")
     check("下面那組的操作是啟用▾", "啟用" in (acts() or []))
     shot("隱藏的房間（暫停中）")
-    js(f"""fetch('/api/rooms/{ra}/post', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{as: 'user', text: '隱藏又暫停時說話'}})}}).then(r => r.status)"""); time.sleep(2.8)   # 從頁面送才算使用者親手說的
+    js(f"""fetch('/api/rooms/{ra}/post', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{as: 'user', text: '隱藏又暫停時說話'}})}}).then(r => r.status)"""); sync()   # 從頁面送才算使用者親手說的
     check("在隱藏又暫停的房說話：恢復運作、還留在隱藏", room().get("hidden") and not room().get("paused") and group() == "照常運作")
-    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.3)
-    if not acts(): js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.3)
-    js("[...document.querySelectorAll('.hid-acts .split-arrow')][0].click()"); time.sleep(0.4)
+    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.3)
+    if not acts(): js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.3)
+    js("[...document.querySelectorAll('.hid-acts .split-arrow')][0].click()"); settle(0.4)
     check("上面那組的小箭頭是「顯示」", js("[...document.querySelectorAll('.menu-pop button')].map(b => b.firstChild.textContent)") == ["顯示"])
-    js("document.querySelector('.menu-pop button').click()"); time.sleep(2.8)
+    js("document.querySelector('.menu-pop button').click()"); sync()
     check("按顯示：畫回圖上", js(f"!!document.querySelector('#svg [data-room=\"{ra}\"]')") and not room().get("hidden"))
-    key("Escape"); time.sleep(0.3)
-    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); time.sleep(0.4)
-    js("document.querySelector('#roombar .split-arrow').click()"); time.sleep(0.4)
+    key("Escape"); settle(0.3)
+    js(f"S.multi.clear(); S.sel = '{ra}'; render()"); settle(0.4)
+    js("document.querySelector('#roombar .split-arrow').click()"); settle(0.4)
     check("圖上房間的小箭頭是「隱藏並暫停」", js("[...document.querySelectorAll('.menu-pop button')].map(b => b.firstChild.textContent)") == ["隱藏並暫停"])
-    js("document.querySelector('.menu-pop button').click()"); time.sleep(2.8)
+    js("document.querySelector('.menu-pop button').click()"); sync()
     check("隱藏並暫停", room().get("hidden") and room().get("paused"))
     call("POST", "/api/register", session="hid-x", kind="codex", name="藏工")
     call("POST", "/api/move", session="hid-x", room_id=ra)
-    call("POST", f"/api/rooms/{ra}/post", text="隱藏時有新訊息", **{"as": "hid-x"}); time.sleep(2.8)
+    call("POST", f"/api/rooms/{ra}/post", text="隱藏時有新訊息", **{"as": "hid-x"}); sync()
     check("隱藏的房有新訊息：左上按鈕標新、不變紅", "新" in (js("document.getElementById('hiddenRooms').textContent") or "")
           and not js("document.getElementById('hiddenRooms').classList.contains('lit')"))
     call("POST", "/api/move", session="hid-x", room_id=None)
-    js("S.hidOpen = null"); click(*center("#hiddenRooms")); time.sleep(0.6)
-    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); time.sleep(0.3)
+    js("S.hidOpen = null"); click(*center("#hiddenRooms")); settle(0.6)
+    js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.3)
     shot("隱藏的房有事")
-    js("[...document.querySelectorAll('.hid-acts .split-arrow')][0].click()"); time.sleep(0.4)
+    js("[...document.querySelectorAll('.hid-acts .split-arrow')][0].click()"); settle(0.4)
     check("下面那組的小箭頭是「啟用並顯示」", js("[...document.querySelectorAll('.menu-pop button')].map(b => b.firstChild.textContent)") == ["啟用並顯示"])
-    js("document.querySelector('.menu-pop button').click()"); time.sleep(2.8)
+    js("document.querySelector('.menu-pop button').click()"); sync()
     check("按啟用並顯示：畫回圖上、恢復運作", js(f"!!document.querySelector('#svg [data-room=\"{ra}\"]')") and not room().get("hidden") and not room().get("paused"))
-    key("Escape"); time.sleep(0.3)
+    key("Escape"); settle(0.3)
     # 待處理提醒：圖上方塊下面寫種類和數量；對話視窗上方列每一條，可以按知道了
     call("POST", "/api/move", session="hid-x", room_id=ra)
     call("POST", "/api/delivery", session="hid-x", action="unavailable", detail="額度用完了，這一批留著", light=True, **{"as": "hid-x"})
     call("POST", "/api/delivery", session="hid-x", action="desktop_closed", detail="視窗沒接起來", light=True, **{"as": "hid-x"})
-    time.sleep(2.8)
+    sync()
     note = js(f"(document.querySelector('#svg [data-room=\"{ra}\"] .room-note') || {{}}).textContent")
     check("圖上寫出待處理的種類和數量", note == "● 待處理：送不到 2")
-    js(f"document.querySelector('#svg [data-room=\"{ra}\"] .room-note').dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true}}))"); time.sleep(2)
+    js(f"document.querySelector('#svg [data-room=\"{ra}\"] .room-note').dispatchEvent(new PointerEvent('pointerdown', {{bubbles: true}}))"); sync()
     rows = js(f"[...S.wins['{ra}'].notes.querySelectorAll('.nr .k')].map(n => n.textContent)")
     check("點那行打開對話、上面列出每一條", rows == ["送不到", "送不到"])
     shot("對話視窗上方的提醒")
-    js(f"[...S.wins['{ra}'].notes.querySelectorAll('.nr button')][0].click()"); time.sleep(2.8)
+    js(f"[...S.wins['{ra}'].notes.querySelectorAll('.nr button')][0].click()"); sync()
     check("按一條知道了：少一條、圖上跟著變", js(f"S.wins['{ra}'].notes.querySelectorAll('.nr').length") == 1
           and js(f"(document.querySelector('#svg [data-room=\"{ra}\"] .room-note') || {{}}).textContent") == "● 待處理：送不到 1")
-    call("POST", "/api/delivery", session="hid-x", action="start", detail="送了 1 則", **{"as": "hid-x"}); time.sleep(2.8)
+    call("POST", "/api/delivery", session="hid-x", action="start", detail="送了 1 則", **{"as": "hid-x"}); sync()
     check("之後送到了：提醒自己關掉、圖上那行消失", not js(f"!!document.querySelector('#svg [data-room=\"{ra}\"] .room-note')"))
     check("視窗上方那塊也自己收起來", js(f"S.wins['{ra}'].notes.style.display") == "none")
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
     call("POST", "/api/move", session="hid-x", room_id=None)
     # 對話視窗底下的輸入框：直接在這間說話
-    js(f"openWin('{ra}')"); time.sleep(1.5)
+    js(f"openWin('{ra}')"); settle(1.5)
     js(f"S.wins['{ra}'].el.querySelector('.wform textarea').focus()")
-    type_text("從視窗送的"); key("Enter"); time.sleep(1.5)
+    type_text("從視窗送的"); key("Enter"); settle(1.5)
     check("視窗輸入框送進那間", any(e.get("text") == "從視窗送的" for e in call("GET", f"/api/rooms/{ra}/history", before=10**9)))
     check("送出後輸入框清空", js(f"S.wins['{ra}'].el.querySelector('.wform textarea').value") == "")
     shot("視窗輸入框")
-    js("Object.keys(S.wins).forEach(closeWin)"); time.sleep(0.3)
-    js(f"setMulti(['{ra}', '{rb}'])"); time.sleep(0.4)
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '刪除').click()"); time.sleep(0.6)
-    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '刪除').click()"); time.sleep(2)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
+    js(f"setMulti(['{ra}', '{rb}'])"); settle(0.4)
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '刪除').click()"); settle(0.6)
+    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '刪除').click()"); sync()
     left = {r["room_id"] for r in call("GET", "/api/overview")["rooms"]}
     check("一起刪掉", ra not in left and rb not in left)
 
     # 本機工具：右側小球，點兩下開窄窗，拖到房間上就接上
     kit = call("POST", "/api/tools", name="測試儀表板", category="dashboard", url=BASE + "/")
-    time.sleep(3)
+    sync()
     check("工具小球出現在右側", js(f"(() => {{ const b = document.querySelector('[data-tool=\"{kit['id']}\"]'); return !!b && b.getBoundingClientRect().left > innerWidth - 120; }})()"))
     bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
-    click(bx, by); time.sleep(0.08); click(bx, by); time.sleep(1.2)
+    click(bx, by); time.sleep(0.08); click(bx, by); settle(1.2)
     check("點兩下開窄窗", js("getComputedStyle(document.getElementById('toolpane')).display") == "flex"
           and js("!!document.querySelector('#toolpane iframe')"))
     shot("工具窄窗")
-    key("Escape"); time.sleep(0.5)
+    key("Escape"); settle(0.5)
     check("Esc 關窄窗", js("getComputedStyle(document.getElementById('toolpane')).display") == "none")
     top1 = js(f"""(() => {{ const g = document.querySelector('[data-room="{r1}"]'); const ps = g.querySelectorAll('polygon'); const p = ps[ps.length - 1];
         const b = p.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height * 0.5]; }})()""")
-    drag((bx, by), tuple(top1)); time.sleep(1.5)
+    drag((bx, by), tuple(top1)); settle(1.5)
     linked = next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])["rooms"]
     check("拖到房間上就接上", linked == [r1])
     check("房間底下列出接上的工具", js(f"!!document.querySelector('[data-room-tool=\"{kit['id']}\"]')"))
     check("房裡記一筆接上工具", any(e["type"] == "tool_linked" for e in call("GET", f"/api/rooms/{r1}/history", before=10**9)))
-    click(*center('.tool-ball[title="加一個本機工具"] .orb')); time.sleep(0.6)
+    click(*center('.tool-ball[title="加一個本機工具"] .orb')); settle(0.6)
     check("加工具照分類先填模板", "8772" in (js("document.querySelectorAll('.dialog input')[1].value") or ""))
-    js("const i = document.querySelectorAll('.dialog input'); i[0].value = '測試助手'; [...document.querySelectorAll('.dialog button')].pop().click()"); time.sleep(1.5)
+    js("const i = document.querySelectorAll('.dialog input'); i[0].value = '測試助手'; [...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.5)
     check("加工具存進核心", any(t["name"] == "測試助手" and t["category"] == "assistant" for t in call("GET", "/api/tools")))
     shot("工具小球")
 
@@ -691,97 +723,97 @@ try:
     open(scan_tree + "/new.env", "w").write(f"X={KB}\n")
     fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1)
-    js("localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:8797')); location.reload()"); time.sleep(3)
-    js("refreshAccounts()"); time.sleep(1)
+    settle(1)
+    js("localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:8797')); location.reload()"); wait_load()
+    js("refreshAccounts()"); settle(1)
     check("左邊額度欄列出每個帳號", js("[...document.querySelectorAll('#quota .qcard .nm span')].map(x => x.textContent).join(',')") == "claude,codex")
     check("到提醒線的帳號標紅", js("document.querySelector('#quota .qcard:not([data-keycard]):not([data-calcard])').classList.contains('hot')"))
     check("在跑幾個看得到", "在跑 1 個" in (js("document.querySelector('#quota').innerText") or ""))
     check("寫出何時重置", "重置" in (js("document.querySelector('#quota .qcard .rst').textContent") or ""))
-    js("[...document.querySelectorAll('#quota .qcard')].pop().click()"); time.sleep(0.5)
+    js("[...document.querySelectorAll('#quota .qcard')].pop().click()"); settle(0.5)
     js("const i = document.querySelectorAll('.dialog input'); i[0].value = '朋友的'; i[1].value = '/h/.codex-f'; [...document.querySelectorAll('.dialog .seg button')][1].click(); [...document.querySelectorAll('.dialog button')].pop().click()")
-    time.sleep(1.2)
+    settle(1.2)
     check("畫面上加帳號", "朋友的" in (js("document.querySelector('#quota').innerText") or ""))
-    js("[...document.querySelectorAll('#quota .qh b')].pop().click()"); time.sleep(0.4)
+    js("[...document.querySelectorAll('#quota .qh b')].pop().click()"); settle(0.4)
     check("額度欄可以收起來", js("document.querySelectorAll('#quota .qcard:not([data-keycard]):not([data-calcard])').length") == 1 and "額度" in (js("document.querySelector('#quota').innerText") or ""))
-    js("document.querySelector('#quota .qcard:not([data-keycard]):not([data-calcard])').click()"); time.sleep(0.4)
+    js("document.querySelector('#quota .qcard:not([data-keycard]):not([data-calcard])').click()"); settle(0.4)
     check("收起來後點標籤再打開", js("document.querySelectorAll('#quota .qcard:not([data-keycard]):not([data-calcard])').length") >= 3)
     # 沒有邊界：房間拖到左上角外面也整間畫得出來
-    call("POST", f"/api/rooms/{r1}/pos", x=-500, y=-400); time.sleep(3)
-    js("fitAll()"); time.sleep(0.6)
+    call("POST", f"/api/rooms/{r1}/pos", x=-500, y=-400); sync()
+    js("fitAll()"); settle(0.6)
     check("房間可以放到負的座標", js(f"(() => {{ const b = document.querySelector('#svg [data-room=\"{r1}\"]').getBoundingClientRect(); return b.width > 100 && b.left > 0; }})()"))
-    js("fitAll()"); time.sleep(0.6)
+    js("fitAll()"); settle(0.6)
     check("全部看得到時房間不被額度欄蓋住", js("document.querySelector('#svg [data-room]').getBoundingClientRect().left") > 160)
     shot("額度欄")
     check("有建議的點掛數字", js("document.querySelector('[data-session=\"a1\"] .abadge-dot text').textContent") == "2")
-    click(*center('[data-session="a1"] circle[fill^="url"]')); time.sleep(0.6)
+    click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
     check("點的選單有 acc 鈕", js("[...document.querySelectorAll('.pop button')].some(b => b.textContent.startsWith('acc'))"))
-    js("[...document.querySelectorAll('.pop button')].find(b => b.textContent.startsWith('acc')).click()"); time.sleep(1)
+    js("[...document.querySelectorAll('.pop button')].find(b => b.textContent.startsWith('acc')).click()"); settle(1)
     check("acc 面板有目前目標與已結案", all(t in (js("document.querySelector('.accp').innerText") or "") for t in ("我要整理標註", "已結案（1）", "等你決定（2）")))
     widths = js("[...document.querySelectorAll('.accp .pick2')][0] && [...document.querySelectorAll('.accp .pick2')][0].children.length === 2 && [...[...document.querySelectorAll('.accp .pick2')][0].children].map(b => Math.round(b.getBoundingClientRect().width))")
     check("接受、拒絕一樣大", bool(widths) and widths[0] == widths[1])
     shot("acc面板")
-    js("[...document.querySelectorAll('.accp .pick2 button')].find(b => b.textContent === '拒絕').click()"); time.sleep(1.5)
+    js("[...document.querySelectorAll('.accp .pick2 button')].find(b => b.textContent === '拒絕').click()"); settle(1.5)
     check("按拒絕送到小幫手、數字變少", js("document.querySelector('[data-session=\"a1\"] .abadge-dot text') && document.querySelector('[data-session=\"a1\"] .abadge-dot text').textContent") == "1")
-    key("Escape"); time.sleep(0.4)
+    key("Escape"); settle(0.4)
     # 沒有 session 的建議（例如記憶條目過期）：左邊一張卡，點開逐則接受／拒絕
     json.dump([{"id": "m1", "kind": "memory_status", "subject": {"memory_entry": "e1", "file": "rule.md"},
                 "title": "「某條規則」→ superseded", "reason": "後來的規則取代了它", "evidence": []},
                {"id": "p1", "kind": "project_assign", "subject": {"session": "zz-not-shown"},
                 "title": "這個對話改掛到「丙」？", "reason": "連續 3 個", "evidence": [{"objective": "我要做丙", "confidence": 0.9}]}],
               open(loose_file, "w", encoding="utf-8"))
-    js("refreshLocal()"); time.sleep(1.2)
+    js("refreshLocal()"); settle(1.2)
     check("沒有點可掛的建議在左邊出現", "等你決定 2" in (js("document.querySelector('#quota').innerText") or ""))
-    js("[...document.querySelectorAll('#quota .qcard')].find(c => c.textContent.startsWith('等你決定')).click()"); time.sleep(0.6)
+    js("[...document.querySelectorAll('#quota .qcard')].find(c => c.textContent.startsWith('等你決定')).click()"); settle(0.6)
     txt = js("document.querySelector('.accp').innerText") or ""
     check("列出標題、理由與記憶檔", all(t in txt for t in ("某條規則", "後來的規則取代了它", "rule.md", "我要做丙")))
     shot("掛不到點上的建議")
-    js("[...document.querySelectorAll('.accp .pick2 button')].find(b => b.textContent === '接受').click()"); time.sleep(1.5)
+    js("[...document.querySelectorAll('.accp .pick2 button')].find(b => b.textContent === '接受').click()"); settle(1.5)
     check("接受後少一則", "等你決定 1" in (js("document.querySelector('#quota').innerText") or ""))
-    key("Escape"); time.sleep(0.4)
+    key("Escape"); settle(0.4)
     # 共用行程
     check("左欄有行程卡", "行程 0" in (js("document.querySelector('[data-calcard]').innerText") or ""))
-    js("document.querySelector('[data-calcard]').click()"); time.sleep(0.5)
+    js("document.querySelector('[data-calcard]').click()"); settle(0.5)
     js("""(() => { document.querySelector('[data-caldate]').value='2030-01-02'; document.querySelector('[data-caltime]').value='14:00';
-        document.querySelector('[data-caltitle]').value='去課堂'; document.querySelector('[data-caladd]').click(); })()"""); time.sleep(1)
+        document.querySelector('[data-caltitle]').value='去課堂'; document.querySelector('[data-caladd]').click(); })()"""); settle(1)
     cal = call("GET", "/api/calendar")
     check("頁面新增行程", len(cal) == 1 and cal[0]["title"] == "去課堂" and cal[0]["time"] == "14:00")
     check("清單看得到", "2030-01-02 14:00" in (js("document.querySelector('.accp').innerText") or ""))
     shot("行程")
-    js(f"document.querySelector('[data-event=\"{cal[0]['id']}\"] button').click()"); time.sleep(0.4)
-    js("[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '刪除').pop().click()"); time.sleep(1)
+    js(f"document.querySelector('[data-event=\"{cal[0]['id']}\"] button').click()"); settle(0.4)
+    js("[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '刪除').pop().click()"); settle(1)
     check("頁面刪除行程", call("GET", "/api/calendar") == [])
-    key("Escape"); time.sleep(0.3)
-    call("POST", "/api/calendar", date="2030-03-04", title="成員登記的", **{"as": "a2"}); time.sleep(3.2)
+    key("Escape"); settle(0.3)
+    call("POST", "/api/calendar", date="2030-03-04", title="成員登記的", **{"as": "a2"}); sync()
     check("成員新增後左欄跟著變", "行程 1" in (js("document.querySelector('[data-calcard]').innerText") or "") and "成員登記的" in (js("document.querySelector('[data-calcard]').innerText") or ""))
     call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"})
     # key 總開關
-    time.sleep(1)
+    settle(1)
     check("左欄有 key 開關，只有尾三碼", js("(() => { const c = document.querySelector('[data-keycard]'); return c && c.innerText.includes('key1 …aaa') && c.innerText.includes('key2 …bbb'); })()"))
     check("頁面原始碼與畫面都沒有完整 key", "sk-or-v1" not in (js("document.documentElement.outerHTML") or ""))
     check("還沒切過時標出來", "還沒切過" in (js("document.querySelector('[data-keycard]').innerText") or ""))
-    js("document.querySelector('[data-keycard]').click()"); time.sleep(1.2)
+    js("document.querySelector('[data-keycard]').click()"); settle(1.2)
     check("清單列出每個地方與實際尾碼", all(t in (js("document.querySelector('.keyp').innerText") or "") for t in ("判官甲", "主站乙", "…aaa")))
     shot("key清單切換前")
-    js("document.querySelector('.keyp [data-key=\"2\"]').click()"); time.sleep(0.5)
+    js("document.querySelector('.keyp [data-key=\"2\"]').click()"); settle(0.5)
     check("切之前先確認", "全部換成 key2 …bbb" in (js("document.querySelector('.dialog:last-of-type h3') && [...document.querySelectorAll('.dialog h3')].pop().innerText") or ""))
-    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '換').click()"); time.sleep(1.5)
+    js("[...document.querySelectorAll('.dialog button')].find(b => b.textContent === '換').click()"); settle(1.5)
     check("真的換了檔案", open(raw).read().strip() == KB and f"P={KB}" in open(far).read() and f"Q={KA}" in open(far).read())
     check("按鈕亮在 key2", js("document.querySelector('.keyp [data-key=\"2\"]').classList.contains('on')"))
     check("每一處都打勾", js("document.querySelectorAll('.keyp .keybad').length === 0 && document.querySelectorAll('.keyp .keyok').length === 2"))
     shot("key清單切換後")
     open(raw, "w").write(KA)
-    js("[...document.querySelectorAll('.keyp button')].find(b => b.textContent === '重查').click()"); time.sleep(1.2)
+    js("[...document.querySelectorAll('.keyp button')].find(b => b.textContent === '重查').click()"); settle(1.2)
     check("有一處被改回舊 key 看得出來", js("document.querySelector('.keyp [data-target=\"raw\"] .keybad') !== null"))
     js("document.querySelector('[data-keyscan]').click()")
     for _ in range(12):                                  # 掃描在背景跑，機器忙時要多等一下
-        time.sleep(2.5)
-        js("[...document.querySelectorAll('.keyp button')].find(b => b.textContent === '重查').click()"); time.sleep(1.2)
+        time.sleep(1)
+        js("[...document.querySelectorAll('.keyp button')].find(b => b.textContent === '重查').click()"); settle(1.2)
         if "new.env" in (js("document.querySelector('.keyp').innerText") or ""):
             break
     check("掃描列出名單外的地方", "new.env" in (js("document.querySelector('.keyp').innerText") or ""))
     shot("key名單外")
-    key("Escape"); time.sleep(0.4)
+    key("Escape"); settle(0.4)
     fake.terminate()
     # 「?」：如何使用（導覽）
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
@@ -791,33 +823,38 @@ try:
     TOPICS = js("TOUR_TOPICS.map(t => t.name)")
     check("導覽有 14 個主題、每個至少一步", len(TOPICS) == 14 and js("TOUR_TOPICS.every(t => t.steps.length > 0)"))
     ws.cdp("Network.setBlockedURLs", urls=["*cdnjs.cloudflare.com*"])          # 離線：載不到 driver.js 時改用頁面裡的對話框
-    js("document.getElementById('help').click()"); time.sleep(0.4)
+    js("document.getElementById('help').click()"); settle(0.4)
     check("按「?」打開如何使用，還沒開始導覽", js("document.getElementById('helpPanel') !== null && document.getElementById('helpPanel').querySelector('h3').textContent") == "如何使用"
           and not js("!!document.querySelector('.driver-popover') || tourActive()"))
     check("面板有完整介紹和每個主題", js("!!document.getElementById('tourAll')") and js("document.querySelectorAll('#helpPanel [data-topic]').length") == len(TOPICS))
     shot("如何使用面板")
-    js("document.getElementById('tourAll').click()"); time.sleep(1.5)
+    js("document.getElementById('tourAll').click()"); settle(1.5)
     check("載不到 driver.js 時用頁面裡的對話框", js("!!document.getElementById('tourPlain')") and f"1 / {TOTAL}" in js("document.getElementById('tourPlain').innerText"))
-    js("[...document.querySelectorAll('#tourPlain button')].find(b => b.textContent === '下一步').click()"); time.sleep(0.2)
+    js("[...document.querySelectorAll('#tourPlain button')].find(b => b.textContent === '下一步').click()"); settle(0.2)
     check("離線版可以下一步", f"2 / {TOTAL}" in js("document.getElementById('tourPlain').innerText"))
-    key("Escape"); time.sleep(0.3)
+    key("Escape"); settle(0.3)
     check("離線版 Esc 關掉", js("document.getElementById('tourPlain')") is None and js("tourActive()") is False)
     ws.cdp("Network.setBlockedURLs", urls=[])
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    key("Escape"); time.sleep(0.3)
+    js("document.getElementById('help').click()"); settle(0.3)
+    key("Escape"); settle(0.3)
     check("面板按 Esc 關掉", js("document.getElementById('helpPanel')") is None)
 
     def tour_wait():
         for _ in range(40):
             if js("!!document.querySelector('.driver-popover')"):
                 return True
-            time.sleep(0.5)
+            settle(0.5)
         return False
     def tour_prog():
         return js("(document.querySelector('.driver-popover-progress-text') || {}).textContent") or ""
     def tour_next():
-        click(*center('.driver-popover-next-btn')); time.sleep(0.55)
-    js("document.getElementById('help').click()"); time.sleep(0.3)
+        was = tour_prog()
+        click(*center('.driver-popover-next-btn'))
+        end = time.monotonic() + 3                     # driver.js 換步有動畫：等進度數字變了、新的說明框出來
+        while time.monotonic() < end and (tour_prog() == was or not center('.driver-popover-next-btn')):
+            time.sleep(0.03)
+        settle(0.3)
+    js("document.getElementById('help').click()"); settle(0.3)
     js("document.getElementById('tourAll').click()")
     check("完整介紹：driver.js 載入後開始", tour_wait())
     check("完整介紹：進度的總步數是所有主題加起來", tour_prog().strip() == f"1 / {TOTAL}")
@@ -837,84 +874,84 @@ try:
             break
     check("完整介紹：一步不少走完，最後一顆鈕是「完成」", n == TOTAL and len(seen_titles) == TOTAL)
     check("完整介紹：每個主題的每一步都出現過", seen_titles == js("TOUR_TOPICS.flatMap(t => t.steps.map(s => s.title))"))
-    click(*center('.driver-popover-next-btn')); time.sleep(0.5)
+    click(*center('.driver-popover-next-btn')); settle(0.5)
     check("按「完成」收掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.4)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); settle(0.4)
     tour_next(); tour_next()
     check("導覽中走了幾步", tour_prog().strip() == f"3 / {TOTAL}")
-    key("Escape"); time.sleep(0.6)
+    key("Escape"); settle(0.6)
     check("導覽中按 Esc 關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.3)
-    click(*center('.driver-popover-close-btn')); time.sleep(0.5)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); settle(0.3)
+    click(*center('.driver-popover-close-btn')); settle(0.5)
     check("導覽中按 × 關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.getElementById('tourAll').click()"); tour_wait(); time.sleep(0.3)
-    click(700, 450); time.sleep(0.6)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.getElementById('tourAll').click()"); tour_wait(); settle(0.3)
+    click(700, 450); settle(0.6)
     check("導覽中點旁邊關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
     # 單一主題：說話，標出底下的「送到」
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.querySelector('#helpPanel [data-topic=\"talk\"]').click()"); tour_wait(); time.sleep(0.6)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"talk\"]').click()"); tour_wait(); settle(0.6)
     nt = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
     check("主題「說話」：進度只算這個主題", tour_prog().strip() == f"1 / {nt}")
     check("標出「送到」", js("document.querySelector('#target').classList.contains('driver-active-element')"))
     shot("導覽：送到")
-    key("Escape"); time.sleep(0.5)
+    key("Escape"); settle(0.5)
     # 單一主題：本機小幫手，有圖
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.querySelector('#helpPanel [data-topic=\"helper\"]').click()"); tour_wait(); time.sleep(0.4)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"helper\"]').click()"); tour_wait(); settle(0.4)
     nh = js("TOUR_TOPICS.find(t => t.id === 'helper').steps.length")
     check("主題「本機小幫手」：進度只算這個主題", tour_prog().strip() == f"1 / {nh}")
     check("小幫手第一步寫出現在有沒有開", ("正在跑" if js("!!S.local") else "偵測不到") in js("document.querySelector('.driver-popover-description').innerText"))
-    tour_next(); time.sleep(0.5)
+    tour_next(); settle(0.5)
     check("小幫手圖：popover 裡有 SVG，五個功能、核心都畫出來", js("""(() => { const v = document.querySelector('.driver-popover svg'); const t = v ? v.textContent : '';
         return !!v && ['瀏覽器', '本機小幫手', '開成員視窗', '打開房間資料夾', '讀帳號額度', '啟動／停止本機工具', 'acc 目標與建議', '房間核心', '房間、訊息、成員'].every(x => t.includes(x)); })()"""))
     check("小幫手圖：畫在畫面裡、沒被切掉", js("""(() => { const p = document.querySelector('.driver-popover').getBoundingClientRect(), v = document.querySelector('.driver-popover svg').getBoundingClientRect();
         return v.width > 300 && p.left >= 0 && p.right <= innerWidth && p.top >= 0 && p.bottom <= innerHeight; })()"""))
     shot("導覽：本機小幫手的圖")
-    tour_next(); time.sleep(0.3)
+    tour_next(); settle(0.3)
     check("小幫手最後一步寫出指令", "bin/rooms-dispatch" in js("document.querySelector('.driver-popover-description').innerText") and "bin/room local" in js("document.querySelector('.driver-popover-description').innerText"))
-    key("Escape"); time.sleep(0.5)
+    key("Escape"); settle(0.5)
     # 說話：真的選房、打開對話視窗、打 @ 跳出名單；結束後一切還原
     def snap():
         return js("JSON.stringify({sel: S.sel, mode: S.mode, multi: [...S.multi], wins: Object.keys(S.wins).sort(), layers: S.layers.length, typed: [...document.querySelectorAll('.win .wform textarea')].map(b => b.value)})")
     def open_topic(tid):
-        js("document.getElementById('help').click()"); time.sleep(0.3)
-        js(f"document.querySelector('#helpPanel [data-topic=\"{tid}\"]').click()"); tour_wait(); time.sleep(0.5)
+        js("document.getElementById('help').click()"); settle(0.3)
+        js(f"document.querySelector('#helpPanel [data-topic=\"{tid}\"]').click()"); tour_wait(); settle(0.5)
     def title():
         return js("document.querySelector('.driver-popover-title').textContent")
     def goto(n):                                   # 從第 1 步走到第 n 步
         while int(tour_prog().split("/")[0]) < n:
             tour_next()
-    js("S.sel = null; S.mode = null; render()"); time.sleep(0.3)
+    js("S.sel = null; S.mode = null; render()"); settle(0.3)
     base = snap()
     open_topic("talk")
     check("說話：第一步替你選了一間房（送到顯示那間房）", js("!!S.sel") and js("document.getElementById('targetName').textContent") != "")
-    goto(3); time.sleep(0.3)
+    goto(3); settle(0.3)
     check("說話：真的打開了對話視窗並標出來", js("document.querySelectorAll('.win').length") == 1 and js("document.querySelector('.win').classList.contains('driver-active-element')"))
-    goto(4); time.sleep(0.3)
+    goto(4); settle(0.3)
     check("說話：標出視窗自己的輸入框", js("document.querySelector('.win .wform textarea').classList.contains('driver-active-element')"))
-    goto(5); time.sleep(0.5)
+    goto(5); settle(0.5)
     check("說話：視窗的輸入框打了 @、名單真的跳出來並標出來", js("document.querySelector('.win .wform textarea').value") == "@" and js("document.getElementById('suggest').style.display") == "block"
           and js("document.querySelectorAll('#suggest div').length") >= 2 and js("document.getElementById('suggest').classList.contains('driver-active-element')"))
     shot("導覽：說話的真視窗與@名單")
-    tour_next(); time.sleep(0.4)
+    tour_next(); settle(0.4)
     check("說話：下一步名單收起來、輸入框清空", js("document.getElementById('suggest').style.display") == "none" and js("document.querySelector('.win .wform textarea').value") == "")
     check("說話：標出視窗裡的「搜尋」", js("(document.querySelector('.driver-active-element') || {}).textContent") == "搜尋")
-    key("Escape"); time.sleep(0.8)
+    key("Escape"); settle(0.8)
     check("說話：中途按 Esc，視窗關回去、選取與輸入原樣還原", snap() == base)
     open_topic("talk")
     n_talk = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
-    goto(n_talk); time.sleep(0.3)
+    goto(n_talk); settle(0.3)
     check("說話：走到最後一步視窗已關回去", js("document.querySelectorAll('.win').length") == 0)
-    tour_next(); time.sleep(0.8)
+    tour_next(); settle(0.8)
     check("說話：做完整個主題，狀態還原", snap() == base)
     # 點成員選單、整理面板這類「真的打開」的步驟，結束後面板都收掉
     open_topic("top")
-    goto(js("TOUR_TOPICS.find(t => t.id === 'top').steps.findIndex(s => s.title === '下線 N') + 1")); time.sleep(0.4)
+    goto(js("TOUR_TOPICS.find(t => t.id === 'top').steps.findIndex(s => s.title === '下線 N') + 1")); settle(0.4)
     check("狀態列：下線 N 真的打開了整理面板並標出來", js("document.querySelector('.tidy-pop') !== null") and js("document.querySelector('.tidy-pop').classList.contains('driver-active-element')"))
-    key("Escape"); time.sleep(0.8)
+    key("Escape"); settle(0.8)
     check("狀態列：中途關掉，整理面板收掉", js("document.querySelector('.tidy-pop')") is None and snap() == base)
     # 決策模型
     open_topic("judge")
@@ -923,54 +960,54 @@ try:
     check("決策模型：講到 OpenRouter key、三個環境變數、關掉的方法、沒 key 的退路", all(k in judge_txt for k in ("OpenRouter", "ROOMS_JUDGE_KEY_FILE", "ROOMS_JUDGE_KEY", "OPENROUTER_API_KEY", "ROOMS_JUDGE=off", "不留資料", "叫醒房間的負責人", "工具把關不能用")))
     check("決策模型：講到五件事（沒 @、@ 別人影響到 B、送出前檢查、負責人申請、工具把關）", all(k in judge_txt for k in ("沒有 @", "沒有點你的名", "授權", "原話", "工具把關")))
     shot("導覽：決策模型")
-    key("Escape"); time.sleep(0.6)
+    key("Escape"); settle(0.6)
     # 雲端助理
     open_topic("cloud")
     cloud_txt = js("TOUR_TOPICS.find(t => t.id === 'cloud').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
     check("雲端助理：三種接法、金鑰、環境變數、已知問題、README 章節都寫了", all(k in cloud_txt for k in ("檸檬黃", "Ed25519", "bin/room pubkey", "ROOMS_SLACK_MEMBERS", "ROOMS_FIRE_MEMBERS", "Fire URL", "Tailscale", "從網路連進來", "只能從 Slack 叫醒的助手", "平時睡著、只能用網址叫醒的助手")))
-    goto(4); time.sleep(0.4)
+    goto(4); settle(0.4)
     shot("導覽：雲端助理")
-    key("Escape"); time.sleep(0.6)
+    key("Escape"); settle(0.6)
     check("導覽任何地方都沒提手機", "手機" not in js("JSON.stringify(TOUR_TOPICS.map(t => t.steps.map(s => [s.title, typeof s.text === 'function' ? s.text() : s.text])))"))
     check("本機工具：寫明右邊是放本機網頁、拖到房間接上", all(k in js("JSON.stringify(TOUR_TOPICS.find(t => t.id === 'tools').steps.map(s => s.title + s.text))") for k in ("＋ 加工具", "拖到房間上", "room tools", "◆")))
     # 左邊的面板：每個項目各一步，標出行程卡
-    js("document.getElementById('help').click()"); time.sleep(0.3)
-    js("document.querySelector('#helpPanel [data-topic=\"left\"]').click()"); tour_wait(); time.sleep(0.4)
+    js("document.getElementById('help').click()"); settle(0.3)
+    js("document.querySelector('#helpPanel [data-topic=\"left\"]').click()"); tour_wait(); settle(0.4)
     left_titles = js("TOUR_TOPICS.find(t => t.id === 'left').steps.map(s => s.title)")
     check("「左邊的面板」涵蓋等你決定、行程、OpenRouter key、帳號額度", all(any(k in x for x in left_titles) for k in ("等你決定", "行程", "OpenRouter key", "額度")))
-    tour_next(); time.sleep(0.5)
+    tour_next(); settle(0.5)
     check("行程那一步標出行程卡", js("document.querySelector('.driver-popover-title').textContent") == "行程 N")
     shot("導覽：左邊的行程")
-    key("Escape"); time.sleep(0.5)
+    key("Escape"); settle(0.5)
     # 每個有 sel 的步驟，選到的元件都是有效的選擇器
     check("每一步的選擇器都寫得對", js("TOUR_TOPICS.every(t => t.steps.every(s => { try { if (typeof s.sel === 'string') document.querySelector(s.sel); return true; } catch (e) { return false; } }))"))
     # 有開小幫手時，說現在有在跑
     check("沒標到的元件放在中間", js("(() => { const s = TOUR_TOPICS.find(t => t.id === 'left').steps[4]; return tourText(s, null).includes('本機小幫手開著'); })()"))
     # 全名開關：短名與全名
     call("POST", "/api/register", session="long1", kind="claude", name="這是一個非常長的對話名稱AAAA")
-    call("POST", "/api/touch", session="long1"); time.sleep(3.2)
-    js("localStorage.removeItem('rooms.fullNames')"); js("document.getElementById('nameSwitch') && document.getElementById('nameSwitch').click()"); time.sleep(0.2)
+    call("POST", "/api/touch", session="long1"); sync()
+    js("localStorage.removeItem('rooms.fullNames')"); js("document.getElementById('nameSwitch') && document.getElementById('nameSwitch').click()"); settle(0.2)
     chip = lambda: js("(document.querySelector('#outside [data-session=\"long1\"]') || {}).textContent") or ""
     if js("localStorage.getItem('rooms.fullNames')") == "true":
-        js("document.getElementById('nameSwitch').click()"); time.sleep(0.2)
+        js("document.getElementById('nameSwitch').click()"); settle(0.2)
     check("全名關著：只顯示開頭", chip().startswith("這是一個非") and "…" in chip() and "AAAA" not in chip())
-    js("document.getElementById('nameSwitch').click()"); time.sleep(0.3)
+    js("document.getElementById('nameSwitch').click()"); settle(0.3)
     check("全名打開：顯示完整名字", "這是一個非常長的對話名稱AAAA" in chip() and js("document.getElementById('nameSwitch').classList.contains('on')"))
-    js("document.getElementById('nameSwitch').click()"); time.sleep(0.3)
+    js("document.getElementById('nameSwitch').click()"); settle(0.3)
     check("再按一次回到短名", "AAAA" not in chip() and js("localStorage.getItem('rooms.fullNames')") == "false")
     # 對話視窗：能拖到頂列上面、能拉大、最小是預設大小
     js("localStorage.removeItem('rooms.winGeo')")
     for _ in range(3):
         if js("document.querySelectorAll('.win').length"):
             break
-        js(f"openWin({json.dumps(r1)})"); time.sleep(1)
+        js(f"openWin({json.dumps(r1)})"); settle(1)
     winbox = lambda: js("(() => { const b = document.querySelector('.win').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()")
     h0 = js("(() => { const b = document.querySelector('.win header').getBoundingClientRect(); return [b.left, b.top]; })()")
     hx, hy = h0[0] + 150, h0[1] + 12
     drag((hx, hy), (hx + 60, 12))
     check("視窗拖到最上面（在頂列上面）停得住", winbox()[1] <= 1 and winbox()[1] < js("document.getElementById('top').offsetHeight"))
     check("標題列沒有離開畫面", js("document.querySelector('.win header').getBoundingClientRect().top >= 0"))
-    time.sleep(1.2)                                   # 等一輪更新：不會被推回頂列底下
+    settle(1.2)                                   # 等一輪更新：不會被推回頂列底下
     check("更新後還在最上面", winbox()[1] <= 1)
     b0 = winbox()
     drag(center('.win .rz[data-dir="se"]'), (b0[0] + b0[2] + 120, b0[1] + b0[3] + 90))
@@ -980,18 +1017,18 @@ try:
     drag(center('.win .rz[data-dir="se"]'), (b1[0] + 100, b1[1] + 100))
     b2 = winbox()
     check("縮小不會小過 460×420", abs(b2[2] - 460) <= 1 and abs(b2[3] - 420) <= 1)
-    time.sleep(3.2)
+    sync()
     check("更新後大小還在", abs(winbox()[2] - 460) <= 1)
     drag(center('.win .rz[data-dir="se"]'), (b2[0] + 700, b2[1] + 600))
     b3 = winbox()
     check("拉大的尺寸記在這個瀏覽器", js("Object.keys(JSON.parse(localStorage.getItem('rooms.winGeo') || '{}')).length") >= 1 and b3[2] > 600)
-    js("document.querySelectorAll('.win').forEach(w => w.querySelector('header button:last-child').click())"); time.sleep(0.5)
+    js("document.querySelectorAll('.win').forEach(w => w.querySelector('header button:last-child').click())"); settle(0.5)
     # 上面那排人再多，最後新開的也看得到、拖得動
     def spawn(a, b):
         for i in range(a, b):
             call("POST", "/api/register", session=f"n{i}", kind="claude", name=f"新開成員{i}")
             call("POST", "/api/touch", session=f"n{i}")
-        time.sleep(3.2)
+        sync()
     def last_chip_ok():
         return js("""(() => { const c = [...document.querySelectorAll('#outside .lchip')].pop(), o = document.getElementById('outside');
             const b = c.getBoundingClientRect(), v = o.getBoundingClientRect();
@@ -1003,19 +1040,19 @@ try:
     shot("頂列60人")
     spawn(60, 300)
     check("300 人：頂列不超過畫面四成多", js("document.getElementById('top').offsetHeight <= innerHeight * 0.45"))
-    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); time.sleep(0.3)
+    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); settle(0.3)
     check("300 人：捲到底看得到最後一個", last_chip_ok())
-    time.sleep(3.2)
+    sync()
     check("300 人：更新後不會捲回去", last_chip_ok())
     shot("頂列300人")
-    js("document.getElementById('fit').click()"); time.sleep(0.6)
+    js("document.getElementById('fit').click()"); settle(0.6)
     goal = js("""(() => { const g = document.querySelector('[data-room]'); const ps = g.querySelectorAll('polygon'); const p = ps[ps.length - 1];
         const b = p.getBoundingClientRect(); return [g.dataset.room, b.left + b.width / 2, b.top + b.height / 2]; })()""")
     check("全部看得到：房間在頂列底下", goal[2] > js("document.getElementById('top').offsetHeight"))
-    drag(center('#outside [data-session="n299"]'), goal[1:]); time.sleep(1.5)
+    drag(center('#outside [data-session="n299"]'), goal[1:]); settle(1.5)
     check("最後一個拖得進房", next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "n299")["room_id"] == goal[0])
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=420, height=800, deviceScaleFactor=1, mobile=False); time.sleep(1)
-    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); time.sleep(0.3)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=420, height=800, deviceScaleFactor=1, mobile=False); settle(1)
+    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); settle(0.3)
     check("窄窗：最後一個看得到", last_chip_ok())
     shot("頂列窄窗")
     shot("結束")

@@ -2842,6 +2842,7 @@ function tourDriver(list) {
     steps, showProgress: true, progressText: "{{current}} / {{total}}",
     nextBtnText: "下一步", prevBtnText: "上一步", doneBtnText: "完成",
     popoverClass: "ar-tour", stagePadding: 6, stageRadius: 10, overlayOpacity: .55,
+    animate: !matchMedia("(prefers-reduced-motion: reduce)").matches,     // 系統設了減少動態就不播換步動畫
     onNextClick: () => go(d.getActiveIndex() + 1),
     onPrevClick: () => go(d.getActiveIndex() - 1),
     onPopoverRender: (pop, o) => {
