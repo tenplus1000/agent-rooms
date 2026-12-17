@@ -50,6 +50,8 @@ GLOBAL_KINDS = {
     "maintainer": ("mention", "paused", "delivery"),
     "resident": ("mention", "user", "paused"),
 }
+# 兩個職位在畫面上的預設叫法；使用者可以改（role_titles），程式不認任何特定的名字
+ROLE_TITLES = {"maintainer": "維修", "resident": "常駐"}
 ONLINE_SECONDS = 75          # 監聽一輪最長 50 秒，再寬一點才算離線
 MAX_HOPS = int(os.environ.get("ROOMS_MAX_HOPS", "60"))   # agent 之間連續互相 @ 幾次就暫停（agentchattr 的 loop guard）；每間房可另設，0＝不限
 JUDGE_CONTEXT = 4             # 判官看這則之前最近幾則發言（看得出誰派的工作）
@@ -204,11 +206,18 @@ class Core:
             fields = {**fields, "wake": [], "held": True, "held_wake": list(fields["wake"])}
         rows = self.events.setdefault(room_id, [])
         event = {"seq": len(rows) + 1, "at": _now(), "room_id": room_id, "type": kind,
-                 "from": actor, "from_name": self.name_of(actor), **fields}
+                 "from": actor, "from_name": self._speaker(actor), **fields}
         rows.append(event)
         with self._events_path(room_id).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
         return event
+
+    def _speaker(self, actor):
+        """訊息上標的發言者：全域職位的現任名字跟職位叫法不一樣時兩個都標（「阿明（管家）」），
+        別人看得出這是 @管家 找的那一個。"""
+        name = self.name_of(actor)
+        alias = (self._globals().get(actor) or {}).get("alias")
+        return f"{name}（{alias}）" if alias and alias != name else name
 
     def _commit(self):
         self._save()
@@ -248,6 +257,34 @@ class Core:
     def _globals(self):
         """{session: {"kind", "alias"}}。"""
         return self.state.setdefault("globals", {})
+
+    def role_titles(self):
+        """{kind: 職位叫法}：使用者設的；沒設過就用現任的叫法（舊資料），再沒有用預設。"""
+        stored = self.state.get("role_titles") or {}
+        holders = {g["kind"]: g.get("alias") for g in self._globals().values() if g.get("alias")}
+        return {k: stored.get(k) or holders.get(k) or d for k, d in ROLE_TITLES.items()}
+
+    def set_role_title(self, actor, kind, title):
+        """改職位的叫法（房裡 @ 它就找現任的）。現任自己的名字不動，名字用「改名」改。"""
+        if actor != USER:
+            raise RoomError("只有使用者能改職位名稱", 403)
+        if kind not in GLOBAL_KINDS:
+            raise RoomError(f"沒有這種全域角色：{kind}")
+        title = " ".join(str(title or "").split())
+        if not title or len(title) > 20:
+            raise RoomError("職位名稱要 1～20 個字")
+        with self.cond:
+            other = [k for k, t in self.role_titles().items() if k != kind and t == title]
+            if other:
+                raise RoomError(f"「{title}」已經是另一個職位的名稱")
+            holders = [sid for sid, g in self._globals().items() if g["kind"] == kind]
+            if any(a["name"] == title for sid, a in self.state["agents"].items() if sid not in holders):
+                raise RoomError(f"「{title}」是別的對話的名字，@ 起來會分不清")
+            for sid in holders:
+                self._globals()[sid]["alias"] = title
+            self.state.setdefault("role_titles", {})[kind] = title
+            self._commit()
+            return {"kind": kind, "title": title, "holders": holders}
 
     def _woken_on(self, why):
         """這種事要叫醒哪些全域角色（why：paused、delivery、user）。"""
@@ -1515,21 +1552,21 @@ class Core:
                         agent["name"] = session[:8]
                 self._commit()
                 return {"session": session, "removed": True}
-            alias = alias.strip()
+            alias = alias.strip() or self.role_titles().get(kind, "")
             for sid, g in found.items():
                 if sid != session and alias and alias == g.get("alias"):
                     raise RoomError(f"叫法「{alias}」已經給了別人")
-            if alias and agent["name"] != alias:
-                # 有叫法就用叫法當名字：房裡標「來自誰」用的是名字，規則又叫大家找 @叫法，
-                # 兩個不一樣時別人分不出是同一個（2026-12-14 使用者：登記成維修就該叫維修）
+            if alias:
+                # 職位叫法和現任的名字分開（2026-12-17 使用者：「改職位」跟「改名」各管各的）；
+                # @叫法、@名字 都找得到它，房裡發言標「名字（叫法）」，別人分得出是同一個
                 self._check_name_free(alias, session)
-                agent.setdefault("name_before_role", agent["name"])
-                agent["name"] = alias
             if session not in found:
                 # 從現在起才算：以前各房的事件不補給新的全域角色
                 for room_id, rows in self.events.items():
                     agent["cursor"][room_id] = max(agent["cursor"].get(room_id, 0), len(rows))
             found[session] = {"kind": kind, "alias": alias}
+            if alias:
+                self.state.setdefault("role_titles", {})[kind] = alias     # 職位叫法跟著最後指定的走
             self._adopt_desks()
             self._commit()
             return {"session": session, "name": agent["name"], **found[session]}
@@ -2384,7 +2421,7 @@ class Core:
                 view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
-            return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()),
+            return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()), "role_titles": self.role_titles(),
                     "calendar": self.calendar(), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
                     "gate_enforce_ready": gate_enforce_ready()}

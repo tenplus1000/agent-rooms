@@ -28,6 +28,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .gchip { border: 1px solid var(--warn); color: var(--text); background: rgba(240,183,47,0.07); border-radius: 14px;
   padding: 2px 12px; cursor: pointer; white-space: nowrap; font-weight: 600; position: relative; }
 .gchip.on { background: rgba(240,183,47,0.28); }
+.gchip.empty { border-style: dashed; color: var(--dim); background: transparent; }
 .gchip small { color: var(--dim); font-weight: 400; margin-left: 4px; }
 .abadge { display: inline-block; margin-left: 5px; padding: 0 6px; border-radius: 9px; background: #e8833a; color: #0b1220;
   font-size: 11px; font-weight: 700; cursor: pointer; }
@@ -458,6 +459,63 @@ const rooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && !r.hidden) : [];
 const hiddenRooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && r.hidden) : [];
 const globals = () => S.ov ? Object.entries(S.ov.globals || {}).map(([sid, g]) => ({ sid, ...g, name: nameOf(sid) })) : [];
 const callOf = g => g.alias || g.name;
+// 兩個全域職位：種類固定，叫法（職位名稱）由使用者在畫面上改，存在核心
+const ROLE_KINDS = ["maintainer", "resident"];
+const ROLE_KIND = { maintainer: "維修", resident: "常駐" };
+const ROLE_INFO = { maintainer: "專門改房間工具本身", resident: "掌握全局、派房，不改程式" };
+const roleTitle = kind => (S.ov && S.ov.role_titles && S.ov.role_titles[kind]) || ROLE_KIND[kind];
+function rolePool() {
+  return agents().filter(a => !(S.ov.globals || {})[a.session] && !a.shelved)
+    .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || (b.seen || 0) - (a.seen || 0));
+}
+// 不會打指令的人也看得懂：清單是哪裡來的、沒有想要的對話時怎麼讓它出現
+const ROLE_HOW = "清單裡是這台電腦上的 Claude Code 和 Codex 對話。想用新的對話來當：在這台電腦打開 Claude Code（終端機輸入 claude）、" +
+  "Claude 桌面版，或 Codex（終端機輸入 codex），隨便打一句話送出，幾秒後它就會出現在上方欄「沒進房」，也會出現在這張清單。";
+function assignDialog(kind, pool) {
+  const title = roleTitle(kind);
+  if (!pool.length) return { title: `指定${title}：還沒有對話可以選`, text: ROLE_HOW, ok: "知道了", cancel: null };
+  return { title: `指定${title}`, ok: "下一步", text: ROLE_HOW,
+    pick: { label: `選一個對話當${title}（${ROLE_INFO[kind]}）`,
+            items: pool.map(a => ({ value: a.session, text: `${a.name}・${who(a)}${a.online ? "・在線" : ""}${a.room_id ? "・在 " + a.room_id : ""}` })) } };
+}
+async function assignRole(kind) {
+  const title = roleTitle(kind), pool = rolePool();
+  const got = await dialog(assignDialog(kind, pool));
+  if (!pool.length) return;
+  if (!got || !got.pick) return;
+  const a = pool.find(x => x.session === got.pick);
+  const yes = await dialog({ title: `把「${a.name}」指定為${title}？`, ok: "指定",
+    text: `它的名字不變，房裡 @${title} 或 @${a.name} 都是找它，它的發言標成「${a.name}（${title}）」。它不用待在任何房間，每間房都看得到；${ROLE_INFO[kind]}。之後可以從這顆鈕卸任。` });
+  if (!yes) return;
+  try { await api("POST", "/api/global", { session: a.session, kind }); toast(`${a.name} 當上${title}了`); S.mode = a.session; refresh(); }
+  catch (err) { toast(err.message); }
+}
+async function renameHolder(kind) {
+  const g = globals().find(x => x.kind === kind); if (!g) return;
+  const old = nameOf(g.sid);
+  const name = await dialog({ title: `改${roleTitle(kind)}的名字`, input: "名字", value: old, ok: "改",
+    text: `只改這個對話自己的名字；職位還是叫「${roleTitle(kind)}」，房裡 @${roleTitle(kind)} 一樣找得到它。` });
+  if (name === null || !name.trim() || name.trim() === old) return;
+  try { await api("POST", "/api/rename", { session: g.sid, name: name.trim() }); toast("改好了"); refresh(); }
+  catch (err) { toast(err.message); }
+}
+async function resignRole(kind) {
+  const g = globals().find(x => x.kind === kind); if (!g) return;
+  const title = roleTitle(kind);
+  const yes = await dialog({ title: `讓「${nameOf(g.sid)}」卸任${title}？`, ok: "卸任", danger: true,
+    text: `它會變回普通的對話，名字照舊。房裡再 @${title} 就找不到人，直到你指定下一個。` });
+  if (!yes) return;
+  try { await api("POST", "/api/global", { session: g.sid, kind: "" }); toast(`${nameOf(g.sid)} 卸任了`); S.mode = "role:" + kind; refresh(); }
+  catch (err) { toast(err.message); }
+}
+async function renameRole(kind) {
+  const old = roleTitle(kind), g = globals().find(x => x.kind === kind);
+  const title = await dialog({ title: "改職位", input: "職位名稱", value: old, ok: "改",
+    text: `這個職位在畫面和房裡的叫法（${ROLE_INFO[kind]}）。房裡 @職位名稱 就是找現任的` + (g ? `「${nameOf(g.sid)}」；它自己的名字不變，要改名字用「改名」。` : "；現在沒人當，名稱會留著給下一個。") });
+  if (title === null || !title.trim() || title.trim() === old) return;
+  try { await api("POST", "/api/role_title", { kind, title: title.trim() }); toast(`改成「${title.trim()}」了`); refresh(); }
+  catch (err) { toast(err.message); }
+}
 const OWNER = () => (S.ov && S.ov.labels && S.ov.labels.owner) || "負責人";        // 房間負責人的叫法（設定的）
 const TIME = new Intl.DateTimeFormat(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const when = iso => { const d = new Date(iso); return isNaN(d) ? "" : TIME.format(d); };   // 照看的人所在的時區
@@ -645,14 +703,16 @@ function shortName(name, width = 10) {
 function drawOutside() {
   const box = $("outside"), keep = box.scrollTop; box.replaceChildren();   // 每次更新都重畫：捲到哪裡要留著
   document.querySelectorAll(".bubble.fixed").forEach(b => b.remove());
-  for (const gl of globals()) {
-    const desk = S.ov.rooms.find(r => r.desk === gl.sid);
+  // 兩個職位一直在：有人當就顯示他、點開看對話；沒人當也在，點開可以指定
+  for (const kind of ROLE_KINDS) {
+    const gl = globals().find(g => g.kind === kind), title = roleTitle(kind), key = gl ? gl.sid : "role:" + kind;
+    const desk = gl && S.ov.rooms.find(r => r.desk === gl.sid);
     const n = desk ? unread(desk) : 0;
-    const chip = el("span", { class: "gchip" + (S.mode === gl.sid ? " on" : ""), "data-global": gl.sid,
-      title: gl.kind === "maintainer" ? "維修房間工具" : "常駐代理" },
-      document.createTextNode(callOf(gl)), el("small", { text: gl.kind === "maintainer" ? "維修" : "常駐" }),
-      n ? el("span", { class: "n", text: String(n) }) : null, accBadge({ session: gl.sid, name: callOf(gl) }));
-    chip.addEventListener("click", () => { S.mode = S.mode === gl.sid ? null : gl.sid; if (S.mode) S.sel = null; render(); });
+    const chip = el("span", { class: "gchip" + (gl ? "" : " empty") + (S.mode === key ? " on" : ""), "data-global": key, "data-role": kind,
+      title: gl ? `${title}：${nameOf(gl.sid)}・${ROLE_INFO[kind]}` : `${title}：還沒指定・${ROLE_INFO[kind]}` },
+      document.createTextNode(title), el("small", { text: gl ? (nameOf(gl.sid) !== title ? nameOf(gl.sid) : ROLE_KIND[kind]) : "未指定" }),
+      n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null);
+    chip.addEventListener("click", () => { S.mode = S.mode === key ? null : key; if (S.mode) S.sel = null; render(); });
     box.append(chip);
     if (desk) requestAnimationFrame(() => { const b = chip.getBoundingClientRect(); drawBubble(document.body, desk, b.left + 60, b.bottom + 52, true); });
   }
@@ -1280,10 +1340,15 @@ function placeRoombar() {
     if (!hexEl) { bar.style.display = "none"; return; }
     const b = hexEl.getBoundingClientRect();
     bar.style.left = b.left + "px"; bar.style.top = (b.bottom + 8) + "px"; bar.style.display = "flex";
-    bar.append(el("button", { text: "看對話", on: { click: async () => {
+    if (!S.mode.startsWith("role:")) bar.append(el("button", { text: "看對話", on: { click: async () => {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
     if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "工具把關（全域）"));   // 沒進房的對話都跟著這個開關
+    const kind = g ? g.kind : S.mode.slice(5);
+    bar.append(el("button", { text: "改職位", title: "改這個職位的叫法（房裡 @ 它找現任的）", on: { click: () => renameRole(kind) } }));
+    if (g) bar.append(el("button", { text: "改名", title: "改現任這個對話自己的名字", on: { click: () => renameHolder(kind) } }));
+    bar.append(g ? el("button", { class: "danger", text: "卸任", on: { click: () => resignRole(kind) } })
+        : el("button", { text: "指定", title: "從上方欄的對話裡選一個來當", on: { click: () => assignRole(kind) } }));
     return;
   }
   if (S.multi.size > 1) {                          // 選了好幾間：放在這幾間底下，一起接上或刪掉
@@ -2250,7 +2315,8 @@ function toolForm(t) {
 
 // ── 輸入框：送到哪 ───────────────────────────────
 function targetInfo() {
-  if (S.mode) { const g = globals().find(x => x.sid === S.mode); if (g) return { kind: "desk", sid: g.sid, label: `${callOf(g)}（${g.kind === "maintainer" ? "維修" : "常駐"}模式）` }; }
+  if (S.mode) { const g = globals().find(x => x.sid === S.mode); if (g) return { kind: "desk", sid: g.sid, label: `${callOf(g)}（${roleTitle(g.kind)}模式）` };
+    if (S.mode.startsWith("role:")) return { kind: "none", label: `${roleTitle(S.mode.slice(5))}還沒指定` }; }
   if (S.sel) { const r = S.ov.rooms.find(x => x.room_id === S.sel); if (r) return { kind: "room", room: r.room_id, label: `${r.name}（${r.room_id}）` }; }
   const res = globals().find(g => g.kind === "resident") || globals()[0];
   if (res) return { kind: "desk", sid: res.sid, label: `${callOf(res)}（沒選房間）` };
@@ -2513,8 +2579,14 @@ const TOUR_TOPICS = [
       text: "房裡下線的人收成一小疊，滑鼠停上去看名字。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" },
   ] },
   { id: "top", name: "上方狀態列", steps: [
-    { sel: "#top .gchip", where: "（有登記常駐或維修時，會出現在上面這排）", title: "常駐與維修（全域角色）",
-      text: "常駐和維修是全域角色：不用待在任何房間，每間房都看得到，每一輪開頭會收到各房間的現況。<b>維修</b>專門改房間工具本身，被 @、房間暫停、訊息送不到時叫醒它；<b>常駐</b>是掌握全局、派房的代理，不改程式，被 @、有人 @ 你、房間暫停時叫醒它。它們可以移人、改名、上下線、開房、<code>spawn</code>、解除暫停、調整互相 @ 的上限。用 <code>bin/room global &lt;名字&gt; maintainer|resident --alias 叫法 --user</code> 指定。點一下進入跟它講話的模式，再點一下離開。" },
+    { sel: "#top [data-role]", side: "bottom", title: "維修與常駐：兩個職位鈕",
+      text: "上面這排一直有兩顆職位鈕。<b>維修</b>專門改房間工具本身，房間壞了、訊息送不到時叫醒它；<b>常駐</b>掌握全局、幫你派房，不改程式。兩個都不用待在任何房間，每間房都看得到。鈕上大字是職位，小字是現在由哪個對話擔任；虛線、標「未指定」就是還沒有人當。" },
+    { sel: "#roombar", demo: { role: "maintainer" }, title: "點開職位鈕",
+      text: "這是真的：導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
+    { sel: ".dialog", demo: { role: "maintainer", panel: "rolePick" }, title: "指定：選一個對話",
+      text: "按「指定」會打開這張清單（導覽只是給你看，不會真的指定）。清單是這台電腦上的 Claude Code 和 Codex 對話：想用新的，就在終端機輸入 claude 或 codex，或打開 Claude 桌面版，隨便打一句話送出，它就會出現在這裡。點一個、按「下一步」，再確認一次就指定好了，不用打任何指令。" },
+    { sel: "#top [data-role]", side: "bottom", title: "卸任與換人",
+      text: "要換人：點開職位鈕按「卸任」，確認後它變回普通的對話、名字照舊，職位名稱留著；再按「指定」選下一個。指定、卸任都會先問一次。只有在這台電腦上打開的頁面能指定和改職位。有人當時點一下職位鈕進入跟它講話的模式，再點一下離開。" },
     { sel: ".tidy-pop", where: "（有人下線時，上面這排會出現「下線 N」）", demo: { panel: "tidy" }, side: "bottom", title: "下線 N",
       text: "這是真的：導覽替你打開了整理面板，列出所有下線的人。最上面可以搜尋名字、在做什麼、房名，也能依種類（Claude／Codex）、在房裡或沒進房、多久沒上線來篩。拖名字進房間就是進那間房；收起來的人不再出現在狀態列和 @ 名單，回到線上會自己拿出來。" },
     { sel: ".tidy-pop", where: "（有人下線時，上面這排會出現「下線 N」）", demo: { panel: "tidy" }, side: "bottom", title: "整理面板：判官建議收起與沒進房",
@@ -2624,6 +2696,7 @@ const tourDemo = {
   state() { return this.st = this.st || { prev: null, opened: null, winId: null, panel: null, layers: [], typed: null, typedWas: "" }; },
   apply(d = {}) {
     const st = this.state();
+    if (d.role) this.roleMode(d.role); else this.unrole();
     if (st.panel !== (d.panel || null)) { this.closePanel(); if (d.panel) this.openPanel(d.panel); }
     if (!d.at) this.untype();
     const needWin = !!d.win, needSel = needWin || !!d.sel;
@@ -2631,6 +2704,16 @@ const tourDemo = {
     if (needSel) this.select(); else this.unselect();
     if (needWin) this.showWindow();
     if (d.at) this.type();
+  },
+  roleMode(kind) {                                    // 點開一顆職位鈕（有人當打開它的選單，沒人當打開「指定」那一排）
+    const st = this.state(), g = globals().find(x => x.kind === kind), key = g ? g.sid : "role:" + kind;
+    if (!("modeWas" in st)) st.modeWas = { mode: S.mode, sel: S.sel };
+    if (S.mode !== key) { S.sel = null; S.mode = key; this.draw(); }
+  },
+  unrole() {
+    const st = this.state();
+    if (!("modeWas" in st)) return;
+    S.mode = st.modeWas.mode; S.sel = st.modeWas.sel; delete st.modeWas; this.draw();
   },
   select() {
     const st = this.state(), id = this.roomId();
@@ -2675,6 +2758,7 @@ const tourDemo = {
     else if (name === "tidy") { if (!S.tidyClose) tidyPanel(); }
     else if (name === "cal") calPanel();
     else if (name === "loose") { if ((S.loose || []).length) loosePanel(); }
+    else if (name === "rolePick") dialog(assignDialog("maintainer", rolePool()));      // 只示範長相：導覽一走開就關，不會指定
     else if (name === "dot") {
       const room = rooms().find(r => r.members && r.members.length), m = room && room.members[0];
       const dot = m && document.querySelector(`#svg [data-session="${m.session}"]`);

@@ -374,6 +374,51 @@ try:
     names = js("[...document.querySelectorAll('#suggest div')].map(d => d.firstChild.textContent)") or []
     check("@ 名單有全部的人", all("@" + n in names for n in ("全部", "主持甲", "工人A", "工人B", "散客", "總管", "維修")))
     key("Escape"); js("document.getElementById('input').value=''")
+    # 兩個職位鈕一直在：卸任、沒人時改名稱、從上方欄指定，都有確認窗
+    def bar_buttons():
+        return js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent)") or []
+    def press(text):
+        js(f"[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '{text}').click()"); time.sleep(0.6)
+    def dialog_ok():
+        js("document.querySelector('.dialog .row button:last-child').click()"); time.sleep(1.5)
+    js("Object.keys(S.wins).forEach(closeWin); S.mode = null; render()"); time.sleep(0.3)
+    click(*center('#outside [data-global="m"]')); time.sleep(0.6)
+    check("維修鈕有看對話、改職位、改名、卸任", all(t in bar_buttons() for t in ("看對話", "改職位", "改名", "卸任")))
+    shot("職位-有人當點開")
+    press("卸任")
+    shot("職位-卸任確認")
+    check("卸任先跳確認窗", "卸任" in (js("document.querySelector('.dialog h3').textContent") or ""))
+    dialog_ok()
+    ov = call("GET", "/api/overview")
+    check("卸任後沒有維修、名字改回來", "m" not in ov["globals"] and next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
+    check("沒人當的職位鈕還在、標未指定", js("!!document.querySelector('#outside .gchip.empty[data-role=\"maintainer\"]')") and
+          "未指定" in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or ""))
+    time.sleep(3.2)                                           # 卸任後停在這個職位鈕上，等畫面更新
+    shot("職位-未指定點開")
+    check("沒人當時：指定、改職位，沒有看對話和改名", "指定" in bar_buttons() and "改職位" in bar_buttons() and not {"看對話", "改名"} & set(bar_buttons()))
+    press("改職位")
+    js("(() => { const f = document.querySelector('.dialog input'); f.value = '工具人'; })()"); dialog_ok()
+    check("沒人當也能改職位名稱", call("GET", "/api/overview")["role_titles"]["maintainer"] == "工具人")
+    time.sleep(3.2)
+    check("職位鈕顯示新名稱", "工具人" in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or ""))
+    press("指定")
+    check("指定視窗寫了怎麼讓對話出現在清單", "終端機輸入 claude" in (js("document.querySelector('.dialog').innerText") or ""))
+    js("[...document.querySelectorAll('.dialog .pick div')].find(d => d.textContent.startsWith('修房')).click()"); time.sleep(0.2)
+    shot("職位-指定選對話")
+    dialog_ok()
+    shot("職位-指定確認")
+    check("指定也有確認窗", "指定為工具人" in (js("document.querySelector('.dialog h3').textContent") or ""))
+    dialog_ok()
+    ov = call("GET", "/api/overview")
+    check("從畫面指定：當上、職位叫工具人、名字不變", ov["globals"].get("m", {}).get("alias") == "工具人" and
+          next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
+    time.sleep(3.2)
+    check("職位鈕同時顯示職位和名字", all(t in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or "") for t in ("工具人", "修房")))
+    shot("職位鈕")
+    call("POST", "/api/role_title", kind="maintainer", title="維修"); time.sleep(3.2)
+    ov = call("GET", "/api/overview")
+    check("改職位只改叫法、名字不動", ov["globals"]["m"]["alias"] == "維修" and next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
+    js("S.mode = null; render()")
     # Shift＋左鍵選兩間，拖其中一間整組一起搬
     js("Object.keys(S.wins).forEach(closeWin); S.mode = null; document.getElementById('fit').click()"); time.sleep(1.5)
     def top_of(rid):
@@ -776,6 +821,10 @@ try:
     seen_titles, n = [], 1
     while True:
         seen_titles.append(js("document.querySelector('.driver-popover-title').textContent"))
+        if seen_titles[-1] in ("維修與常駐：兩個職位鈕", "點開職位鈕", "指定：選一個對話", "卸任與換人"):
+            shot("職位-導覽-" + seen_titles[-1].split("：")[0])
+        if seen_titles[-1] == "指定：選一個對話":
+            check("導覽示範指定清單（只看不指定）", js("!!document.querySelector('.dialog .pick')"))
         if js("document.querySelector('.driver-popover-next-btn').textContent") == "完成":
             break
         tour_next(); n += 1
@@ -858,7 +907,7 @@ try:
     check("說話：做完整個主題，狀態還原", snap() == base)
     # 點成員選單、整理面板這類「真的打開」的步驟，結束後面板都收掉
     open_topic("top")
-    goto(2); time.sleep(0.4)
+    goto(js("TOUR_TOPICS.find(t => t.id === 'top').steps.findIndex(s => s.title === '下線 N') + 1")); time.sleep(0.4)
     check("狀態列：下線 N 真的打開了整理面板並標出來", js("document.querySelector('.tidy-pop') !== null") and js("document.querySelector('.tidy-pop').classList.contains('driver-active-element')"))
     key("Escape"); time.sleep(0.8)
     check("狀態列：中途關掉，整理面板收掉", js("document.querySelector('.tidy-pop')") is None and snap() == base)

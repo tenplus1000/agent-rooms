@@ -312,11 +312,13 @@ class WakeTest(unittest.TestCase):
         self.core.set_global(USER, "s-m", "")
         self.assertNotIn("s-m", self.core.post("s-a", self.room, "@維修 在嗎")["wake"])  # 取消後叫不到
 
-    def test_global_role_alias_becomes_the_name(self):
-        self.core.register("s-r", "claude", "agent-rooms")
+    def test_global_role_keeps_its_name_and_is_labelled_with_the_title(self):
+        self.core.register("s-r", "claude", "阿明")
         got = self.core.set_global(USER, "s-r", "resident", "管家")
-        self.assertEqual(got["name"], "管家")                              # 房裡標「來自 管家」，跟 @管家 對得上
-        self.assertEqual(self.core.post("s-r", self.room, "大家好")["from_name"], "管家")
+        self.assertEqual(got["name"], "阿明")                            # 職位和名字分開
+        self.assertEqual(self.core.post("s-r", self.room, "大家好")["from_name"], "阿明（管家）")   # 看得出是 @管家 那個
+        for call in ("@管家 在嗎", "@阿明 在嗎"):
+            self.assertIn("s-r", self.core.post(USER, self.room, call)["wake"])    # 兩個叫法都找得到
         self.core.register("s-x", "claude", "小明")
         with self.assertRaises(Exception):
             self.core.set_global(USER, "s-x", "resident", "a")                 # 叫法跟別人的名字撞到

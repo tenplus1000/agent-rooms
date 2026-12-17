@@ -745,3 +745,44 @@ class MemberSettingsTest(unittest.TestCase):
         self.assertEqual((agents["s-win"]["model"], agents["s-win"]["background"]), ("", False))
         core.set_accounts({}, {})                               # 不再是背景成員（例如移出房間、設定檔刪了）
         self.assertFalse(next(a for a in core.overview()["agents"] if a["session"] == "s-bg")["background"])
+
+
+class RoleTitleTest(unittest.TestCase):
+    """兩個全域職位的叫法：使用者可改、沒人當也記著、指定時用它、改名時現任跟著改。"""
+    def setUp(self):
+        self.core = Core(tempfile.mkdtemp())
+        self.core.register("s-a", kind="claude", name="甲")
+        self.core.register("s-b", kind="codex", name="乙")
+
+    def test_defaults_and_editing_without_holder(self):
+        self.assertEqual(self.core.overview()["role_titles"], {"maintainer": "維修", "resident": "常駐"})
+        self.core.set_role_title(USER, "resident", "管家")
+        self.assertEqual(self.core.overview()["role_titles"]["resident"], "管家")
+        with self.assertRaises(RoomError):
+            self.core.set_role_title(USER, "maintainer", "管家")        # 跟另一個職位撞名
+        with self.assertRaises(RoomError):
+            self.core.set_role_title(USER, "maintainer", "甲")          # 跟某個對話撞名
+        with self.assertRaises(RoomError):
+            self.core.set_role_title("s-a", "maintainer", "工具人")      # 只有使用者能改
+
+    def test_title_and_name_are_separate(self):
+        self.core.set_role_title(USER, "maintainer", "工具人")
+        self.core.set_global(USER, "s-a", "maintainer")
+        self.assertEqual(self.core.name_of("s-a"), "甲")                 # 名字不動
+        self.assertEqual(self.core.overview()["globals"]["s-a"]["alias"], "工具人")
+        self.core.set_role_title(USER, "maintainer", "修理")             # 改職位：只改叫法
+        self.assertEqual((self.core.name_of("s-a"), self.core.overview()["globals"]["s-a"]["alias"]), ("甲", "修理"))
+        self.core.rename(USER, "s-a", "阿甲")                            # 改名：只改名字
+        self.assertEqual(self.core.overview()["globals"]["s-a"]["alias"], "修理")
+        room = self.core.create_room(USER, "房")["room_id"]
+        self.core.move(USER, "s-b", room)
+        for call in ("@修理 壞了", "@阿甲 壞了"):
+            self.assertIn("s-a", self.core.post("s-b", room, call)["wake"])
+        self.core.set_global(USER, "s-a", "")
+        self.assertEqual(self.core.name_of("s-a"), "阿甲")
+        self.assertEqual(self.core.overview()["role_titles"]["maintainer"], "修理")   # 職位叫法留著
+
+    def test_old_data_takes_the_holders_alias(self):
+        self.core.set_global(USER, "s-b", "resident", alias="菲")
+        self.core.state.pop("role_titles", None)
+        self.assertEqual(self.core.role_titles()["resident"], "菲")

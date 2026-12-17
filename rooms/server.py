@@ -36,7 +36,7 @@ def _log_rejected(path, token):
 NONCES = sigauth.NonceCache()
 SigError = sigauth.SigError
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/windows", "/api/autonames", "/api/accounts")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/windows", "/api/autonames", "/api/accounts")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 
@@ -184,6 +184,8 @@ def make_handler(core, remote=False):
                 return core.issue_key(actor, a["identity"], a.get("label", ""))
             if method == "POST" and path == "/api/global":
                 return core.set_global(actor, a["session"], a.get("kind", ""), a.get("alias", ""))
+            if method == "POST" and path == "/api/role_title":
+                return core.set_role_title(actor, a.get("kind", ""), a.get("title", ""))
             if method == "GET" and path == "/api/calendar":
                 return core.calendar()
             if method == "POST" and path == "/api/calendar":
