@@ -1,0 +1,95 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from rooms import claude_records as cr
+
+OWNER = '{"type":"session-owner","accountUuid":"aaaa","sessionId":"s1"}\n'
+BRIDGE = '{"type":"bridge-session","sessionId":"s1","bridgeSessionId":"cse_1","ownerAccountUuid":"aaaa"}\n'
+TALK = '{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"},"version":"2.1.300"}\n'
+
+
+class StripTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.state = os.path.join(self.tmp, "state")
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(self.home, "projects", "p"))
+        self.path = os.path.join(self.home, "projects", "p", "s1.jsonl")
+        with open(self.path, "w") as fh:
+            fh.write(TALK + OWNER + TALK + BRIDGE + TALK)
+        old = time.time() - 3600
+        os.utime(self.path, (old, old))
+        self.p = mock.patch.object(cr, "STATE_DIR", self.state)
+        self.p.start()
+
+    def tearDown(self):
+        self.p.stop()
+
+    def test_idle_closed_conversation_loses_only_owner_lines_and_keeps_its_time(self):
+        before = os.stat(self.path).st_mtime_ns
+        self.assertEqual(cr.strip_file(self.path, lambda s: False), 2)
+        text = open(self.path).read()
+        self.assertNotIn("session-owner", text)
+        self.assertNotIn("bridge-session", text)
+        self.assertEqual(text.count('"type":"user"'), 3)                 # 對話內容一行都沒少
+        self.assertEqual(os.stat(self.path).st_mtime_ns, before)          # /resume 清單順序不變
+
+    def test_open_or_recently_written_conversations_are_left_alone(self):
+        self.assertIsNone(cr.strip_file(self.path, lambda s: s == "s1"))  # 有程式開著
+        os.utime(self.path, None)
+        self.assertIsNone(cr.strip_file(self.path, lambda s: False))      # 剛寫過
+        self.assertIn("session-owner", open(self.path).read())
+
+    def test_removed_lines_can_be_put_back(self):
+        original = open(self.path).read()
+        cr.strip_file(self.path, lambda s: False)
+        kept = [os.path.join(self.state, "owner-strip", f) for f in os.listdir(os.path.join(self.state, "owner-strip"))]
+        cr.restore(kept[0])
+        self.assertEqual(open(self.path).read(), original)
+
+    def test_sweep_skips_unchanged_files_and_can_be_turned_off(self):
+        self.assertEqual(list(cr.strip_all([self.home], lambda s: False, log=lambda *a: None).values()), [2])
+        self.assertEqual(cr.strip_all([self.home], lambda s: False, log=lambda *a: None), {})
+        with open(self.path, "a") as fh:
+            fh.write(OWNER)
+        old = time.time() - 3600
+        os.utime(self.path, (old, old))
+        with mock.patch.dict(os.environ, {"ROOMS_CLEAR_SESSION_OWNER": "0"}):
+            self.assertEqual(cr.strip_all([self.home], lambda s: False, log=lambda *a: None), {})
+        self.assertIn("session-owner", open(self.path).read())
+
+    def test_two_accounts_sharing_a_folder_count_once(self):
+        os.symlink(self.home, os.path.join(self.tmp, "home2"))
+        self.assertEqual(len(cr.files([self.home, os.path.join(self.tmp, "home2")])), 1)
+
+
+class WatchTest(StripTest):
+    def test_first_scan_is_the_baseline_then_each_change_is_reported_once(self):
+        self.assertEqual(cr.watch([self.home]), [])                       # 基準：舊的都不報
+        removed = {"type": "attachment", "timestamp": "2026-11-05T05:17:33Z", "version": "2.1.318",
+                   "attachment": {"type": "deferred_tools_delta", "removedNames": ["WebFetch"]}}
+        agent = {"type": "attachment", "attachment": {"type": "agent_listing_delta", "builtInTypes": ["web-fetch"]}}
+        with open(self.path, "a") as fh:
+            fh.write(json.dumps(removed) + "\n" + json.dumps(agent) + "\n" + '{"type":"brand-new-record"}\n')
+        got = {(k, w) for k, w, *_ in cr.watch([self.home])}
+        self.assertEqual(got, {("removed_tool", "WebFetch"), ("builtin_agent", "web-fetch"),
+                               ("record", "brand-new-record"), ("record", "attachment"), ("version", "2.1.318")})
+        with open(self.path, "a") as fh:
+            fh.write(json.dumps(removed) + "\n")
+        self.assertEqual(cr.watch([self.home]), [])                       # 同一件不重報
+        text = cr.describe([("removed_tool", "WebFetch", "2.1.318", "2026-11-05T05:17:33Z", "s1.jsonl")])
+        self.assertIn("WebFetch", text)
+        self.assertIn("2.1.318", text)
+
+    def test_half_written_last_line_waits(self):
+        cr.watch([self.home])
+        with open(self.path, "a") as fh:
+            fh.write('{"type":"half')
+        self.assertEqual(cr.watch([self.home]), [])
+        with open(self.path, "a") as fh:
+            fh.write('-written"}\n')
+        self.assertEqual([w for k, w, *_ in cr.watch([self.home])], ["half-written"])

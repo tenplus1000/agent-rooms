@@ -1587,10 +1587,47 @@ def window_loop():
         time.sleep(WINDOW_EVERY)
 
 
+RECORDS_EVERY = 60          # 清帳號擁有者紀錄
+WATCH_EVERY = 600           # 查 Claude Code 默默改掉的東西
+
+
+def report_changes(text):
+    """寫進維修的專屬管道（使用者不選房間時跟維修講話的那間），使用者看得到；沒有維修就只記 log。"""
+    ov = call("GET", "/api/overview")
+    sid = next((s for s, g in (ov.get("globals") or {}).items() if g.get("kind") == "maintainer"), None)
+    room = next((r["room_id"] for r in ov["rooms"] if sid and r.get("desk") == sid), None)
+    if not room:
+        log("Claude Code 有變動，但沒有維修的專屬管道可以寫：", text)
+        return
+    call("POST", f"/api/rooms/{room}/post", text=text, **{"as": sid})
+
+
+def records_loop():
+    """對話紀錄裡 Claude Code 自己寫的東西：閒置的對話拿掉帳號擁有者紀錄；默默改掉的東西在專屬管道回報（rooms/claude_records.py）。"""
+    from rooms import claude_records
+    is_open = lambda session: claude_alive(session)
+    last_watch = 0.0
+    while True:
+        try:
+            claude_records.strip_all(claude_homes(), is_open, log=lambda *a: log(*a))
+        except Exception as error:
+            log("清帳號擁有者紀錄失敗", error)
+        if time.time() - last_watch > WATCH_EVERY:
+            last_watch = time.time()
+            try:
+                changes = claude_records.watch(claude_homes())
+                if changes:
+                    report_changes(claude_records.describe(changes))
+            except Exception as error:
+                log("查 Claude Code 的變動失敗", error)
+        time.sleep(RECORDS_EVERY)
+
+
 def main():
     workers = {}
     start_local_helper()
     threading.Thread(target=window_loop, daemon=True).start()
+    threading.Thread(target=records_loop, daemon=True).start()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
     from rooms import fire, slack

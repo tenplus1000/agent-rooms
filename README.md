@@ -93,6 +93,11 @@ Opening windows works out of the box on WSL (a Windows Terminal tab) and macOS (
 
 A Codex window has to be attached to the app-server for the room to deliver into it: open it with `codex` or `codex resume <id>`, without flags such as `-c` / `--enable` / `--disable` / `--search` (with those it runs standalone).
 
+#### Claude Code records the dispatcher looks after
+
+- **Switching accounts is not blocked**: Claude Code writes which account a conversation belongs to into its record (`session-owner`, plus `bridge-session` once Remote Control was on). Resuming it with another account is then stopped, leaving only exit, change login or copy. The record is on your own machine and switching accounts is your choice, so once no program has the conversation open and it has been idle for 5 minutes, the dispatcher removes those two kinds of lines. No conversation line changes and the modified time stays. The removed lines are kept with their line numbers in `~/.local/state/agent-rooms/owner-strip/` for 7 days; `rooms.claude_records.restore` puts them back. Set `ROOMS_CLEAR_SESSION_OWNER=0` to keep the check (for example when one account is a work account).
+- **Silent changes are reported**: every 10 minutes it reads what was newly written to the records. When Claude Code removes a tool from the main conversation, adds a built-in subagent, writes a kind of record not seen before, or starts using a new version, it posts in the maintainer's own channel (marked as automatic). The first run only sets the baseline; each change is reported once.
+
 ### 3. Open a room
 
 ```bash

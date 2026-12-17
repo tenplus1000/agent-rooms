@@ -723,7 +723,11 @@ try:
     open(scan_tree + "/new.env", "w").write(f"X={KB}\n")
     fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    settle(1)
+    for _ in range(100):                                 # 假的小幫手是另一支程式：等它真的開始收連線，頁面重載才找得到它
+        try:
+            socket.create_connection(("127.0.0.1", 8797), timeout=0.2).close(); break
+        except OSError:
+            time.sleep(0.05)
     js("localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:8797')); location.reload()"); wait_load()
     js("refreshAccounts()"); settle(1)
     check("左邊額度欄列出每個帳號", js("[...document.querySelectorAll('#quota .qcard .nm span')].map(x => x.textContent).join(',')") == "claude,codex")
