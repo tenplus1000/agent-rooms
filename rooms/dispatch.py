@@ -1612,6 +1612,10 @@ def records_loop():
             claude_records.strip_all(claude_homes(), is_open, log=lambda *a: log(*a))
         except Exception as error:
             log("清帳號擁有者紀錄失敗", error)
+        try:
+            claude_records.clear_codex_creators(ACCOUNTS, log=lambda *a: log(*a))
+        except Exception as error:
+            log("清 Codex 建立者帳號失敗", error)
         if time.time() - last_watch > WATCH_EVERY:
             last_watch = time.time()
             try:

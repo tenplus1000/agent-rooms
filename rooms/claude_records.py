@@ -10,7 +10,13 @@
    （agent_listing_delta 的 builtInTypes）、紀錄裡出現沒看過的紀錄種類、新的版本號。第一次掃當基準不回報，
    之後同一件只報一次。2026-11-05 主對話的 WebFetch 被換成 web-fetch 子代理，紀錄裡當下就有
    removedNames: ["WebFetch"]，使用者一個月後才撞到。
+
+3. Codex 對話的建立者帳號（清掉）：Codex 從 2026-09-26 起（對話清單資料庫的第 56 號設定 threads creator identity）
+   在每個對話記下是哪個帳號開的（creator_user_id、creator_account_id），resume 選單只列目前帳號開的。
+   兩個帳號共用同一份對話清單（config.toml 的 sqlite_home）時，就變成各看各的。清空這兩欄，兩個帳號都看得到
+   全部；清掉的值記在 codex-creators.jsonl，可以照 id 寫回去。ROOMS_CLEAR_CODEX_CREATOR=0 關掉。
 """
+import sqlite3
 import glob
 import json
 import os
@@ -240,3 +246,78 @@ def describe(changes):
     if any(k == "removed_tool" for k, *_ in changes):
         lines.append("工具被拿掉時，先查 code.claude.com 的文件有沒有關掉的方法（例如 web-fetch 子代理用 permissions.deny 的 Agent(web-fetch) 關）。")
     return "\n".join(lines)
+
+
+# ── 3. Codex 對話的建立者帳號 ──────────────────────────────
+
+def codex_enabled():
+    return os.environ.get("ROOMS_CLEAR_CODEX_CREATOR", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def codex_databases(homes):
+    """各 Codex 帳號的對話清單（config.toml 的 sqlite_home，沒設就在帳號資料夾）；共用的同一份只算一次。"""
+    found = {}
+    for home in homes:
+        root = home
+        try:
+            with open(os.path.join(home, "config.toml"), encoding="utf-8") as fh:
+                m = re.search(r'^\s*sqlite_home\s*=\s*"([^"]+)"', fh.read(), re.M)
+            if m:
+                root = os.path.expanduser(m.group(1))
+        except OSError:
+            pass
+        for path in glob.glob(os.path.join(root, "state_*.sqlite")):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            found.setdefault((st.st_dev, st.st_ino), path)
+    return sorted(found.values())
+
+
+def clear_codex_creators(homes, log=print):
+    """清空 threads 的建立者帳號，回清了幾筆。清掉的值先記下來（可以寫回）。"""
+    if not codex_enabled():
+        return 0
+    total = 0
+    for db in codex_databases(homes):
+        try:
+            con = sqlite3.connect(db, timeout=5)
+            try:
+                cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
+                if not {"creator_user_id", "creator_account_id"} <= cols:
+                    continue
+                rows = con.execute("SELECT id, creator_user_id, creator_account_id FROM threads "
+                                   "WHERE creator_user_id IS NOT NULL OR creator_account_id IS NOT NULL").fetchall()
+                if not rows:
+                    continue
+                os.makedirs(STATE_DIR, exist_ok=True)
+                with open(os.path.join(STATE_DIR, "codex-creators.jsonl"), "a", encoding="utf-8") as fh:
+                    for tid, user, account in rows:
+                        fh.write(json.dumps({"db": db, "id": tid, "creator_user_id": user,
+                                             "creator_account_id": account, "at": time.time()}) + "\n")
+                with con:
+                    con.executemany("UPDATE threads SET creator_user_id = NULL, creator_account_id = NULL WHERE id = ?",
+                                    [(r[0],) for r in rows])
+                total += len(rows)
+                log("清掉 Codex 對話的建立者帳號", db, len(rows), "筆")
+            finally:
+                con.close()
+        except sqlite3.Error as error:
+            log("清 Codex 建立者帳號失敗", db, error)
+    return total
+
+
+def restore_codex_creators(path=None):
+    """把記下來的建立者帳號寫回去（反悔用）。"""
+    path = path or os.path.join(STATE_DIR, "codex-creators.jsonl")
+    by_db = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            row = json.loads(line)
+            by_db.setdefault(row["db"], []).append((row["creator_user_id"], row["creator_account_id"], row["id"]))
+    for db, rows in by_db.items():
+        con = sqlite3.connect(db, timeout=5)
+        with con:
+            con.executemany("UPDATE threads SET creator_user_id = ?, creator_account_id = ? WHERE id = ?", rows)
+        con.close()

@@ -108,3 +108,32 @@ class ReportTest(unittest.TestCase):
         with mock.patch.object(dispatch, "call", call):
             dispatch.report_changes("變動")
         self.assertEqual(sent, [("/api/rooms/R10/post", {"text": "變動", "as": "m"})])
+
+
+class CodexCreatorTest(unittest.TestCase):
+    def test_creator_columns_are_cleared_once_shared_and_can_be_restored(self):
+        tmp = tempfile.mkdtemp()
+        shared, a, b = (os.path.join(tmp, n) for n in ("shared", "a", "b"))
+        for d in (shared, a, b):
+            os.makedirs(d)
+        for d in (a, b):
+            open(os.path.join(d, "config.toml"), "w").write(f'model = "x"\nsqlite_home = "{shared}"\n')
+        import sqlite3
+        db = os.path.join(shared, "state_5.sqlite")
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE threads (id TEXT, creator_user_id TEXT, creator_account_id TEXT)")
+        con.executemany("INSERT INTO threads VALUES (?,?,?)", [("t1", "u1", "acc1"), ("t2", "u2", "acc2"), ("t3", None, None)])
+        con.commit(); con.close()
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")):
+            self.assertEqual(cr.codex_databases([a, b]), [db])                    # 共用的同一份只算一次
+            self.assertEqual(cr.clear_codex_creators([a, b], log=lambda *x: None), 2)
+            self.assertEqual(cr.clear_codex_creators([a, b], log=lambda *x: None), 0)
+            con = sqlite3.connect(db)
+            self.assertEqual(con.execute("SELECT count(*) FROM threads WHERE creator_account_id IS NOT NULL").fetchone()[0], 0)
+            con.close()
+            with mock.patch.dict(os.environ, {"ROOMS_CLEAR_CODEX_CREATOR": "0"}):
+                self.assertEqual(cr.clear_codex_creators([a, b], log=lambda *x: None), 0)
+            cr.restore_codex_creators()
+            con = sqlite3.connect(db)
+            self.assertEqual(con.execute("SELECT creator_account_id FROM threads WHERE id='t2'").fetchone()[0], "acc2")
+            con.close()
