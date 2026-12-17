@@ -1159,10 +1159,14 @@ class HeadlessClaudeWorker(Worker):
                 log(self.session, "Claude 成員出錯", error)
                 time.sleep(BACKOFF["error"])
 
-    def turn(self, room_id, events):
+    def turn(self, room_id, events, prompt=None):
+        """prompt：不送這批訊息，改送這段（房間拒收代貼時補的那一輪）。"""
         member = claude_member(self.session)
-        room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
-        text = render_claude(room, self.session, events)
+        if prompt is None:
+            room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
+            text = render_claude(room, self.session, events)
+        else:
+            text = prompt
         room_cmd = os.path.join(ROOT, "bin", "room")
         args = [CLAUDE_BIN, "-p", "--output-format", "json", "--permission-mode", member["mode"],
                 "--allowedTools", f"Bash({room_cmd}:*)"]
@@ -1255,11 +1259,11 @@ class HeadlessClaudeWorker(Worker):
             return
         self.reported = None
         log(self.session, "那一輪跑完", f"{result.get('duration_ms', 0) / 1000:.0f} 秒")
-        self.relay_if_silent(room_id, events, said)
+        self.relay_if_silent(room_id, events, said, retry=prompt is None)
 
     RELAY_CLIP = 3000
 
-    def relay_if_silent(self, room_id, events, said):
+    def relay_if_silent(self, room_id, events, said, retry=True):
         """這一輪一句都沒在房裡說：把它最後的輸出代貼進房間，叫醒找它的人。
 
         背景成員最後寫的話只在它自己的輸出裡，房間看不到；它忘了 say、或以為「等一下會被叫醒」時，
@@ -1284,8 +1288,20 @@ class HeadlessClaudeWorker(Worker):
             if len(text) > self.RELAY_CLIP:
                 text = text[:self.RELAY_CLIP] + f"…（全文在 {os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl')}）"
             head = "（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）"
-            call("POST", f"/api/rooms/{room_id}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
-                 **{"as": self.session})
+            try:
+                call("POST", f"/api/rooms/{room_id}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
+                     **{"as": self.session})
+            except Refused as error:
+                # 房間明確不收（例如判官擋下）：代貼的人改不了內容，交回它自己照原因改寫再說。只補一輪，免得來回打轉
+                if not retry:
+                    self.note("relay_refused", f"代貼被房間拒收，補的那一輪也沒在房裡回話：{error}", light=True)
+                    return
+                self.note("relay_refused", f"代貼被房間拒收，交回它自己改寫：{error}")
+                who = "、".join(askers) or "找你的人"
+                self.turn(room_id, events, prompt=(
+                    f"（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{error}\n"
+                    f"請照這個原因改寫，自己用 room say 回給 {who}（房號 {room_id}）。"))
+                return
             self.note("relayed", "這一輪沒在房裡回話，最後的輸出已代貼進房間")
         except Exception as error:
             log(self.session, "代貼最後的輸出失敗", error)

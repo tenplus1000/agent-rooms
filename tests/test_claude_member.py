@@ -133,6 +133,39 @@ sys.exit(1 if fail else 0)
         self.assertIn("兩處都改完了", posted[0]["text"])
         self.assertEqual(posted[0]["as"], "me")                        # 以它的身分貼
 
+    def test_refused_relay_goes_back_to_the_member_once(self):
+        """代貼被房間拒收（例如判官擋下）：補一輪把原因交給它自己改寫；補的那輪又被拒就只亮燈，不再補。"""
+        base = self._relay_call(False)
+        def call(method, path, **kw):
+            if path == "/api/rooms/R1/post":
+                self.posts.append((path, kw))
+                raise dispatch.Refused("判官擋下的理由")
+            return base(method, path, **kw)
+        dispatch.call = call
+        worker = dispatch.HeadlessClaudeWorker("me")
+        events = [{"seq": 7, "from": "boss", "wake": ["me"]}]
+        with mock.patch.object(worker, "turn") as turn, mock.patch.object(worker, "note") as note:
+            worker.relay_if_silent("R1", events, "有一句權利提醒的輸出")
+            turn.assert_called_once()
+            prompt = turn.call_args.kwargs["prompt"]
+            self.assertIn("判官擋下的理由", prompt)
+            self.assertIn("升級", prompt)                                  # 告訴它要回給誰
+            worker.relay_if_silent("R1", events, "還是一樣", retry=False)   # 補的那一輪
+            turn.assert_called_once()                                      # 不再補
+            self.assertTrue(any(c.kwargs.get("light") for c in note.call_args_list))
+
+    def test_unreachable_room_is_only_logged(self):
+        base = self._relay_call(False)
+        def call(method, path, **kw):
+            if path == "/api/rooms/R1/post":
+                raise RuntimeError("連不上")
+            return base(method, path, **kw)
+        dispatch.call = call
+        worker = dispatch.HeadlessClaudeWorker("me")
+        with mock.patch.object(worker, "turn") as turn:
+            worker.relay_if_silent("R1", [{"seq": 7, "from": "boss", "wake": ["me"]}], "做完了")
+        turn.assert_not_called()
+
     def test_turn_that_spoke_in_the_room_is_left_alone(self):
         dispatch.call = self._relay_call(True)
         dispatch.HeadlessClaudeWorker("me").relay_if_silent("R1", [{"seq": 7, "from": "boss", "wake": ["me"]}], "做完了")
