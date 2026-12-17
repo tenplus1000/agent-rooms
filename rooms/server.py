@@ -202,7 +202,7 @@ def make_handler(core, remote=False):
             if method == "POST" and path == "/api/ack":
                 return core.ack(a["session"], a["room_id"], a["seq"])
             if method == "POST" and path == "/api/accounts":
-                return core.set_accounts(a.get("accounts") or {})
+                return core.set_accounts(a.get("accounts") or {}, a.get("settings"))
             if method == "POST" and path == "/api/autonames":
                 return core.set_auto_names(a.get("found") or {})
             if method == "POST" and path == "/api/windows":

@@ -332,8 +332,9 @@ class Core:
             self._commit()
             return dict(agent)
 
-    def set_accounts(self, accounts):
-        """轉送程式回報各成員用的帳號名（本機才收），畫面上跟名字一起顯示。有變才存檔。"""
+    def set_accounts(self, accounts, settings=None):
+        """轉送程式回報各成員用的帳號名（本機才收），畫面上跟名字一起顯示。有變才存檔。
+        settings：背景成員目前的 {model, effort}（room model 換的）；有給 settings 時，不在裡面的就不是背景成員。"""
         changed = 0
         with self.cond:
             for sid, name in (accounts or {}).items():
@@ -342,6 +343,16 @@ class Core:
                 if agent and name and agent.get("account") != name:
                     agent["account"] = name
                     changed += 1
+            if settings is not None:
+                for sid, agent in self.state["agents"].items():
+                    s = settings.get(sid)
+                    new = {"model": str(s.get("model") or "")[:80], "effort": str(s.get("effort") or "")[:20]} if isinstance(s, dict) else None
+                    if agent.get("settings") != new:
+                        if new is None:
+                            agent.pop("settings", None)
+                        else:
+                            agent["settings"] = new
+                        changed += 1
             if changed:
                 self._commit()
         return {"changed": changed}
@@ -810,6 +821,7 @@ class Core:
             a = self.state["agents"][sid]
             members.append({"session": sid, "name": a["name"], "kind": a["kind"],
                             "platform": a.get("platform", ""), "account": a.get("account", ""),
+                            "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
                             "did": did[sid]})
         lit = [t for t in self.state["threads"].values()
@@ -2351,6 +2363,7 @@ class Core:
                 members[a.get("room_id")].append(sid)
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
                                "platform": a.get("platform", ""), "account": a.get("account", ""),
+                               "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                                "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,

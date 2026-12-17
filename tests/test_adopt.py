@@ -76,3 +76,30 @@ class AdoptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelTest(AdoptTest):
+    """room model：換背景成員的模型（下一輪生效）；自己開視窗的對話換不了。"""
+    def test_background_claude_member_gets_the_new_model(self):
+        cli.adopt("s-host", "R1", "s-1", "one", name="鯨魚")
+        cli.set_model("s-host", "R1", "s-1", "haiku", "low")
+        member = json.loads((self.tmp / "cm" / "s-1.json").read_text())
+        self.assertEqual((member["model"], member["effort"]), ("haiku", "low"))
+        cli.set_model("s-host", "R1", "s-1", "default")
+        self.assertIsNone(json.loads((self.tmp / "cm" / "s-1.json").read_text())["model"])
+
+    def test_codex_model_is_checked_first(self):
+        cli.adopt("s-host", "R1", "t-1", "cx", name="烏龜")
+        with mock.patch.object(dispatch, "check_model", side_effect=RuntimeError("沒有這個模型")):
+            with self.assertRaises(SystemExit):
+                cli.set_model("s-host", "R1", "t-1", "no-such")
+        with mock.patch.object(dispatch, "check_model"):
+            cli.set_model("s-host", "R1", "t-1", "some-model")
+        self.assertEqual(json.loads((self.tmp / "xm" / "t-1.json").read_text())["model"], "some-model")
+
+    def test_a_window_conversation_is_refused_with_the_reason(self):
+        with self.assertRaises(SystemExit) as got:
+            cli.set_model("s-host", "R1", "s-window", "haiku")
+        self.assertIn("自己開視窗", str(got.exception))
+        with self.assertRaises(SystemExit):
+            cli.set_model("s-stranger", "R1", "s-1", "haiku")

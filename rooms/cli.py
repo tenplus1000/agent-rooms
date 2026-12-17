@@ -752,6 +752,39 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
           "name": name or agents.get(session, {}).get("name")})
 
 
+def set_model(actor, room_id, session, model, effort=None):
+    """換背景成員（room spawn 開的、room adopt 叫進來的）的模型與推理強度，下一輪開始用。
+    model 寫 default 就是改回帳號預設。自己開視窗的對話不在房間的設定裡：模型在它自己的視窗換（/model）。
+    只有使用者、全域角色、這間房的負責人能換。"""
+    from rooms import dispatch
+    room = call("GET", f"/api/rooms/{room_id}", actor)
+    if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
+        sys.exit("只有使用者、全域角色或房間負責人能換成員的模型")
+    model = None if model in ("default", "預設", "") else model
+    claude = dispatch.claude_member(session)
+    codex = dispatch.codex_member(session)
+    if claude:
+        path, member = os.path.join(dispatch.CLAUDE_MEMBERS, session + ".json"), claude
+    elif codex:
+        try:
+            dispatch.check_model(codex["home"], model, effort)
+        except RuntimeError as error:
+            sys.exit(f"錯誤：{error}")
+        path, member = os.path.join(dispatch.CODEX_MEMBERS, session + ".json"), codex
+    else:
+        sys.exit("這個成員是自己開視窗的對話，房間換不了它的模型：在它的視窗裡換（Claude 打 /model，Codex 打 /model）。"
+                 "房間能換的是 room spawn 開的、room adopt 叫進來的背景成員。")
+    member = dict(member, model=model, effort=effort if effort is not None else member.get("effort"))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(member, fh, ensure_ascii=False, indent=1)
+    # 畫面上馬上看到（轉送程式每 15 秒也會回報一次）
+    call("POST", "/api/accounts", accounts={}, settings={**{a["session"]: {"model": a.get("model"), "effort": a.get("effort")}
+                                                         for a in call("GET", "/api/overview")["agents"] if a.get("background")},
+                                                      session: {"model": model or "", "effort": member.get("effort") or ""}})
+    show({"session": session, "model": model or "（帳號預設）", "effort": member.get("effort") or "（帳號預設）",
+          "note": "下一輪開始用；現在正在跑的那一輪照舊跑完"})
+
+
 def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
@@ -873,6 +906,8 @@ def main(argv=None):
     s.add_argument("--effort", default=None, help="這個成員的推理強度（low、medium、high、xhigh、max；Codex 有的模型另有 ultra）")
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"],
                    help="Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）")
+    s = sub.add_parser("model", help="換背景成員（spawn 開的、adopt 叫進來的）的模型；寫 default 改回帳號預設；下一輪開始用")
+    s.add_argument("target"); s.add_argument("model"); s.add_argument("--effort", default=None)
     s = sub.add_parser("adopt", help="把一段已經存在的 Claude／Codex 對話叫進這間房當背景成員（被 @ 時用指定帳號接著跑）；重跑可換帳號、模型")
     s.add_argument("target_session", help="那段對話的 id")
     s.add_argument("--account", required=True, help="用哪個帳號跑：ROOMS_CLAUDE_HOMES 或 ROOMS_CODEX_HOMES 裡的名字")
@@ -1025,6 +1060,8 @@ def main(argv=None):
         return show(call("GET", "/api/overview"))
     if a.cmd == "role":
         return show(call("POST", "/api/role", actor, session=agent_of(a.target), role=a.text))
+    if a.cmd == "model":
+        return set_model(actor, current_room(actor, a.room), agent_of(a.target), a.model, a.effort)
     if a.cmd == "adopt":
         return adopt(actor, current_room(actor, a.room), a.target_session, a.account, a.name, a.cwd, a.model,
                      a.effort, a.mode, a.role)

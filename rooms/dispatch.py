@@ -1535,6 +1535,18 @@ def accounts_of(agents):
     return got
 
 
+def member_settings(agents):
+    """背景成員（房間開的、room adopt 叫進來的）目前設定的模型與推理強度：{session: {"model", "effort"}}。
+    沒列的就不是背景成員（自己開視窗的對話：模型在它自己的視窗裡換）。model 空的＝帳號預設。"""
+    got = {}
+    for a in agents:
+        sid = a["session"]
+        member = (claude_member(sid) or {}) if a.get("kind") == "claude" else codex_member(sid) if a.get("kind") == "codex" else {}
+        if member:
+            got[sid] = {"model": member.get("model") or "", "effort": member.get("effort") or ""}
+    return got
+
+
 def window_loop():
     """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
@@ -1544,7 +1556,7 @@ def window_loop():
             log("回報視窗狀態失敗", error)
         try:
             agents = [a for a in call("GET", "/api/overview")["agents"] if not a.get("shelved")]
-            call("POST", "/api/accounts", accounts=accounts_of(agents))
+            call("POST", "/api/accounts", accounts=accounts_of(agents), settings=member_settings(agents))
             got = call("POST", "/api/autonames", found=conversation_names(agents))
             for sid, name in (got.get("renamed") or {}).items():
                 log(sid, "照對話名稱改名為", name)

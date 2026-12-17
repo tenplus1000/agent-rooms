@@ -732,3 +732,16 @@ class FyiWakeTest(unittest.TestCase):
         ev = self.core.post("s-a", self.room, "誰可以幫忙看一下測試", judged={"probs": {"選音": 0.8, "選音測codex": 0.1}})
         self.assertEqual(ev["wake"], ["s-b"])
         self.assertNotIn("fyi", ev)
+
+
+class MemberSettingsTest(unittest.TestCase):
+    def test_background_members_show_their_model(self):
+        core = Core(tempfile.mkdtemp())
+        core.register("s-bg", kind="codex", name="背景")
+        core.register("s-win", kind="claude", name="視窗")
+        core.set_accounts({}, {"s-bg": {"model": "m-1", "effort": "high"}})
+        agents = {a["session"]: a for a in core.overview()["agents"]}
+        self.assertEqual((agents["s-bg"]["model"], agents["s-bg"]["effort"], agents["s-bg"]["background"]), ("m-1", "high", True))
+        self.assertEqual((agents["s-win"]["model"], agents["s-win"]["background"]), ("", False))
+        core.set_accounts({}, {})                               # 不再是背景成員（例如移出房間、設定檔刪了）
+        self.assertFalse(next(a for a in core.overview()["agents"] if a["session"] == "s-bg")["background"])
