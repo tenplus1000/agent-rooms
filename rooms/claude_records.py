@@ -93,6 +93,8 @@ def strip_file(path, is_open, now=None):
         if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns) or is_open(os.path.basename(path)[:-6]):
             os.remove(tmp)                 # 讀的時候有人寫進去：不換，下一輪再來
             return None
+        if any(text.startswith('{"type":"bridge-session"') for _, text in removed):
+            _remember_rc(os.path.basename(path)[:-len(".jsonl")])
         os.makedirs(os.path.join(STATE_DIR, "owner-strip"), exist_ok=True)
         keep = os.path.join(STATE_DIR, "owner-strip", f"{os.path.basename(path)}.{int(now)}.removed.json")
         with open(keep, "w", encoding="utf-8") as fh:
@@ -107,6 +109,36 @@ def strip_file(path, is_open, now=None):
         except OSError:
             pass
         return None
+
+
+# bridge-session 行也是「開過 Remote Control」的唯一痕跡：轉送程式重開視窗時照它決定要不要帶
+# --remote-control。拿掉之前先把對話 id 記進這份清單，清單不隨備份過期刪掉。
+RC_FILE = "remote-control-sessions.json"
+
+
+def _remember_rc(session):
+    got = set(_load(RC_FILE, []))
+    if session not in got:
+        got.add(session)
+        _save(RC_FILE, sorted(got))
+
+
+def had_remote_control(session):
+    """這個對話開過 Remote Control、而 bridge-session 行已經被這裡拿掉了嗎。
+    第一次用時，從還留著的備份補登（記清單之前就清過的對話）。"""
+    got = _load(RC_FILE, None)
+    if got is None:
+        got = set()
+        for path in glob.glob(os.path.join(STATE_DIR, "owner-strip", "*.removed.json")):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    info = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if any(text.startswith('{"type":"bridge-session"') for _, text in info.get("removed", [])):
+                got.add(os.path.basename(info["path"])[:-len(".jsonl")])
+        _save(RC_FILE, sorted(got))
+    return session in set(got)
 
 
 def restore(removed_json):

@@ -162,3 +162,27 @@ class CodexMetaTest(unittest.TestCase):
         self.assertEqual(payload, {"id": "x", "cwd": "/w"})
         self.assertEqual(lines[1], '{"type":"response_item","payload":{}}')
         self.assertEqual(int(os.stat(path).st_mtime), int(old))
+
+
+class RemoteControlMemoryTest(unittest.TestCase):
+    def test_stripped_bridge_session_is_still_known(self):
+        tmp = tempfile.mkdtemp()
+        proj = os.path.join(tmp, "projects", "-w")
+        os.makedirs(proj)
+        rc = os.path.join(proj, "s-rc.jsonl")
+        plain = os.path.join(proj, "s-plain.jsonl")
+        open(rc, "w").write('{"type":"user"}\n{"type":"bridge-session","sessionId":"s-rc"}\n{"type":"session-owner"}\n')
+        open(plain, "w").write('{"type":"user"}\n{"type":"session-owner"}\n')
+        old = time.time() - 3600
+        for p in (rc, plain):
+            os.utime(p, (old, old))
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")):
+            self.assertEqual(cr.strip_file(rc, lambda s: False), 2)
+            self.assertEqual(cr.strip_file(plain, lambda s: False), 1)
+            self.assertNotIn("bridge-session", open(rc).read())
+            self.assertTrue(cr.had_remote_control("s-rc"))
+            self.assertFalse(cr.had_remote_control("s-plain"))
+            # 記清單之前就清過的：從備份補登
+            os.remove(os.path.join(tmp, "state", cr.RC_FILE))
+            self.assertTrue(cr.had_remote_control("s-rc"))
+            self.assertFalse(cr.had_remote_control("s-plain"))

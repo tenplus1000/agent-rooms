@@ -733,7 +733,11 @@ def configured_mode(home):
 def had_remote_control(session):
     """這個對話開過 Remote Control 嗎（紀錄裡有 bridge-session 列）。
     Claude Code 2.1.339 起接回對話不再自己接上 RC，要啟動時帶 --remote-control；
-    只對開過的帶，沒開過的維持原樣，不讓每個視窗都出現在手機上。"""
+    只對開過的帶，沒開過的維持原樣，不讓每個視窗都出現在手機上。
+    換帳號用的清理會拿掉 bridge-session 列，拿掉前記在 claude_records 的清單裡，兩邊都要看。"""
+    from rooms import claude_records
+    if claude_records.had_remote_control(session):
+        return True
     for home in claude_homes():
         for p in glob.glob(os.path.join(home, "projects", "*", session + ".jsonl")):
             try:
