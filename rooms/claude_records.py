@@ -18,7 +18,7 @@ import re
 import time
 
 STRIP_PREFIXES = (b'{"type":"session-owner"', b'{"type":"bridge-session"')
-IDLE = 300                 # 紀錄檔這麼久沒寫入、也沒有程式開著這個對話，才動它
+IDLE = 10                  # 紀錄檔這麼久沒寫入、也沒有程式開著這個對話，才動它（使用者關掉換帳號重開大多在 30 秒內）
 KEEP = 7 * 86400           # 拿掉的行留多久
 STATE_DIR = os.path.expanduser(os.environ.get("ROOMS_STATE_DIR", "~/.local/state/agent-rooms"))
 TYPE_AT_START = re.compile(rb'^\{"type":\s*"([A-Za-z0-9_-]+)"')

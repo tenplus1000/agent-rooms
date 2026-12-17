@@ -95,7 +95,7 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 
 #### 轉送程式順便處理的 Claude Code 紀錄
 
-- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。對話檔在本機，換帳號是你自己的選擇，所以轉送程式在對話沒有程式開著、閒置 5 分鐘後，把這兩種紀錄拿掉，對話內容一行都不動、修改時間照舊。拿掉的行連同行號存在 `~/.local/state/agent-rooms/owner-strip/`（7 天），`rooms.claude_records.restore` 可以照原位插回去。要保留這道檢查（例如其中一個帳號是公司的）就設 `ROOMS_CLEAR_SESSION_OWNER=0`。
+- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。對話檔在本機，換帳號是你自己的選擇，所以轉送程式在對話沒有程式開著、閒置 10 秒後，把這兩種紀錄拿掉，對話內容一行都不動、修改時間照舊。拿掉的行連同行號存在 `~/.local/state/agent-rooms/owner-strip/`（7 天），`rooms.claude_records.restore` 可以照原位插回去。要保留這道檢查（例如其中一個帳號是公司的）就設 `ROOMS_CLEAR_SESSION_OWNER=0`。
 - **默默改掉的東西會告訴你**：每 10 分鐘看一次新寫進紀錄的部分，Claude Code 拿掉主對話的工具、加了內建子代理、出現沒看過的紀錄種類、開始用新版本時，在維修的專屬管道發一則（標明是自動偵測）。第一次跑只建基準，之後同一件只報一次。
 
 ### 3. 開房間

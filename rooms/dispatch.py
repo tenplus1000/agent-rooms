@@ -1587,7 +1587,7 @@ def window_loop():
         time.sleep(WINDOW_EVERY)
 
 
-RECORDS_EVERY = 60          # 清帳號擁有者紀錄
+RECORDS_EVERY = 5           # 清帳號擁有者紀錄（只 stat、沒變的檔不讀，很快）
 WATCH_EVERY = 600           # 查 Claude Code 默默改掉的東西
 
 
