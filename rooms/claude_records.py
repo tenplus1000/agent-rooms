@@ -171,7 +171,7 @@ def _changes_in(path, start):
             if not line.endswith(b"\n"):
                 break                                  # 還在寫的最後一行：下次再讀
             pos += len(line)
-            m = VERSION.search(line)
+            m = VERSION.search(line) if b'"userType":' in line else None     # Claude Code 自己的版本（對話訊息上的），不是外掛或其他工具的
             if m:
                 version = m.group(1).decode()
                 found.append(("version", version, version, ""))
@@ -186,6 +186,8 @@ def _changes_in(path, start):
                 a = o.get("attachment") if isinstance(o.get("attachment"), dict) else o
                 when = o.get("timestamp", "")
                 for name in a.get("removedNames") or ():
+                    if name.startswith("mcp__"):
+                        continue                       # MCP 伺服器斷線也會讓它的工具消失：不是 Claude Code 改的
                     found.append(("removed_tool", name, version or o.get("version", ""), when))
                 for name in a.get("builtInTypes") or ():
                     found.append(("builtin_agent", name, version or o.get("version", ""), when))

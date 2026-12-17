@@ -9,7 +9,7 @@ from rooms import claude_records as cr
 
 OWNER = '{"type":"session-owner","accountUuid":"aaaa","sessionId":"s1"}\n'
 BRIDGE = '{"type":"bridge-session","sessionId":"s1","bridgeSessionId":"cse_1","ownerAccountUuid":"aaaa"}\n'
-TALK = '{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"},"version":"2.1.300"}\n'
+TALK = '{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"},"userType":"external","version":"2.1.300"}\n'
 
 
 class StripTest(unittest.TestCase):
@@ -70,11 +70,12 @@ class StripTest(unittest.TestCase):
 class WatchTest(StripTest):
     def test_first_scan_is_the_baseline_then_each_change_is_reported_once(self):
         self.assertEqual(cr.watch([self.home]), [])                       # 基準：舊的都不報
-        removed = {"type": "attachment", "timestamp": "2026-11-05T05:17:33Z", "version": "2.1.318",
-                   "attachment": {"type": "deferred_tools_delta", "removedNames": ["WebFetch"]}}
+        removed = {"type": "attachment", "timestamp": "2026-11-05T05:17:33Z", "version": "2.1.318", "userType": "external",
+                   "attachment": {"type": "deferred_tools_delta", "removedNames": ["WebFetch", "mcp__x__y"]}}
+        plugin = {"type": "attachment", "plugin": {"version": "9.9.9"}}
         agent = {"type": "attachment", "attachment": {"type": "agent_listing_delta", "builtInTypes": ["web-fetch"]}}
         with open(self.path, "a") as fh:
-            fh.write(json.dumps(removed) + "\n" + json.dumps(agent) + "\n" + '{"type":"brand-new-record"}\n')
+            fh.write(json.dumps(removed) + "\n" + json.dumps(agent) + "\n" + json.dumps(plugin) + "\n" + '{"type":"brand-new-record"}\n')
         got = {(k, w) for k, w, *_ in cr.watch([self.home])}
         self.assertEqual(got, {("removed_tool", "WebFetch"), ("builtin_agent", "web-fetch"),
                                ("record", "brand-new-record"), ("record", "attachment"), ("version", "2.1.318")})
@@ -93,3 +94,17 @@ class WatchTest(StripTest):
         with open(self.path, "a") as fh:
             fh.write('-written"}\n')
         self.assertEqual([w for k, w, *_ in cr.watch([self.home])], ["half-written"])
+
+
+class ReportTest(unittest.TestCase):
+    def test_report_goes_to_the_maintainers_own_channel_as_the_maintainer(self):
+        from rooms import dispatch
+        sent = []
+        def call(method, path, **kw):
+            if path == "/api/overview":
+                return {"globals": {"m": {"kind": "maintainer"}, "r": {"kind": "resident"}},
+                        "rooms": [{"room_id": "R1"}, {"room_id": "R10", "desk": "m"}, {"room_id": "R11", "desk": "r"}]}
+            sent.append((path, kw))
+        with mock.patch.object(dispatch, "call", call):
+            dispatch.report_changes("變動")
+        self.assertEqual(sent, [("/api/rooms/R10/post", {"text": "變動", "as": "m"})])
