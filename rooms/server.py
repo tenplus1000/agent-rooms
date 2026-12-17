@@ -53,16 +53,18 @@ TASK_ACTIONS = {
 
 def make_handler(core, remote=False):
     class Handler(BaseHTTPRequestHandler):
+        # 連線留著重複用：網頁每 2.5 秒問一次總覽，從 Windows 連進 WSL 時每條新連線都要系統配一塊
+        # 連續的記憶體當轉接緩衝，記憶體碎了就配不到、請求直接失敗（瀏覽器顯示 Failed to fetch）。
+        # 每個回應都帶 Content-Length，閒置 30 秒的連線由這邊關掉，不讓執行緒越積越多。
+        protocol_version = "HTTP/1.1"
+        timeout = 30
+
         def log_message(self, fmt, *args):  # 安靜；錯誤照樣回給呼叫端
             pass
 
         def _send(self, status, payload, content_type="application/json; charset=utf-8", *, conditional=False):
             body = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
             if conditional:
-                # Chromium 不會為 HTTP/1.0 回應自動帶回 ETag。只升級總覽回應，
-                # 仍是一請求一連線，其他入口不變。
-                if self.request_version == "HTTP/1.1":
-                    self.protocol_version = "HTTP/1.1"
                 # 視窗狀態與心跳過期都不一定寫檔，以實際回應為準。
                 etag = '"' + hashlib.sha256(body).hexdigest() + '"'
                 for field in self.headers.get_all("If-None-Match", []):
@@ -72,7 +74,6 @@ def make_handler(core, remote=False):
             self.send_response(status)
             if conditional:
                 self.send_header("ETag", etag)
-                self.send_header("Connection", "close")
             self.send_header("Cache-Control", "private, no-cache" if conditional else "no-cache")
             if status != 304:
                 self.send_header("Content-Type", content_type)

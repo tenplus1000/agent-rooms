@@ -92,6 +92,15 @@ class ReopenTest(unittest.TestCase):
         (self.home / "projects" / "-work" / "s-5.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
         self.assertAlmostEqual(dispatch.context_used("s-5", "claude"), 70.005)   # 額度用完的假回應不算
 
+    def test_minute_checks_only_read_the_tail(self):
+        """每分鐘的額度檢查、讀最後幾行：只找路徑、讀檔尾，不把整份對話讀過（對話檔可以到幾百 MB）。"""
+        path = self.home / "projects" / "-work" / "s-7.jsonl"
+        path.write_text(json.dumps({"type": "user", "cwd": "/w"}) + "\n" + ("x" * 1000 + "\n") * 2000)
+        self.assertEqual(dispatch.claude_transcript_path("s-7")[0], str(path))
+        with mock.patch.object(dispatch, "claude_transcript", side_effect=AssertionError("讀了整份")):
+            dispatch.quota_stuck("s-7")
+            dispatch.context_used("s-7", "claude")
+
     def test_transcript_gives_cwd_and_last_permission_mode(self):
         rows = [{"type": "permission-mode", "permissionMode": "default"}, {"type": "user", "cwd": "/srv/a"},
                 {"type": "permission-mode", "permissionMode": "auto"}, {"type": "assistant", "cwd": "/srv/b"}]

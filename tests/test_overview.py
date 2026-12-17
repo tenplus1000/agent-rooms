@@ -71,7 +71,6 @@ class OverviewTest(unittest.TestCase):
             body = response.read()
             if path == "/api/overview" and response.status in (200, 304):
                 self.assertEqual(response.version, 11)
-                self.assertEqual(response.getheader("Connection"), "close")
                 self.assertEqual(response.getheader("Cache-Control"), "private, no-cache")
             if response.status == 304:
                 self.assertEqual(body, b"")
@@ -79,6 +78,32 @@ class OverviewTest(unittest.TestCase):
             return response.status, response.getheader("ETag"), body
         finally:
             conn.close()
+
+    def test_one_connection_serves_many_requests(self):
+        """瀏覽器沿用同一條連線：200、304、別的入口、出錯的請求，連線都不斷。"""
+        self.start()
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/api/overview")
+        first = conn.getresponse()
+        first.read()
+        tag = first.getheader("ETag")
+        sock = conn.sock
+        for path, headers, want in (("/api/overview", {"If-None-Match": tag}, 304),
+                                    ("/api/nope", {}, 404),
+                                    ("/api/overview", {}, 200)):
+            conn.request("GET", path, headers=headers)
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, want)
+            self.assertIs(conn.sock, sock)          # 沒有重開連線
+        conn.request("POST", "/api/say", body=b"{bad json", headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        response.read()
+        self.assertEqual(response.status, 400)
+        conn.request("GET", "/api/overview", headers={"If-None-Match": tag})
+        self.assertEqual(conn.getresponse().status, 304)
+        self.assertIs(conn.sock, sock)
 
     def test_unchanged_and_changed(self):
         self.start()

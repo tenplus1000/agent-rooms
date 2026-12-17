@@ -684,15 +684,22 @@ def hook_waiting(session):
 HOOK_GRACE = 90           # 視窗閒著、訊息等了這麼久還沒有 hook 在等，就當作 hook 已經結束
 
 
-def claude_transcript(session):
-    """這台機器上（不是 Windows 桌面版）的對話紀錄：回傳 (紀錄路徑, 工作資料夾, 權限模式, 帳號資料夾)；找不到回 None。
-    每個帳號都找：額度用完換帳號開的視窗，紀錄在另一個帳號底下；兩邊都有就取最近寫過的那份。"""
+def claude_transcript_path(session):
+    """這個對話的紀錄檔在哪：(路徑, 帳號資料夾)；找不到回 None。只看檔名，不讀內容。
+    每個成員每分鐘都要問一次（額度卡住、讀最後幾行），對話檔可以到幾百 MB，不能為了找路徑把整份讀過。"""
     found = sorted(((p, home) for home in claude_homes()
                     for p in glob.glob(os.path.join(home, "projects", "*", session + ".jsonl"))),
                    key=lambda x: os.path.getmtime(x[0]), reverse=True)
-    if not found:
+    return found[0] if found else None
+
+
+def claude_transcript(session):
+    """這台機器上（不是 Windows 桌面版）的對話紀錄：回傳 (紀錄路徑, 工作資料夾, 權限模式, 帳號資料夾)；找不到回 None。
+    每個帳號都找：額度用完換帳號開的視窗，紀錄在另一個帳號底下；兩邊都有就取最近寫過的那份。"""
+    where = claude_transcript_path(session)
+    if not where:
         return None
-    found, home = [found[0][0]], found[0][1]
+    found, home = [where[0]], where[1]
     cwd, mode = None, None
     with open(found[0], encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -1058,7 +1065,7 @@ def quota_reset(text, now=None):
 def quota_stuck(session):
     """這個 Claude 對話是不是停在額度用完：最後一則回應是「You've hit your … limit · resets …」那種假回應，
     之後也沒有人再講話。回傳 (撞到的時間, 重置時間)；沒停在那裡、或讀不懂重置時間，回 None。"""
-    found = claude_transcript(session)
+    found = claude_transcript_path(session)
     if not found:
         return None
     try:
@@ -1400,7 +1407,7 @@ def context_used(session, kind):
             if info and info.get("model_context_window") and info.get("last_token_usage"):
                 return 100 * info["last_token_usage"]["input_tokens"] / info["model_context_window"]
         return None
-    found = claude_transcript(session)
+    found = claude_transcript_path(session)
     for row in reversed(_tail_rows(found[0]) if found else []):
         msg = row.get("message") or {}
         usage = msg.get("usage") if row.get("type") == "assistant" and msg.get("model") != "<synthetic>" else None   # 額度用完那種假回應不算

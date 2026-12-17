@@ -2968,9 +2968,9 @@ $("fit").addEventListener("click", fitAll);
 $("help").addEventListener("click", helpPanel);
 $("hiddenRooms").addEventListener("click", hiddenPanel);
 setupView();
-refresh();
 setInterval(refresh, 2500);
-refreshLocal().then(refreshToolStatus).then(() => refreshAccounts()).then(() => refreshKeys(true));
+// 小幫手的數字要照總覽的成員名單問：等第一份總覽到了再問，不然要等下一輪（30 秒）才補上
+refresh().then(refreshLocal).then(refreshToolStatus).then(() => refreshAccounts()).then(() => refreshKeys(true));
 setInterval(() => refreshKeys(), 60000);
 setInterval(() => refreshLocal().then(refreshToolStatus), 30000);
 setInterval(() => refreshAccounts(), 60000);
