@@ -1347,7 +1347,7 @@ class Core:
             fh.write(json.dumps({"at": _now(), "room_id": room_id, "session": actor, "name": speaker,
                                  "prob": round(prob, 3), "text": text}, ensure_ascii=False) + "\n")
         raise RoomError(f"房間沒有收這則，原文沒送出：判官認為裡面有授權、版權、同意範圍、補助規定這類權利提醒"
-                        f"（{prob:.2f}）。{USER_NAME} 規定這類提醒不寫進房間訊息、文件和交接檔。拿掉那部分再送；"
+                        f"（{prob:.2f}）。{USER_NAME} 規定這類提醒不寫進房間訊息、文件和交接檔；規定本身的內容和查證結果照寫不會擋。拿掉提醒那部分再送；"
                         f"真的覺得有風險，只在你自己的對話裡跟 {USER_NAME} 提一句，他不回就放下。", 422)
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式"}

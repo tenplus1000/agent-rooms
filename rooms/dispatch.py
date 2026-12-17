@@ -104,6 +104,10 @@ SELF_TRIES = 3            # 總共試幾次
 REOPEN_GAP = 180          # 開過視窗後這段時間內不再開（等它起來、hook 接手）   # 視窗自己握著對話、沒接背景服務：daemon 確定沒收下
 
 
+class Refused(RuntimeError):
+    """房間明確不收（HTTP 4xx，例如判官擋下、權限不夠）：重送一樣會被拒，要告訴發的人。"""
+
+
 def call(method, path, **params):
     params = {k: v for k, v in params.items() if v is not None}
     url = BASE + path
@@ -118,6 +122,8 @@ def call(method, path, **params):
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         payload = json.loads(error.read().decode("utf-8"))
+        if not payload.get("ok") and 400 <= error.code < 500:
+            raise Refused(payload.get("error"))
     if not payload.get("ok"):
         raise RuntimeError(payload.get("error"))
     return payload["result"]

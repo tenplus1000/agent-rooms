@@ -580,6 +580,13 @@ class SlackWorker(dispatch.Worker):
                     text += "".join(f"\n〔附件〕{n}（類型不收或太大，留在 Slack）" for n in skipped)
                 call("POST", f"/api/rooms/{target}/post", text=text, files=saved, **{"as": self.session})
                 return True
+            except dispatch.Refused as error:
+                # 房間明確不收：重送一樣被拒。告訴它原因（它在 Slack 看不到房間的退件），這則就算處理完
+                log(self.session, "房間不收", target, error)
+                clip = text if len(text) <= 120 else text[:120] + "…"
+                self.tell(target, f"房間沒有收你這則（{clip}）：{error}")
+                self.note("slack_refused", f"它在 Slack 發的一則房間不收，已在 Slack 告訴它原因")
+                return True
             except Exception as error:
                 log(self.session, "貼回房間失敗", target, error)
         return False

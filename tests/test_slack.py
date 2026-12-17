@@ -332,6 +332,50 @@ class SlackMemberTest(unittest.TestCase):
         self.assertNotIn("輸出：role", new[0][1])                      # 成功的動作不回
         self.assertNotIn("輸出：task", new[0][1])
 
+    def test_room_refusal_is_told_back_and_not_retried(self):
+        """房間明確不收（例如判官擋下）：在 Slack 告訴它原因，這則不再重送；連不上才重試。"""
+        from rooms.core import RoomError
+        def screen(actor, room_id, text):
+            if "擋我" in text:
+                raise RoomError("房間沒有收這則：測試的理由", 422)
+        self.core.post("s-a", self.room, "@小點 在嗎")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts = self.fake.posts[0][0]
+        self.fake.replies[ts] = [{"ts": "2000.5", "user": "UDOT", "text": "擋我這則"}]
+        with mock.patch.object(self.core, "screen_rights", screen):
+            self.worker.poll()
+            told = [t for _, t in self.fake.posts if "房間沒有收你這則" in t]
+            self.assertEqual(len(told), 1)
+            self.assertIn("測試的理由", told[0])
+            self.assertEqual(self.worker.state["sent"][ts]["seen"], ["2000.5"])     # 算處理完，不再重送
+            self.worker.state["sent"][ts]["polled"] = 0
+            self.worker.poll()
+            self.assertEqual(len([t for _, t in self.fake.posts if "房間沒有收你這則" in t]), 1)
+            # 頻道裡主動發的也一樣
+            self.worker.watch_channel()
+            start = float(self.worker.state["channel_ts"])
+            self.fake.channel += [{"ts": f"{start + 1:.6f}", "user": "UDOT", "text": "@甲 擋我第二則"}]
+            self.worker.watch_channel()
+            self.assertEqual(len([t for _, t in self.fake.posts if "房間沒有收你這則" in t]), 2)
+        self.assertFalse([e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"])
+
+    def test_room_unreachable_is_retried(self):
+        self.core.post("s-a", self.room, "@小點 在嗎")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        ts = self.fake.posts[0][0]
+        self.fake.replies[ts] = [{"ts": "2000.6", "user": "UDOT", "text": "回你"}]
+        real = slack.call
+        def flaky(method, path, **kw):
+            if path.endswith("/post"):
+                raise RuntimeError("連不上")
+            return real(method, path, **kw)
+        with mock.patch.object(slack, "call", flaky):
+            self.worker.poll()
+        self.assertEqual(self.worker.state["sent"][ts]["seen"], [])                  # 沒貼成：下一輪再試
+        self.assertFalse([t for _, t in self.fake.posts if "房間沒有收你這則" in t])
+
     def test_rejected_post_keeps_message(self):
         self.core.post("s-a", self.room, "@小點 在嗎")
         got = self.pending()
