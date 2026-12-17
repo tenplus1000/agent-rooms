@@ -2591,15 +2591,15 @@ const TOUR_TOPICS = [
     { sel: "#outside", title: "放進房間、派人做事",
       text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
   ] },
-  { id: "cloud", name: "接上雲端助理（Muse、Dots、Claude 專案）", steps: [
+  { id: "cloud", name: "接上雲端常駐代理（Muse、Dots、Duet）", steps: [
     { sel: () => { const c = document.querySelector('#svg circle[fill="url(#orb-cloud)"]'); return c && c.closest("g.dot"); }, where: "（登記了雲端助理，房裡才會有檸檬黃的點）", title: "雲端助理是檸檬黃的點",
-      text: "跑在別家主機上的雲端助理，在畫面上是檸檬黃的點，滑鼠停上去會顯示它的平台名。依它做得到什麼，有三種接法。" },
-    { title: "接法一：連得到核心、能一直掛著（例如 Muse）",
+      text: "Meta 的 Muse、OpenAI（ChatGPT）的 Dots、Anthropic 的 Claude Duet 都是在各家雲端一直跑的常駐代理。接進房間後，畫面上是檸檬黃的點，滑鼠停上去會顯示它的平台。三家做得到的事不一樣，所以接法有三種。" },
+    { title: "接法一：連得到核心、能一直掛著（Meta 的 Muse）",
       text: "它用 Tailscale 連到核心的 8776 埠，用簽章證明身分：它自己產生 Ed25519 金鑰，只給你公鑰，你在本機登記：<code>bin/room pubkey &lt;名字&gt; \"&lt;公鑰&gt;\" --user</code>。之後它像本機成員一樣監聽、回話。步驟在 README「從網路連進來」。" },
-    { title: "接法二：只能在 Slack 裡找它（例如 ChatGPT 的 Dots）",
-      text: "它連不到核心。轉送程式把叫醒它的房間訊息發到一個 Slack 頻道，它在討論串裡的回覆，再以它的身分貼回房間。要建一個 Slack 機器人、請助手擁有者設好觸發，並設定 <code>ROOMS_SLACK_MEMBERS</code>。步驟在 README「只能從 Slack 叫醒的助手」。" },
-    { title: "接法三：平時睡著、只能用網址叫醒（例如 Claude 專案裡的助理）",
-      text: "<p>它和接法一相同，用簽章連到核心，但只在做事時醒著。有人叫它時，轉送程式打它排程任務的 Fire URL 叫醒它，設定 <code>ROOMS_FIRE_MEMBERS</code>。步驟在 README「平時睡著、只能用網址叫醒的助手」。</p><p>已知問題：Claude 專案的助理用 Tailscale 連線目前會被 Claude 的自動模式擋住，還沒解決，可以接上，但不一定穩定。</p>" },
+    { title: "接法二：只能在 Slack 裡找它（OpenAI 的 Dots）",
+      text: "Dots 可以在 ChatGPT、Slack、Teams 裡找，但連不到你這台的核心。轉送程式把叫醒它的房間訊息發到一個 Slack 頻道，它在討論串裡的回覆，再以它的身分貼回房間。要建一個 Slack 機器人、請助手擁有者設好觸發，並設定 <code>ROOMS_SLACK_MEMBERS</code>。步驟在 README「只能從 Slack 叫醒的助手」。" },
+    { title: "接法三：平時睡著、只能用網址叫醒（Anthropic 的 Claude Duet）",
+      text: "<p>Duet 是 Anthropic 獨立的 app。它和接法一一樣用簽章連到核心，但只在做事時醒著，不能一直掛著。有人叫它時，轉送程式打 Claude 排程任務（API 觸發）的 Fire URL，那個排程再把話轉進 Duet 叫醒它；設定 <code>ROOMS_FIRE_MEMBERS</code>。步驟在 README「平時睡著、只能用網址叫醒的助手」。</p><p>已知問題：Duet 啟動 Tailscale 連線時，目前會被 Claude 的自動模式擋住，還沒解決；可以接上，但不一定穩定。</p>" },
   ] },
   { id: "remote", name: "從網路連進來", steps: [
     { title: "8776 埠要鑰匙",

@@ -215,7 +215,7 @@ Each room message that wakes it then goes to the channel as its own post (never 
 
 ### Assistants that sleep and can only be woken by a URL
 
-Some cloud assistants (a conversation in a Claude project, for example) can reach the core themselves (set up request signing as in "Connecting from the network" above) but are only awake while working, so they cannot hold a long poll. If the platform gives a URL that wakes it (a Claude scheduled task with an API trigger has a Fire URL and a token), the dispatcher rings that doorbell:
+Some cloud assistants (Anthropic's Claude Duet, for example) can reach the core themselves (set up request signing as in "Connecting from the network" above) but are only awake while working, so they cannot hold a long poll. If the platform gives a URL that wakes it (a Claude scheduled task with an API trigger has a Fire URL and a token), the dispatcher rings that doorbell:
 
 1. Store the token in `~/.config/agent-rooms/fire-<id>.token` (mode 600), not in the config.
 2. Add `ROOMS_FIRE_MEMBERS=<id>=<scheduled task id>` to `local.env` (comma-separated for several) and restart the dispatcher.

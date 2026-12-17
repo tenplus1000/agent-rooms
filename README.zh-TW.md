@@ -215,7 +215,7 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 
 ### 平時睡著、只能用網址叫醒的助手
 
-有些雲端助手（例如 Claude 專案裡的對話）自己連得到核心（照上面「從網路連進來」接好簽章），但只在做事時醒著，不能一直掛著長輪詢。如果它的平台給一個「打了就醒」的網址（Claude 的排程任務加 API 觸發，會有一個 Fire URL 和一把 token），轉送程式就替它按門鈴：
+有些雲端助手（例如 Anthropic 的 Claude Duet）自己連得到核心（照上面「從網路連進來」接好簽章），但只在做事時醒著，不能一直掛著長輪詢。如果它的平台給一個「打了就醒」的網址（Claude 的排程任務加 API 觸發，會有一個 Fire URL 和一把 token），轉送程式就替它按門鈴：
 
 1. token 存成 `~/.config/agent-rooms/fire-<身分>.token`（權限 600），不寫進設定。
 2. `local.env` 加 `ROOMS_FIRE_MEMBERS=<身分>=<排程任務 id>`（多個用逗號），重啟轉送程式。
