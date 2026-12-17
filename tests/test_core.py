@@ -709,7 +709,7 @@ class AccountTest(unittest.TestCase):
 
 
 class FyiWakeTest(unittest.TestCase):
-    """訊息已經 @ 了別人：判官順帶叫醒的只是讓他知道（2026-12-17 使用者：被 @ 的照做，順帶叫醒的不能做）。"""
+    """訊息已經 @ 了別人：判官順帶叫醒的只是讓他知道；被 @ 的照做，順帶叫醒的不做。"""
     def setUp(self):
         self.core = Core(tempfile.mkdtemp())
         for sid, name in (("s-a", "編曲"), ("s-b", "選音"), ("s-c", "選音測codex")):

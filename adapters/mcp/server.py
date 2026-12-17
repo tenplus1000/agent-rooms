@@ -52,7 +52,7 @@ TOOLS = [
          '一個 agent 只負責一間：上任新房時，原本負責的那間交還使用者。',
          {'room_id': field('string', '房號，例如 R9。'), 'quote': field('string', '使用者的原話，逐字（至少 4 個字）。'),
           'off': field('boolean', 'true 是卸任；不填或 false 是上任。')}, ('room_id', 'quote')),
-    tool('room_tools', '這間房接上的本機工具：網址、repo、怎麼啟動。使用者說「房間接的那個」就是指這些。', {'room_id': ROOM}),
+    tool('room_tools', '這間房接上的本機工具：網址、repo、怎麼啟動。提到「房間接的那個」工具就是指這些。', {'room_id': ROOM}),
     tool('room_tool_map', '印出某個接上的工具的程式圖（repo 裡每個檔在做什麼、用到哪些檔），讀程式前先看。',
          {'tool_id': field('string', '工具代號，例如 K1（room_tools 列出的）。'), 'room_id': ROOM}, ('tool_id',)),
     tool('room_threads', '列出線頭。', {'room_id': ROOM, 'all': field('boolean', 'true 包含已關閉線頭，預設 false。')}),

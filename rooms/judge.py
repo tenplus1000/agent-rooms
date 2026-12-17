@@ -24,7 +24,7 @@ import urllib.request
 from rooms.identity import USER_NAME
 
 URL = "https://openrouter.ai/api/alpha/decisions"
-# 打 OpenRouter 時只走不收資料、零保留的供應商（2026-12-16 使用者：用判官的專案全部改成不留資料）。
+# 打 OpenRouter 時只走不收資料、零保留的供應商。
 # 沒有這種路線的模型會回 404「No endpoints found matching your data policy」，照一般判官錯誤處理。
 NO_RETENTION = {"data_collection": "deny", "zdr": True}
 MODEL = "typesafe/jev-1.14"

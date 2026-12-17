@@ -461,7 +461,7 @@ class Core:
         """新房的位置：看得到的房間旁邊、最靠近那群房間中心的空位（跟任何一間，包括隱藏的，都不重疊）。
 
         2026-12-17 以前是放在「最右邊那間」的右邊，但隱藏的房也算進去：隱藏的房擺在很遠的地方時，
-        新房就跟著跑到畫面外（使用者：開新房間會出現在離其他房間很遠的地方）。
+        新房就跟著跑到畫面外，離其他房間很遠。
         候選位置是每間看得到的房往八個方向、一到兩格（NEW_ROOM_GAP）的地方，間距夠大不會自動接上。
         還沒有任何房擺過位置就回 None（畫面照舊排）。"""
         placed = [r for r in self.state["rooms"].values() if r.get("pos") and not r.get("desk")]
@@ -1403,7 +1403,7 @@ class Core:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
-            # 負責人找別房負責人；使用者在任何一間房都可以（2026-12-07 使用者：跨房找人不該受限於他是不是這房的負責人）
+            # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）
             relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
             self._answered(room_id, actor, "發言")
@@ -1464,8 +1464,8 @@ class Core:
                                   and judged["probs"].get(self.name_of(m), 0) >= judge.THRESHOLD]
                     wake += extra_wake
                     if mentions:
-                        # 這則已經 @ 了別人：判官順帶叫醒的只是讓他知道，不是交給他做（2026-12-17 使用者：
-                        # 順帶叫醒的不能做，被 @ 的照做；整則沒 @ 時判官選中的就是在找他，照常）
+                        # 這則已經 @ 了別人：判官順帶叫醒的只是讓他知道，不是交給他做；
+                        # 被 @ 的照做；整則沒 @ 時判官選中的就是在找他，照常
                         fyi = extra_wake
                 elif not named and not everyone and USER not in mentions and host and host != actor:
                     wake.append(host)                # 判官叫不到：退回對負責人說，不然負責人看不到
@@ -1557,7 +1557,7 @@ class Core:
                 if sid != session and alias and alias == g.get("alias"):
                     raise RoomError(f"叫法「{alias}」已經給了別人")
             if alias:
-                # 職位叫法和現任的名字分開（2026-12-17 使用者：「改職位」跟「改名」各管各的）；
+                # 職位叫法和現任的名字分開，「改職位」跟「改名」各管各的；
                 # @叫法、@名字 都找得到它，房裡發言標「名字（叫法）」，別人分得出是同一個
                 self._check_name_free(alias, session)
             if session not in found:
@@ -1850,7 +1850,7 @@ class Core:
     RELEASE_CLIP = 2000         # 補送時每則最多附幾個字（全文在房間紀錄）
 
     def _release_held(self, room_id, actor):
-        """暫停解除：那段時間記下、沒叫醒人的訊息，補送給當時要叫醒的人（2026-12-14 使用者：要補送）。
+        """暫停解除：那段時間記下、沒叫醒人的訊息，補送給當時要叫醒的人。
         合成一則「補送」事件，叫醒的人是那些訊息原本要叫的人的聯集；已經補送過的（released_seq 之前）不再送。
         房間還在暫停就不送。"""
         room = self.state["rooms"][room_id]
