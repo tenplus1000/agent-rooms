@@ -97,6 +97,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #stage.panning { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; width: 2600px; height: 1700px; transform-origin: 0 0; }
 #world svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
+/* 導覽標出房間時，driver.js 會把被標元件的上一層設成 overflow:hidden；畫布超出自己範圍的房間就被切掉不見（第一步標房間就整間消失） */
+#world svg:has(> .driver-active-element) { overflow: visible !important; }
 .room-label { fill: var(--text); font-size: 14px; font-weight: 600; cursor: grab; user-select: none; }
 .room-sub { fill: var(--dim); font-size: 11px; user-select: none; }
 .room-note { fill: var(--warn); font-size: 11px; cursor: pointer; user-select: none; }
@@ -1725,7 +1727,7 @@ function dotMenu(m, room, x, y) {
   const a = agentBy(m.session) || m;
   const [state] = stateOf(m);
   const pop = el("div", { class: "pop", style: `left:${Math.min(x, innerWidth - 260)}px;top:${Math.min(y, innerHeight - 220)}px` },
-    el("div", { class: "name", text: `${m.name}（${m.kind || "?"}）` }),
+    el("div", { class: "name", text: `${m.name}（${who(m)}）` }),
     el("div", { class: "sub", text: `${state}${room ? "・" + room.name : "・沒進房"}${m.role || a.role ? "\n" + (m.role || a.role) : ""}` }),
     el("div", { class: "acts" },
       el("button", { text: "@ 他", on: { click: () => { insertAt(m.name); closeTop(); } } }),

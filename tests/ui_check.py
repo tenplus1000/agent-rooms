@@ -248,6 +248,9 @@ try:
     # 成員的帳號：轉送程式回報了就顯示帳號名（滑鼠提示、點成員的面板），不只寫 Claude／Codex
     call("POST", "/api/accounts", accounts={"a3": "claude2"}); time.sleep(3)
     check("圓點提示寫帳號名", "claude2" in (js("[...document.querySelectorAll('[data-session=\"a3\"] title')].map(t => t.textContent).join(' ')") or ""))
+    js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); time.sleep(0.3)
+    check("點成員的面板也寫帳號名", "claude2" in (js("document.querySelector('.pop .name').textContent") or ""))
+    key("Escape"); time.sleep(0.2)
     # 視窗開著就畫綠（線上）：轉送程式回報哪些對話有視窗，Codex、背景成員不用自己來聽房間
     state = lambda sid: js(f"stateOf(S.ov.rooms.flatMap(r => r.members).find(m => m.session === '{sid}'))[0]")
     before = state("a3")
@@ -818,6 +821,8 @@ try:
     js("document.getElementById('tourAll').click()")
     check("完整介紹：driver.js 載入後開始", tour_wait())
     check("完整介紹：進度的總步數是所有主題加起來", tour_prog().strip() == f"1 / {TOTAL}")
+    check("導覽標出房間時，畫布不會把超出範圍的房間切掉", js("getComputedStyle(document.getElementById('svg')).overflow") == "visible"
+          and js("!!document.querySelector('#svg > .driver-active-element')"))
     seen_titles, n = [], 1
     while True:
         seen_titles.append(js("document.querySelector('.driver-popover-title').textContent"))
