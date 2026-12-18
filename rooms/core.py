@@ -2714,6 +2714,13 @@ class Core:
                  "after": {k: after.get(k) for k in keep if after.get(k) not in (None, "")}}
         card["log"] = ((card.get("log") or []) + [entry])[-PLAN_LOG_KEEP:]
 
+    def _plan_auto_ready(self, card):
+        """某一列剛被改成結案、而每一列都結案了：卡片自動變成「可以結案」；最後按結案的是使用者（之後可能還會加列，不直接結案）。
+        新增列時不判斷：成員一列一列補上時，第一列剛好是已結案的話不該就把卡標成可以結案。"""
+        rows = card.get("rows") or []
+        if rows and all(r.get("status") == "done" for r in rows) and card.get("status") in ("todo", "doing", "blocked"):
+            card["status"] = "ready"
+
     def plan_row_add(self, actor, card_id, data):
         """新增一列：使用者、全域角色，或卡片派到的那間房的成員（列只能標自己的房或不標）。"""
         with self.cond:
@@ -2754,6 +2761,8 @@ class Core:
             card["rows"][i] = self._plan_row(data, actor, row)
             if card["rows"][i] != row:
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
+            if row.get("status") != "done" and card["rows"][i].get("status") == "done":
+                self._plan_auto_ready(card)      # 某一列剛結案：要是每一列都結案了，卡就可以結案
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)
@@ -2763,6 +2772,7 @@ class Core:
             self._plan_require_admin(actor)
             card = self._plan_card(card_id)
             card["rows"].pop(self._plan_row_at(card, index))
+            self._plan_auto_ready(card)
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)

@@ -761,3 +761,17 @@ class OverviewBoundary(Base):
         self.assertIn("自己房的事", json.dumps(view[self.r1]["recent"], ensure_ascii=False))
         full = {r["room_id"]: r for r in self.core.overview(USER)["rooms"]}   # 使用者照舊全部
         self.assertIn("別房的秘密", json.dumps(full[self.r2]["recent"], ensure_ascii=False))
+
+
+class AutoReady(Base):
+    def test_all_rows_done_marks_card_ready(self):
+        card = self.card("三件事", [self.r1], [{"text": "一"}, {"text": "二"}])
+        self.core.plan_row_set(USER, card["id"], 1, {"status": "done"})
+        self.assertEqual(self.core.plan(USER)["cards"][0]["status"], "todo")      # 還有一列沒完
+        got = self.core.plan_row_set(USER, card["id"], 2, {"status": "done"})
+        self.assertEqual(got["status"], "ready")                                  # 每一列都結案：可以結案
+        got = self.core.plan_row_add(USER, card["id"], {"text": "三"})
+        self.assertEqual(got["status"], "ready")                                  # 之後加列不會把狀態改回去（由使用者決定）
+        done = self.core.plan_set(USER, card["id"], status="done")
+        self.core.plan_row_set(USER, card["id"], 3, {"status": "done"})
+        self.assertEqual(self.core.plan(USER)["cards"][0]["status"], "done")      # 已結案的不動

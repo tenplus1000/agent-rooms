@@ -1005,6 +1005,7 @@ try:
         if card_of(p3)["rooms"] != want:
             break
     check("選單加房、移除房，存回卡片", card_of(p3)["rooms"] == [rd, r1])
+    check("房間選單照房號排、也列全域角色的專屬管道", js("(() => { const ids = [...document.querySelectorAll('[data-planmenu] [data-pickroom]')].map(n => n.dataset.pickroom).filter(Boolean); const nums = ids.map(x => +x.slice(1)); return nums.every((v, i) => !i || nums[i - 1] < v); })()"))
     check("選單打勾跟著變、卡上標籤跟著變", js(f"[...document.querySelectorAll('[data-planmenu] .pm-item.on')].length") == 2
           and all(t in (js(f"document.querySelector('[data-cardrooms=\"{p3}\"]').innerText") or "") for t in ("專案甲", "專案丁")))
     key("Escape"); settle(0.3)
@@ -1041,6 +1042,18 @@ try:
     drag((s0[0], s0[1]), (s0[0] + 90, s0[1] + 70)); settle(0.5)
     s1 = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
     check("100% 時拖空白處也能往左上移", s0[2] - s1[0] > 60 and s0[3] - s1[1] > 40)
+    # 已結案的卡平常不在看板上；「已結案 N」只看它們，再按回來
+    done_id = js("(() => { const n = document.querySelector('.plan-card[data-card]'); return n && n.dataset.card; })()")
+    call("POST", f"/api/plan/{done_id}", status="done"); settle(0.3)
+    js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5); js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
+    check("已結案的卡不在看板上、上方有「已結案」", not js(f"!!document.querySelector('.plan-world [data-card=\"{done_id}\"]')")
+          and "已結案 1" in (js("document.querySelector('[data-planarchive]').innerText") or ""))
+    js("document.querySelector('[data-planarchive]').click()"); settle(0.6)
+    check("按「已結案」只看已結案的卡", js(f"[...document.querySelectorAll('.plan-world .plan-card')].map(n => n.dataset.card).join(',')") == done_id)
+    js("document.querySelector('[data-planarchive]').click()"); settle(0.6)
+    check("再按回到看板", not js(f"!!document.querySelector('.plan-world [data-card=\"{done_id}\"]')") and js("document.querySelectorAll('.plan-world .plan-card').length") > 0)
+    call("POST", f"/api/plan/{done_id}", status="doing"); settle(0.3)
+    js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5); js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)          # 回到 120%，後面的檢查照舊
     js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5)
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
@@ -1065,7 +1078,7 @@ try:
     shot("個人：看板分類選單")
     js("document.querySelector('[data-groupmenu] [data-pickgroup=\"status\"]').click()"); settle(0.8)
     check("分欄沒有縮放按鈕", not js("!!document.querySelector('[data-zoom]')"))
-    check("依狀態分欄：五欄", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == "還沒開始,進行中,卡住,可以結案,已結案")
+    check("依狀態分欄：四欄（已結案的平常不佔看板）", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == "還沒開始,進行中,卡住,可以結案")
     check("按鈕寫現在的分法、旁邊有換成畫布", js("document.querySelector('[data-boardgroup]').textContent") == "分類：狀態 ▾" and js("document.querySelector('[data-boardmode]').textContent") == "換成畫布")
     check("分欄裡卡片在自己狀態那欄", js(f"!!document.querySelector('[data-col=\"doing\"] [data-card=\"{p1}\"]')") and js(f"!!document.querySelector('[data-col=\"todo\"] [data-card=\"{p3}\"]')"))
     cards = call("GET", "/api/plan")["cards"]
@@ -1503,5 +1516,7 @@ try:
     shot("結束")
 finally:
     chrome.terminate(); core.terminate()
+    if globals().get("fake") is not None and fake.poll() is None:
+        fake.terminate()          # 中途出錯也要收掉假小幫手，不然它佔著 8797，下一輪整段跟著失敗
     bad = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(bad)}／{len(results)} 通過", "；沒過：" + "、".join(bad) if bad else "")
