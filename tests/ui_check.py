@@ -712,6 +712,10 @@ try:
     js(f"openWin('{desk}')"); settle(1.2)
     wb = f'.win[data-win="{desk}"] [data-win-tool="{kit["id"]}"]'
     check("對話視窗右上角有接上的工具", bool(js(f"!!document.querySelector('{wb}')")))
+    check("視窗窄時工具只剩顏色點", js(f"getComputedStyle(document.querySelector('{wb} .nm')).display") == "none"
+          and "測試儀表板" in js(f"document.querySelector('{wb}').title"))
+    js(f"document.querySelector('.win[data-win=\"{desk}\"]').style.width = '900px'"); settle(0.3)
+    check("視窗拉寬就看得到工具名字", js(f"getComputedStyle(document.querySelector('{wb} .nm')).display") != "none")
     js(f"document.querySelector('{wb}').click()"); settle(1)
     check("點視窗上的工具開窄窗", js("getComputedStyle(document.getElementById('toolpane')).display") == "flex")
     key("Escape"); settle(0.4)
@@ -965,7 +969,7 @@ try:
     shot("導覽：說話的真視窗與@名單")
     tour_next(); settle(0.4)
     check("說話：下一步名單收起來、輸入框清空", js("document.getElementById('suggest').style.display") == "none" and js("document.querySelector('.win .wform textarea').value") == "")
-    check("說話：標出視窗裡的「搜尋」", js("(document.querySelector('.driver-active-element') || {}).textContent") == "搜尋")
+    check("說話：標出視窗裡的「搜尋」", js("((document.querySelector('.driver-active-element') || {}).dataset || {}).act") == "find")
     key("Escape"); settle(0.8)
     check("說話：中途按 Esc，視窗關回去、選取與輸入原樣還原", snap() == base)
     open_topic("talk")

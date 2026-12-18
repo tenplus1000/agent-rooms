@@ -203,7 +203,14 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .win header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: move;
   user-select: none; }
 .win header .wtools { display: contents; }
+.win { container-type: inline-size; }
+.win header button.ico { padding: 3px 6px; line-height: 0; }
+.win header button.ico svg { display: block; }
 .win header .wtools button { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: currentColor; }
+@container (max-width: 639px) {   /* 視窗窄：工具只留顏色點，標題列讓給標題（按住標題列拖視窗） */
+  .win header .wtools button { padding: 2px 6px; }
+  .win header .wtools button .nm { display: none; }
+}
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
 .win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
@@ -1047,9 +1054,9 @@ async function openWin(roomId) {
   const win = el("div", { class: "win", "data-win": roomId, style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
     el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
       el("span", { class: "wtools" }),
-      el("button", { text: "搜尋", title: "搜尋這間房的對話", on: { click: () => openFind(roomId) } }),
-      el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
-      el("button", { text: "資料夾", title: "用檔案管理員打開這間房的資料夾（附件、成員放的檔）", on: { click: () => openFolder(roomId) } }),
+      el("button", { class: "ico", "data-act": "find", title: "搜尋這間房的對話", "aria-label": "搜尋", on: { click: () => openFind(roomId) } }, icon("find")),
+      el("button", { class: "ico", "data-act": "board", title: "白板", "aria-label": "白板", on: { click: () => showBoard(roomId) } }, icon("board")),
+      el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
     notes, log, winForm(roomId));
   document.body.append(win);
@@ -1133,6 +1140,16 @@ function closeWin(roomId) {
   S.layers = S.layers.filter(l => l.id !== w.layer);
   render();
 }
+// 標題列的小圖示：放大鏡（搜尋）、白板、資料夾。字寫在 title，滑鼠移上去看得到
+const ICONS = {
+  find: [["circle", { cx: 10.5, cy: 10.5, r: 6 }], ["path", { d: "M15 15l5 5" }]],
+  board: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 1.5 }], ["path", { d: "M7 9h7M7 12h4M9 20l2-4M15 20l-2-4" }]],
+  folder: [["path", { d: "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" }]],
+};
+function icon(name) {
+  return el("svg", { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.8,
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, ...ICONS[name].map(([tag, at]) => el(tag, at)));
+}
 // 對話視窗標題列：這間房接上的工具，點了開窄窗（專屬管道房不在地圖上，只能從這裡看到接了什麼）
 function fillWinTools(roomId) {
   const w = S.wins[roomId]; if (!w) return;
@@ -1141,8 +1158,9 @@ function fillWinTools(roomId) {
   if (key === w.toolKey) return;
   w.toolKey = key;
   w.el.querySelector(".wtools").replaceChildren(...mine.map(t => el("button", {
-    text: `◆ ${t.name}`, "data-win-tool": t.id, style: `color:${TOOL_COLOR[t.category] || "var(--accent)"}`,
-    title: `${t.name}（接在這間房的工具）\n${t.note || t.url}\n點一下打開`, on: { click: () => openToolPane(t) } })));
+    "data-win-tool": t.id, style: `color:${TOOL_COLOR[t.category] || "var(--accent)"}`,
+    title: `${t.name}（接在這間房的工具）\n${t.note || t.url}\n點一下打開`, on: { click: () => openToolPane(t) } },
+    document.createTextNode("◆"), el("span", { class: "nm", text: " " + t.name }))));
 }
 async function refreshWin(roomId) {
   const w = S.wins[roomId]; if (!w) return;
@@ -2572,12 +2590,12 @@ const TOUR_TOPICS = [
       text: "視窗底下有自己的輸入框，打進去的話直接送給這間房，Enter 送出，Shift＋Enter 換行。導覽不會替你送出任何訊息。" },
     { sel: "#suggest", where: "（目前沒有房間，先開一間房才能示範 @ 名單）", demo: { win: true, at: true }, side: "right", title: "打 @ 跳出成員名單",
       text: "剛剛導覽在視窗的輸入框打了一個 @（全形的 ＠ 也可以），名單就跳出來了：@全部、常駐、維修、各房的人、沒進房的對話。接著打名字可以篩選，方向鍵移動，Tab 或 Enter 選人。@ 不限房：@ 到別間房的人，訊息就記在他那間房。底下那一欄輸入框也一樣。" },
-    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "搜尋"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "搜尋",
-      text: "「搜尋」打字就標出這間房所有符合的訊息，Enter 往前、Shift＋Enter 往後。" },
-    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "白板"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "白板",
-      text: "「白板」是這間房共用的記事，房裡每個人都讀得到，用來放目標、進度、注意事項。接在一起的房會互相看到對方的白板。" },
-    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "資料夾"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "資料夾",
-      text: "「資料夾」用這台電腦的檔案管理員（Finder、檔案總管或預設的檔案管理員）打開這間房的資料夾，這顆靠本機小幫手。房裡成員放的檔案和附件都在這裡。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "find"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "搜尋",
+      text: "放大鏡（搜尋）：打字就標出這間房所有符合的訊息，Enter 往前、Shift＋Enter 往後。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "board"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "白板",
+      text: "白板圖示：這間房共用的記事，房裡每個人都讀得到，用來放目標、進度、注意事項。接在一起的房會互相看到對方的白板。" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "folder"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "資料夾",
+      text: "資料夾圖示：用這台電腦的檔案管理員（Finder、檔案總管或預設的檔案管理員）打開這間房的資料夾，這顆靠本機小幫手。房裡成員放的檔案和附件都在這裡。" },
     { sel: "#send", title: "送出",
       text: "底下那一欄按「送出」或 Enter 送出，Shift＋Enter 換行。沒有 @ 的訊息，決策模型會判斷它是講給誰聽的。" },
   ] },
@@ -2598,8 +2616,8 @@ const TOUR_TOPICS = [
       text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來，選了房間（或點常駐、維修）後按「看對話」可以叫回來。" },
     { sel: ".win", where: "（點開泡泡，或選了房間按「看對話」，視窗才會出現）", demo: { win: true }, side: "right", title: "拖、拉大、記住位置",
       text: "視窗的標題列可以拖到畫面任何地方，拉邊或角可以改大小（最小是預設大小）。每間房的位置和大小會記在這個瀏覽器。導覽替你打開了一個視窗，結束時會關回去。" },
-    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.textContent === "資料夾"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "房間資料夾與個人保管區",
-      text: "「資料夾」打開這間房的資料夾。房裡成員用 <code>room files</code> 列出裡面的檔案（誰放的、多大、何時），檔名加時間，誰都蓋不掉別人的檔；只有你能刪（<code>room file-rm</code>）。<p>成員也有自己的個人保管區，放設定、人設、記憶（<code>room vault-put</code>），每次存新版本，只有本機讀得到，不在畫面上顯示。</p>" },
+    { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "folder"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", title: "房間資料夾與個人保管區",
+      text: "資料夾圖示：打開這間房的資料夾。房裡成員用 <code>room files</code> 列出裡面的檔案（誰放的、多大、何時），檔名加時間，誰都蓋不掉別人的檔；只有你能刪（<code>room file-rm</code>）。<p>成員也有自己的個人保管區，放設定、人設、記憶（<code>room vault-put</code>），每次存新版本，只有本機讀得到，不在畫面上顯示。</p>" },
   ] },
   { id: "member", name: "成員", steps: [
     { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "點的顏色代表狀態",
@@ -2687,7 +2705,7 @@ const TOUR_TOPICS = [
     { wide: true, title: "它跟頁面、核心的關係",
       text: () => helperState() + TOUR_DIAGRAM + "<p>房間、訊息、成員這些資料走房間核心。開視窗、開資料夾、讀額度、啟動工具、acc 這些靠本機小幫手。</p>" },
     { title: "沒開的時候",
-      text: () => helperState() + "<p>沒有它，這些不會出現：成員的「開視窗」鈕、「資料夾」鈕、左邊的額度欄、工具的啟動／停止、「acc」鈕和建議。</p>" +
+      text: () => helperState() + "<p>沒有它，這些不會出現：成員的「開視窗」鈕、資料夾圖示、左邊的額度欄、工具的啟動／停止、「acc」鈕和建議。</p>" +
         "<p>開起來：執行 <code>bin/rooms-dispatch</code>，它會自動啟動小幫手；也可以單獨跑 <code>bin/room local</code>。</p>" },
   ] },
   { id: "join", name: "讓對話加入房間", steps: [
