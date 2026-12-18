@@ -60,6 +60,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .bubble.fixed { position: fixed; z-index: 21; }
 /* 浮出來的專屬管道：框外的空白讓滑鼠穿過去，底下的地圖照樣能拖 */
 .deskfloat { position: fixed; z-index: 16; pointer-events: none; }
+/* 地圖擠滿、找不到空處時會疊在別的房間上：墊一張半透明底卡，看得出它在上面一層 */
+.deskfloat.over { background: rgba(14,17,22,.9); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.55); }
 .deskfloat svg { display: block; overflow: visible; }
 .deskfloat svg > g { pointer-events: visiblePainted; }
 @media (prefers-reduced-motion: no-preference) {
@@ -800,6 +802,16 @@ function drawDeskFloat() {
   box.append(svg);
   box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
   if (old) old.replaceWith(box); else document.body.append(box);
+  markFloatOver(box);
+}
+function markFloatOver(box) {
+  // 跟地圖上的房間重疊（擠滿了、或被拖過去）就墊底卡
+  const b = box.getBoundingClientRect();
+  const over = [...document.querySelectorAll("#svg [data-room]")].some(n => {
+    const r = n.getBoundingClientRect();
+    return r.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top;
+  });
+  box.classList.toggle("over", over);
 }
 function floatSpot(chip) {
   const stage = $("stage").getBoundingClientRect(), gap = 8;
@@ -831,6 +843,7 @@ function dragFloat(e, box, kind) {
     S.floatAt.x = Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80));
     S.floatAt.y = Math.max(0, Math.min(y0 + ev.clientY - sy, innerHeight - 80));
     box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
+    markFloatOver(box);
   };
   const up = () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
