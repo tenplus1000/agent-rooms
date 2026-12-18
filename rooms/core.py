@@ -23,7 +23,7 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 
-from rooms import judge
+from rooms import judge, perms
 from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME, local_time
 
 
@@ -274,6 +274,43 @@ class Core:
         holders = {g["kind"]: g.get("alias") for g in self._globals().values() if g.get("alias")}
         return {k: stored.get(k) or holders.get(k) or d for k, d in ROLE_TITLES.items()}
 
+    def role_perms(self):
+        """{職位: {權限: 開或關}}：只列受限的職位（維修不受限，不在裡面）。"""
+        stored = self.state.get("role_perms")
+        return {kind: perms.merged(stored, kind) for kind in perms.DEFAULTS}
+
+    def perms_for(self, session):
+        """這個對話現在坐的職位和那個職位的權限（hook、命令列、轉送程式查）；不受限回 perms 為 None。"""
+        with self.cond:
+            g = self._globals().get(session)
+            kind = g["kind"] if g else ""
+            got = perms.merged(self.state.get("role_perms"), kind) if kind else None
+            return {"session": session, "kind": kind, "title": self.role_titles().get(kind, "") if kind else "",
+                    "perms": got}
+
+    def _require_perm(self, session, perm):
+        """session 坐的職位不允許 perm 就擋（拿著鎖時呼叫）。限制跟著職位，不看是哪個對話。"""
+        g = self._globals().get(session)
+        got = perms.merged(self.state.get("role_perms"), g["kind"]) if g else None
+        if got is not None and not got.get(perm):
+            raise RoomError(perms.refusal(self.role_titles().get(g["kind"], g["kind"]), perm, g["kind"]), 403)
+
+    def set_role_perms(self, actor, kind, changes):
+        """使用者調職位的權限（changes：{權限: 開或關}，沒寫的不動）。坐在職位上的 agent 自己不能改。"""
+        if actor != USER:
+            raise RoomError("只有使用者能改職位的權限", 403)
+        if kind not in perms.DEFAULTS:
+            raise RoomError(f"這個職位沒有可以調的權限：{kind}（可以調的：{'、'.join(perms.DEFAULTS)}）")
+        unknown = set(changes) - set(perms.DEFAULTS[kind])
+        if unknown:
+            raise RoomError(f"沒有這種權限：{'、'.join(sorted(unknown))}（有：{'、'.join(perms.DEFAULTS[kind])}）")
+        with self.cond:
+            stored = self.state.setdefault("role_perms", {}).setdefault(kind, {})
+            for key, value in changes.items():
+                stored[key] = value in (True, 1, "1", "true", "on", "yes")
+            self._commit()
+            return {"kind": kind, "perms": perms.merged(self.state["role_perms"], kind)}
+
     def set_role_title(self, actor, kind, title):
         """改職位的叫法（房裡 @ 它就找現任的）。現任自己的名字不動，名字用「改名」改。"""
         if actor != USER:
@@ -338,6 +375,8 @@ class Core:
             raise RoomError("session id 不合法")
         with self.cond:
             agent = self.state["agents"].get(session)
+            if agent is None and spawned_by:
+                self._require_perm(spawned_by, "spawn")
             if agent is None:
                 agent = {"session": session, "kind": kind, "name": name or session[:8],
                          "room_id": None, "dnd": False, "cursor": {}, "listening_at": 0,
@@ -1421,6 +1460,8 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
+            if room.get("desk") != actor:
+                self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
             # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）
             relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
@@ -2726,6 +2767,7 @@ class Core:
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()), "role_titles": self.role_titles(),
+                    "role_perms": self.role_perms(),
                     "calendar": self.calendar(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
                     "gate_enforce_ready": gate_enforce_ready()}

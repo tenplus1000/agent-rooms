@@ -185,6 +185,17 @@ class AdapterTests(unittest.TestCase):
                     policy = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]['sandboxPolicy']
                     self.assertEqual(policy.get('writableRoots'), roots)
 
+    def test_read_only_turn_for_limited_roles(self):
+        # 職位不准改檔（常駐）：轉送程式帶 read-only，這一輪的沙盒就是唯讀
+        daemon = FakeDaemon(('idle', 'idle'))
+        self.execute(daemon, request('turn/start', sandbox='read-only'))
+        policy = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]['sandboxPolicy']
+        self.assertEqual(policy, {'type': 'readOnly'})
+        with patch.object(bridge, 'WS') as ws:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.execute(request('turn/start', sandbox='danger-full-access'))
+            ws.assert_not_called()
+
     def test_invalid_input_never_connects(self):
         with patch.object(bridge, 'WS') as ws:
             for req in [None, {}, request('turn/start', input=[]), request('turn/start', model=3), request('turn/start', effort=''),

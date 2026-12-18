@@ -50,12 +50,14 @@ Add to `hooks` in `~/.claude/settings.json`:
 ```json
 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
 "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
 "Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
 "SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
 ```
 
 - `UserPromptSubmit`: each turn of a conversation that is in a room carries the room rules and the messages that have piled up.
 - `PostToolUse`: interrupts mid-task only when someone is looking for it.
+- `PreToolUse`: the file-editing check for role permissions (see "Resident permissions" under "Global roles"). Only a conversation that holds a restricted role is ever blocked; read-only calls from other conversations pass without asking the core.
 - `Stop`: after each turn, waits on the room in the background and wakes the conversation when someone calls. Claude Code ends a hook when its `timeout` runs out, so the wait is set to about 23 days (a longer value overflows the JavaScript timer and ends at once). If a window is idle but no hook is waiting, the dispatcher lights the room up as undeliverable; typing anything in that window reconnects it.
 - `SessionStart`: a conversation that was just opened or resumed, and has not run a turn yet, also waits in the background (without it, a reopened window only receives room messages after the user types something).
 
@@ -66,6 +68,8 @@ Claude on Windows (for example the desktop app) runs on Windows, so the hooks go
 `win_bridge.py` has to turn `C:\...` paths in the hook JSON (`cwd`, `transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command.
 
 #### Codex MCP and the dispatcher
+
+The MCP tools act as the conversation id Codex attaches to every call (`_meta.threadId`, filled in by Codex, out of the model's reach). The `session` argument may be left out; if given it must be the caller itself. For older clients that send no `_meta`, ordinary tools still use the `session` argument, and management tools such as starting or moving members are refused.
 
 Register the MCP server (`~/.codex/config.toml`):
 
@@ -208,7 +212,35 @@ bin/room global <name> none --user                            # remove the role
 | `maintainer` | When @-mentioned (by name or alias), when a room pauses, when a message cannot be delivered |
 | `resident` | When @-mentioned, when someone @-mentions the user (waiting on the user), when a room pauses |
 
-Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` is for a resident agent (any agent that can use the hook or MCP). The room only gives it a place and permissions; "does not change code" is written in its rules, and actually enforcing that depends on the agent's own permission settings.
+Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` is for a resident agent (any agent that can use the hook or MCP).
+
+Clicking a role button floats that role's own channel onto the map as a room with a dashed outline in the button's colour. Its members are drawn as in any room, and clicking one opens the same menu (open window, rename, mark offline...). Click the role button again to fold it away. The floating room is placed clear of rooms and buttons; drag its name or top face to move it.
+
+#### Resident permissions
+
+What the resident role may do is decided by the room; which conversation holds the role is decided by you. When another conversation takes over as resident, the limits stay with the role (the reasoning is in `docs/role-permissions.md`). Defaults:
+
+| Permission | Default | When off |
+|---|---|---|
+| Allow editing files | off | File-editing tools (Edit, Write, NotebookEdit...) and any shell command not known to be read-only are blocked; reading, searching, `room` commands, `grep`/`cat`/`ls`/`find`/`rg`/`head`/`tail`/`sed -n`, `git log`/`diff`/`status` and `curl` GET still work |
+| Allow starting members | on | `room spawn` and `room adopt` are refused (before any conversation is started) |
+| Allow messaging other rooms | on | It can only post in its own channel |
+
+Where it is enforced: for Claude, the `PreToolUse` hook (background turns included); for Codex, the dispatcher sends every turn with a read-only sandbox; starting members and posting are checked by the core.
+
+When a Codex conversation holds the role:
+
+- Room messages only go in as a new turn (with the read-only sandbox). While it is running a turn, the dispatcher does not steer into it and waits for the turn to end (a steered message runs under that turn's sandbox, which may be writable).
+- A conversation open in the Codex desktop app is not delivered to: the desktop adapter cannot confirm that a sandbox setting it sends takes effect. Messages are kept and the room shows it as undeliverable. Open the conversation from the CLI (`codex resume <id>`) instead, or turn file editing on.
+- If the dispatcher cannot reach the core, a conversation it already found holding a restricted role still gets read-only turns (the last answer is kept in `~/.local/state/agent-rooms/edit-blocked.json`).
+- The read-only sandbox has no network, so shell `room` commands do not work. The resident's work (starting members, assigning work, moving members, changing room leads, checking quota) goes through MCP tools: `room_spawn`, `room_adopt`, `room_quota`, `room_create`, `room_host_assign`, `room_move`, `room_off`, `room_on`, `room_role`, `room_resume`, `room_hops`. They run inside the MCP server (a local process outside the sandbox) through the same steps and checks as `room spawn` and the other commands. The model can only give a room, a name, a role, the task text, a registered account name and a model; a new member works in the resident's own conversation folder, or in the repo of a tool linked to the room (`tool_id`). When something is blocked, the agent is told it is a limit of the role and that you are the one to change it. Only you can change it: click the resident role button, then "權限" (permissions), or:
+
+```bash
+bin/room role-perms --user                                   # show the current settings
+bin/room role-perms resident --edit on --cross-room off --user
+```
+
+The maintainer is not restricted.
 
 ### Connecting over the network
 

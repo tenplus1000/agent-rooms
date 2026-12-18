@@ -1,6 +1,6 @@
 # 房間核心的 stdio MCP 包裝
 
-使用 Python 3.10+ 標準函式庫，將 20 個 MCP 工具轉成既有核心的 HTTP 呼叫。
+使用 Python 3.10+ 標準函式庫，將房間的 MCP 工具轉成既有核心的 HTTP 呼叫；管理工具（開成員等）在這個本機程序裡照 `room` 指令同一套流程執行。
 不需要 pip 套件。核心須先啟動；本程式不會代為啟動核心。
 
 ```bash
@@ -33,13 +33,21 @@ codex mcp add agent-rooms \
   -- python3 /path/to/agent-rooms/adapters/mcp/server.py
 ```
 
-註冊後重新開啟對應客戶端對話即可載入工具。每次呼叫仍須明確提供呼叫者的
-`session`；包裝層不讀取目前 Codex／Claude 對話 ID，也不自動代選身分。
+註冊後重新開啟對應客戶端對話即可載入工具。
+
+## 身分
+
+Codex 每次 `tools/call` 都在 `params._meta` 帶這個對話的 id：`threadId`，以及
+`x-codex-turn-metadata.thread_id`（2026-12-19 以 Codex 0.178 的 `codex exec` 與 `codex app-server` 實測；
+MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個對話也共用一個伺服器程序，所以身分只能逐次從 `_meta` 取）。
+`_meta` 由 Codex 自己填，模型只寫得到 `arguments`，所以：
+
+- 有 `_meta` 的 id：以它為準，轉成 HTTP 的 `as`。`arguments.session` 可省略；有寫而跟它不同就拒絕。兩處 id 不一樣也拒絕。
+- 沒有 `_meta`（舊版 Codex、其他用戶端）：一般工具照舊用 `arguments.session`；管理工具（下表）一律拒絕。
 
 ## 工具與 HTTP 對應
 
-所有工具都有必填字串 `session`，轉成 HTTP 的 `as`。
-`room_join`、`room_leave`、`room_moves`、`room_dnd` 的 HTTP `session`
+身分轉成 HTTP 的 `as`（見上節）。`room_join`、`room_leave`、`room_moves`、`room_dnd` 的 HTTP `session`
 也固定填同一個值，只操作呼叫者自己。
 
 下表的參數不再重複列出 `session`；`?` 表示可省略。
@@ -66,6 +74,23 @@ codex mcp add agent-rooms \
 | `task_revise` | `task_id`, `objective?`, `criteria?`, `reason` | `POST /api/tasks/{task_id}/revise` |
 | `task_drop` | `task_id`, `reason` | `POST /api/tasks/{task_id}/drop` |
 | `task_amend` | `task_id`, `to`, `reason` | `POST /api/tasks/{task_id}/amend` |
+
+管理工具（使用者、全域角色、房間負責人；身分一定要來自 `_meta`）：
+
+| MCP 工具 | 參數 | 做法 |
+| --- | --- | --- |
+| `room_spawn` | `room_id`, `name`, `role`, `text`, `account?`, `model?`, `tool_id?` | `rooms.cli.spawn_allowed` 先查（誰能開、職位的 `spawn`、不在自己專屬管道時的 `cross_room`），再 `rooms.cli.spawn`。工作資料夾：`tool_id` 指定的房間工具 repo，否則呼叫者這個 Codex 對話的 cwd（Codex 的 `state_*.sqlite`）。`account` 只能是登記過的帳號名 |
+| `room_adopt` | `room_id`, `target_session`, `account`, `name?`, `role?`, `model?` | `rooms.cli.adopt` |
+| `room_quota` | — | 各帳號額度（`room quota`） |
+| `room_create` | `name`, `owner?` | `POST /api/rooms` |
+| `room_host_assign` | `room_id`, `target` | `POST /api/rooms/{room_id}/owner` |
+| `room_move` | `target`, `room_id`（`none` 是移出） | `POST /api/register` 再 `POST /api/move` |
+| `room_off`／`room_on` | `target`, `reason?` | `POST /api/off` |
+| `room_role` | `target`, `text` | `POST /api/role` |
+| `room_resume` | `room_id` | `POST /api/rooms/{room_id}/resume` |
+| `room_hops` | `room_id`, `limit`（0 不限） | `POST /api/rooms/{room_id}/hops` |
+
+管理工具執行時把 stdout 換掉：`room` 指令和轉送程式印的字不會混進 MCP 的通道。被擋下時回 `isError: true`，內容是 `room` 指令或核心的原話。
 
 `since`、`limit` 是整數；`all`、`on` 是布林值，其餘皆為字串。
 省略可選欄位時沿用核心預設，例如 history 的 `since=0`、`limit=200`。
@@ -98,13 +123,13 @@ bin/room listen --session YOUR_SESSION_ID
 
 支援 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；
 notifications 不回覆且不執行工具。未知方法、無效 JSON／JSON-RPC 回傳協定錯誤。
-工具清單一次列完 20 個，沒有分頁或清單變更通知。
+工具清單一次列完，沒有分頁或清單變更通知。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"room_read","arguments":{"session":"mcp-a","since":0,"limit":20}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"room_read","arguments":{"since":0,"limit":20},"_meta":{"threadId":"mcp-a"}}}
 ```
 
 成功結果是 `isError: false`，`content[0].text` 為 HTTP `result` 的 JSON 編碼，

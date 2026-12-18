@@ -50,12 +50,14 @@ python3 contrib/add-room-hooks.py
 ```json
 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
 "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
 "Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
 "SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
 ```
 
 - `UserPromptSubmit`：在房裡的對話每一輪帶上房間規則與累積的訊息。
 - `PostToolUse`：做事做到一半，有人找它才插話。
+- `PreToolUse`：職位權限的改檔把關（見「全域角色」的「常駐的權限」）。只有坐在受限職位上的對話會被擋；其他對話的唯讀呼叫不問核心，直接放行。
 - `Stop`：每一輪結束後在背景等房間，有人找就叫醒它。Claude Code 會在 `timeout` 到時結束 hook，所以等待時間設成約 23 天（再長會讓 JavaScript 的計時器溢位、馬上結束）。視窗閒著卻沒有 hook 在等時，轉送程式會亮燈說送不到；在那個視窗打一句話就接回來。
 - `SessionStart`：剛開或 resume、還沒跑過任何一輪的對話也先在背景等著（沒有它，重開的視窗要等使用者打一句話才收得到房間訊息）。
 
@@ -66,6 +68,8 @@ Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe`
 `win_bridge.py` 要把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。
 
 #### Codex 的 MCP 與轉送程式
+
+MCP 工具認的身分是 Codex 在每次呼叫帶的對話 id（`_meta.threadId`，Codex 自己填，模型改不了）；工具參數裡的 `session` 可以省略，有寫就必須是自己。沒帶 `_meta` 的舊版用戶端，一般工具照舊看 `session` 參數，開成員、移人這類管理工具一律拒絕。
 
 註冊 MCP（`~/.codex/config.toml`）：
 
@@ -208,7 +212,35 @@ bin/room global <名字> none --user                       # 取消
 | `maintainer` | 被 @（名字或叫法）、房間暫停、訊息送不到 |
 | `resident` | 被 @、有人 @ 使用者（在等使用者的事）、房間暫停 |
 
-給了叫法，它的名字就改成叫法（房裡標「來自誰」用名字，跟大家 @ 的叫法對得上）；取消角色時名字改回原本的。有維修時，給所有成員的規則會寫明「房間工具壞了找 @<維修的叫法>」。`resident` 給常駐型代理用（任何接得上 hook 或 MCP 的代理都行），房間只提供位置與權限；「不改程式」寫在它的規則裡，真的要擋得靠代理自己的權限設定。
+給了叫法，它的名字就改成叫法（房裡標「來自誰」用名字，跟大家 @ 的叫法對得上）；取消角色時名字改回原本的。有維修時，給所有成員的規則會寫明「房間工具壞了找 @<維修的叫法>」。`resident` 給常駐型代理用（任何接得上 hook 或 MCP 的代理都行）。
+
+點職位鈕時，它的專屬管道會浮出成一間虛線框的房（顏色跟那顆鈕一樣），裡面照一般房間畫成員，點成員是同一個選單（開視窗、改名、標下線…）；再點一次職位鈕就收起。浮出的位置會避開房間和按鈕，拖房名或頂面可以搬到別處。
+
+#### 常駐的權限
+
+常駐這個職位能做什麼由房間決定，坐在上面的是哪個對話由你決定；換人當常駐，限制照樣跟著職位走（設計理由見 `docs/role-permissions.md`）。預設：
+
+| 權限 | 預設 | 關著時 |
+|---|---|---|
+| 允許改檔 | 關 | 改檔工具（Edit、Write、NotebookEdit…）和不確定唯讀的 shell 指令都被擋；讀檔、搜尋、`room` 指令、`grep`／`cat`／`ls`／`find`／`rg`／`head`／`tail`／`sed -n`、`git log`／`diff`／`status`、`curl` GET 照常 |
+| 允許開成員 | 開 | `room spawn`、`room adopt` 被擋（對話還沒開出來就擋下） |
+| 允許跨房傳訊 | 開 | 只能在自己的專屬管道發言 |
+
+把關的地方：Claude 由 `PreToolUse` hook 擋（背景跑的那一輪也一樣）；Codex 由轉送程式每一輪用唯讀沙盒送進去；開成員和跨房傳訊由核心擋。
+
+Codex 坐常駐時的細節：
+
+- 房間的訊息只用新的一輪（帶唯讀沙盒）送進去；它正在跑一輪時不插話，等那一輪跑完再送（插話會沿用那一輪的沙盒，那一輪可能是可寫的）。
+- 開在 Codex 桌面版的對話不送：桌面版的轉接器確認不了送出的沙盒設定有沒有生效，訊息留著、畫面亮「送不到」。改用 CLI 開那個對話（`codex resume <id>`），或打開改檔。
+- 轉送程式問不到核心時，已經查到是受限職位的對話照樣唯讀（最後一次查到的結果記在 `~/.local/state/agent-rooms/edit-blocked.json`）。
+- 唯讀沙盒沒有網路，shell 的 `room` 指令用不了；常駐的工作（開成員、派工、移人、換負責人、看額度）用 MCP 工具做：`room_spawn`、`room_adopt`、`room_quota`、`room_create`、`room_host_assign`、`room_move`、`room_off`、`room_on`、`room_role`、`room_resume`、`room_hops`。這些工具在 MCP 伺服器（沙盒外的本機程序）裡照 `room spawn` 等指令同一套流程與檢查執行；模型只能給房號、名字、角色、交代內容、登記過的帳號名和模型，成員的工作資料夾是常駐自己這個對話的資料夾，或用 `tool_id` 指定房間接上的工具的 repo。被擋下時，agent 收到的說明會寫這是職位的限制、要找你改。只有你能改，在頁面點常駐的職位鈕 →「權限」，或：
+
+```bash
+bin/room role-perms --user                                   # 看現在的設定
+bin/room role-perms resident --edit on --cross-room off --user
+```
+
+維修不受這套限制。
 
 ### 從網路連進來
 

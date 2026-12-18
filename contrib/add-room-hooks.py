@@ -3,7 +3,8 @@
 
   python3 add-room-hooks.py
 
-- WSL 的 Claude：~/.claude 與 ~/.claude-*（有登入過或有設定檔的帳號），補上 UserPromptSubmit、PostToolUse、Stop、SessionStart 四個 hook。
+- WSL 的 Claude：~/.claude 與 ~/.claude-*（有登入過或有設定檔的帳號），補上 UserPromptSubmit、PostToolUse、PreToolUse、Stop、SessionStart 五個 hook
+  （PreToolUse 是職位權限的改檔把關，見 docs/role-permissions.md）。
 - Windows 的 Claude（桌面版、Windows 終端機）：%USERPROFILE%\\.claude\\settings.json。hook 要經 wsl.exe 轉進來，
   照那份檔裡已經有的房間 hook 指令（win_bridge.py 那行）補齊缺的；一行都沒有就跳過並說明。
 - Codex：~/.codex 與 ~/.codex-* 的 config.toml 沒有 [mcp_servers.agent-rooms] 就補上。
@@ -23,7 +24,7 @@ CMD = f"{REPO / 'bin' / 'room'} hook"
 # Stop／SessionStart 的 hook 在背景等房間，等到 timeout 就被 Claude Code 結束：之後視窗開著也叫不醒。
 # 所以設到計時器容得下的最長（JavaScript 計時器上限約 24.8 天，超過會溢位變成馬上結束）。
 WAIT = 2_000_000
-EVENTS = {"UserPromptSubmit": {"timeout": 5}, "PostToolUse": {"timeout": 5},
+EVENTS = {"UserPromptSubmit": {"timeout": 5}, "PostToolUse": {"timeout": 5}, "PreToolUse": {"timeout": 5},
           "Stop": {"timeout": WAIT, "asyncRewake": True}, "SessionStart": {"timeout": WAIT, "asyncRewake": True}}
 home = Path.home()
 

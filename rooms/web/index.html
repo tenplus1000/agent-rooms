@@ -616,7 +616,7 @@ function stateOf(m) {
   const d = (a.delivery || {}).action;
   if (m.off) return ["下線", "var(--off)"];
   if (m.dnd) return ["勿擾", "var(--dnd)"];
-  if (["uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed", "fire_failed"].includes(d)) return ["送不到", "var(--bad)"];
+  if (["uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed", "readonly_unavailable", "fire_failed"].includes(d)) return ["送不到", "var(--bad)"];
   if (d === "no_reply") return ["沒回應", "var(--bad)"];
   if (d === "slack_sent" || d === "fired") return ["等回覆", "var(--dnd)"];
   if (m.online) return ["線上", "var(--ok)"];
@@ -1581,6 +1581,11 @@ function placeRoombar() {
     if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "工具把關（全域）"));   // 沒進房的對話都跟著這個開關
     const kind = g ? g.kind : S.mode.slice(5);
     bar.append(el("button", { text: "改職位", title: "改這個職位的叫法（房裡 @ 它找現任的）", on: { click: () => renameRole(kind) } }));
+    if ((S.ov.role_perms || {})[kind]) {
+      const pb = el("button", { text: "權限", title: "這個職位能做什麼（房間把關，換誰當都一樣）", "data-perms": kind });
+      pb.addEventListener("click", e => { e.stopPropagation(); permsMenu(kind, pb); });
+      bar.append(pb);
+    }
     if (g) bar.append(el("button", { text: "改名", title: "改現任這個對話自己的名字", on: { click: () => renameHolder(kind) } }));
     bar.append(g ? el("button", { class: "danger", text: "卸任", on: { click: () => resignRole(kind) } })
         : el("button", { text: "指定", title: "從上方欄的對話裡選一個來當", on: { click: () => assignRole(kind) } }));
@@ -1634,6 +1639,15 @@ function gateMenu(r, anchor, label) {
       on: now === mode, disabled: blocked,
       click: () => { if (now !== mode) act(api("POST", `/api/rooms/${r.room_id}/gate`, { mode }), `工具把關切到「${name}」了`); } };
   }));
+}
+// 職位權限：點一項就切換（只有使用者能改；坐在職位上的 agent 被擋時，訊息會叫它來這裡找使用者）
+const PERM_INFO = { edit: ["允許改檔", "改檔工具、會寫檔或改 repo 的 shell 指令；關著時只能讀、搜尋、跑 room 和唯讀指令"],
+  spawn: ["允許開成員", "room spawn／adopt 開新成員"], cross_room: ["允許跨房傳訊", "在自己的專屬管道以外的房間發言"] };
+function permsMenu(kind, anchor) {
+  const now = (S.ov.role_perms || {})[kind] || {};
+  popMenu(anchor, `${roleTitle(kind)}的權限（點一項切換）`, Object.entries(now).map(([key, on]) => ({
+    text: `${PERM_INFO[key][0]}：${on ? "開" : "關"}`, sub: PERM_INFO[key][1], on,
+    click: () => act(api("POST", "/api/role_perms", { kind, perms: { [key]: !on } }), `${roleTitle(kind)}${PERM_INFO[key][0]}改成「${on ? "關" : "開"}」了`) })));
 }
 // 小選單：點按鈕跳出，選一個就關掉
 function popMenu(anchor, title, items) {
@@ -3032,7 +3046,7 @@ const TOUR_TOPICS = [
     { sel: "#top [data-role]", side: "bottom", title: "維修與常駐：兩個職位鈕",
       text: "上面這排一直有兩顆職位鈕。<b>維修</b>專門改房間工具本身，房間壞了、訊息送不到時叫醒它；<b>常駐</b>掌握全局、幫你派房，不改程式。兩個都不用待在任何房間，每間房都看得到。鈕上大字是現在擔任的對話名字，小字是職位；虛線、大字寫「未指定」就是還沒有人當。" },
     { sel: "#roombar", demo: { role: "maintainer" }, title: "點開職位鈕",
-      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」。點開時它的專屬管道會浮出成一間虛線框的房，裡面看得到它開的成員，再點一次職位鈕收起。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
+      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」，常駐另有「權限」（能不能改檔、開成員、跨房傳訊；換誰當都一樣，只有你能改）。點開時它的專屬管道會浮出成一間虛線框的房，裡面看得到它開的成員，再點一次職位鈕收起。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
     { sel: ".dialog", demo: { role: "maintainer", panel: "rolePick" }, title: "指定：選一個對話",
       text: "按「指定」會打開這張清單（導覽只是給你看，不會真的指定）。清單是這台電腦上的 Claude Code 和 Codex 對話：想用新的，就在終端機輸入 claude 或 codex，或打開 Claude 桌面版，隨便打一句話送出，它就會出現在這裡。點一個、按「下一步」，再確認一次就指定好了，不用打任何指令。" },
     { sel: "#top [data-role]", side: "bottom", title: "卸任與換人",

@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""stdio MCP facade for the existing rooms HTTP API; standard library only."""
+"""stdio MCP facade for the existing rooms HTTP API; standard library only.
+
+身分：Codex 每次呼叫工具都在 `_meta` 帶這個對話的 threadId（Codex 自己填，模型只能寫 arguments，碰不到 `_meta`）。
+有它就以它為準，模型在 arguments 裡帶別人的 session 會被拒；沒有它（舊版 Codex、其他 MCP 用戶端）時，
+一般工具照舊用 arguments 的 session（跟本機 HTTP 的 as 一樣是自報），管理類工具一律拒絕——開成員、移人、
+換負責人這些動作冒用了別人的身分就能繞過職位的限制，不能靠自報。
+"""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -20,7 +28,7 @@ def field(kind, description):
     return {'type': kind, 'description': description}
 
 
-SESSION = field('string', '呼叫者自己的 session id，對應 HTTP as。')
+SESSION = field('string', '可省略：Codex 會自動帶上這個對話的身分。有寫就必須是自己的 session id，寫別人的會被拒。')
 ROOM = field('string', 'room_id；省略時查詢自己目前所在房間。使用者必須指定。')
 TEXT = field('string', '原文。')
 NOTE = field('string', '說明或驗證紀錄。')
@@ -37,7 +45,11 @@ ROOMS = {'type': 'array', 'items': {'type': 'string'}, 'description': '相關的
 def tool(name, description, properties=None, required=()):
     return {'name': name, 'description': description, 'inputSchema': {
         'type': 'object', 'properties': {'session': SESSION, **(properties or {})},
-        'required': ['session', *required], 'additionalProperties': False}}
+        'required': list(required), 'additionalProperties': False}}
+
+
+TARGET = field('string', '對象：成員的名字或 session id。')
+ADMIN_ROOM = field('string', '房號，例如 R3。')
 
 
 TOOLS = [
@@ -91,7 +103,35 @@ TOOLS = [
     tool('task_revise', '改寫任務。', {'task_id': TASK, 'objective': TEXT, 'criteria': TEXT, 'reason': REASON}, ('task_id', 'reason')),
     tool('task_drop', '放棄任務。', {'task_id': TASK, 'reason': REASON}, ('task_id', 'reason')),
     tool('task_amend', '更正結案。', {'task_id': TASK, 'to': field('string', 'achieved、failed 或 review，由核心驗證。'), 'reason': REASON}, ('task_id', 'to', 'reason')),
+    # ── 管理（使用者、全域角色、房間負責人；身分一定要是 Codex 帶來的，見檔頭）──
+    tool('room_spawn', '開一個新成員（背景跑，不用開視窗）並在房裡 @ 它派工。開之前先用 room_quota 看帳號額度。'
+         '工作資料夾由房間決定：給 tool_id 就開在這間房接上的那個工具的 repo，不給就跟你自己這個對話同一個資料夾。'
+         '職位不允許開成員、或不允許在這間房發言時會被擋，擋下的說明會講誰能改。',
+         {'room_id': ADMIN_ROOM, 'name': field('string', '新成員的名字。'), 'role': field('string', '它在做什麼（一句話）。'),
+          'text': field('string', '派工內容：第一則訊息。'),
+          'account': field('string', '帳號名稱，只能用房間登記過的（room_quota 列得出來的）；不給就挑還有額度的 Codex 帳號。'),
+          'model': field('string', '選填：只套在這個成員的模型。'),
+          'tool_id': field('string', '選填：這間房接上的工具代號（room_tools 列的，例如 K1），成員開在它的 repo。')},
+         ('room_id', 'name', 'role', 'text')),
+    tool('room_adopt', '把一段已經存在的對話叫進房間當背景成員（被 @ 時用指定的帳號接著跑）。',
+         {'room_id': ADMIN_ROOM, 'target_session': field('string', '那段對話的 session id。'),
+          'account': field('string', '帳號名稱，只能用房間登記過的。'), 'name': field('string', '第一次叫進來要給名字。'),
+          'role': field('string', '它在做什麼。'), 'model': field('string', '選填：只套在這個成員的模型。')},
+         ('room_id', 'target_session', 'account')),
+    tool('room_quota', '各帳號現在的額度與在跑幾個成員（開成員前看）。'),
+    tool('room_create', '開一間普通房並指定負責人（你自己不進去）。', {'name': field('string', '房名。'), 'owner': TARGET}, ('name',)),
+    tool('room_host_assign', '換某間房的負責人（照使用者的話）；target 寫使用者的 id 就是交還使用者。',
+         {'room_id': ADMIN_ROOM, 'target': TARGET}, ('room_id', 'target')),
+    tool('room_move', '把某個成員移進房間；room_id 寫 none 是移出。移房不會改負責人。', {'target': TARGET, 'room_id': ADMIN_ROOM}, ('target', 'room_id')),
+    tool('room_off', '把做完的成員標下線，之後不會再叫醒它。', {'target': TARGET, 'reason': REASON}, ('target',)),
+    tool('room_on', '把下線的成員叫回來（視窗關了也會在背景載入做事）。', {'target': TARGET}, ('target',)),
+    tool('room_role', '寫某個成員在做什麼（沒 @ 的訊息靠它判在找誰）。', {'target': TARGET, 'text': TEXT}, ('target', 'text')),
+    tool('room_resume', '解除房間的暫停。', {'room_id': ADMIN_ROOM}, ('room_id',)),
+    tool('room_hops', '互相 @ 幾次就暫停；0 是不限。', {'room_id': ADMIN_ROOM, 'limit': field('integer', '次數；0 是不限。')}, ('room_id', 'limit')),
 ]
+# 改到別人、或替別人開對話的工具：只認 Codex 帶來的身分
+ADMIN = {'room_spawn', 'room_adopt', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
+         'room_role', 'room_resume', 'room_hops'}
 BY_NAME = {t['name']: t for t in TOOLS}
 ROOM_ROUTES = {
     'room_who': ('GET', ''), 'room_read': ('GET', '/history'),
@@ -167,11 +207,41 @@ def validate(name, arguments):
             raise ToolError(f'{key} 必須是字串陣列')
 
 
-def invoke(name, arguments):
+def trusted_caller(meta):
+    """Codex 在 tools/call 的 _meta 裡帶的這個對話 id；沒帶回 None。兩處都帶卻不一樣就拒絕（來源不一致就不信）。"""
+    if not isinstance(meta, dict):
+        return None
+    turn = meta.get('x-codex-turn-metadata')
+    found = {v for v in (meta.get('threadId'), turn.get('thread_id') if isinstance(turn, dict) else None)
+             if isinstance(v, str) and v.strip()}
+    if len(found) > 1:
+        raise ToolError('呼叫者身分不一致（_meta 的 threadId 和 turn metadata 對不上），不執行')
+    return found.pop() if found else None
+
+
+def caller(name, params, meta):
+    """這次呼叫算誰：有 Codex 帶的身分就用它；模型在 arguments 寫的 session 只能跟它一樣。"""
+    given = params.pop('session', None)
+    trusted = trusted_caller(meta)
+    if trusted:
+        if given is not None and given != trusted:
+            raise ToolError(f'身分由 Codex 自動帶上（這個對話是 {trusted}），不能用別的 session 呼叫')
+        return trusted
+    if name in ADMIN:
+        raise ToolError('拿不到可信的呼叫者身分（Codex 沒在這次呼叫帶 threadId），管理類工具不執行。'
+                        '請更新 Codex，或請使用者用 room 指令做。')
+    if not given:
+        raise ToolError('缺少參數：session')
+    return given
+
+
+def invoke(name, arguments, meta=None):
     validate(name, arguments)
     params = dict(arguments)
-    session = params.pop('session')
+    session = caller(name, params, meta)
     actor = {'as': session}
+    if name in ADMIN or name == 'room_quota':
+        return admin(name, params, session)
     if name == 'room_join':
         room_id = params.pop('room_id')
         http('POST', '/api/register', session=session, **params)
@@ -223,6 +293,97 @@ def invoke(name, arguments):
         path = '/api/tasks/' + urllib.parse.quote(params.pop('task_id'), safe='') + '/' + name.removeprefix('task_')
         method = 'POST'
     return http(method, path, **params, **actor)
+
+
+def admin(name, params, actor):
+    """管理類工具：沿用 room 指令（rooms/cli.py）同一套流程與檢查，在這個本機程序裡執行（MCP 伺服器跑在沙盒外）。
+    模型只給得了房號、名字、角色、交代內容、登記過的帳號名、模型；工作資料夾、權限模式、帳號路徑都由房間決定。"""
+    from rooms import cli
+    # stdout 是 MCP 的通道：cli 和轉送程式印的字（show、log）不能混進去
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            return _admin(cli, name, params, actor)
+        except SystemExit as error:
+            raise ToolError(str(error.code)) from None
+        except cli.CoreDown as error:
+            raise ToolError(str(error)) from None
+
+
+def registered_accounts():
+    """房間登記過的帳號名稱（環境變數設的、畫面上加的）。"""
+    from rooms import dispatch
+    dispatch.refresh_accounts()
+    return list(dispatch.CLAUDE_NAMES) + [dispatch.account_name(h) for h in dispatch.ACCOUNTS]
+
+
+def check_account(account):
+    if account is None:
+        return
+    names = registered_accounts()
+    if account not in names:
+        raise ToolError(f"沒有這個帳號：{account}（登記過的：{'、'.join(names) or '無'}）")
+
+
+def spawn_cwd(cli, actor, room_id, tool_id):
+    """新成員的工作資料夾：指定了接上的工具就用它的 repo，否則跟呼叫者這個 Codex 對話同一個資料夾
+    （命令列 spawn 不給 --cwd 時用呼叫者所在的資料夾，這裡對應的就是它自己對話的 cwd，記在 Codex 自己的狀態檔裡）。"""
+    from rooms import dispatch, titles
+    if tool_id:
+        tools = cli.call('GET', f'/api/rooms/{urllib.parse.quote(room_id, safe="")}/tools', actor)
+        found = next((t for t in tools if t.get('id') == tool_id), None)
+        if not found or not found.get('repo'):
+            raise ToolError(f'這間房沒有接上 {tool_id}，或它沒登記 repo')
+        cwd = found['repo']
+    else:
+        cwd = (titles.codex([actor], list(dispatch.NAMES)).get(actor) or ('', ''))[1]
+        if not cwd:
+            raise ToolError('查不到你這個對話的工作資料夾；用 tool_id 指定這間房接上的工具，成員就開在它的 repo')
+    if not os.path.isdir(cwd):
+        raise ToolError(f'工作資料夾不在這台機器上：{cwd}')
+    return cwd
+
+
+def _admin(cli, name, params, actor):
+    if name == 'room_quota':
+        from rooms import quota
+        return [quota.line(row) + (f"　在跑 {row['running']} 個：{'、'.join(row['running_names'])}" if row.get('running') else '')
+                for row in cli.accounts_now(force=True)]
+    for key in ('name', 'role', 'text', 'target', 'room_id', 'target_session'):
+        if key in params and not params[key].strip():
+            raise ToolError(f'{key} 不能是空的')
+    if name == 'room_spawn':
+        check_account(params.get('account'))
+        cli.spawn_allowed(actor, params['room_id'])     # 先判能不能開，再去找工作資料夾
+        cwd = spawn_cwd(cli, actor, params['room_id'], params.get('tool_id'))
+        return cli.spawn(actor, params['room_id'], params['name'], params['role'], params['text'], cwd,
+                         params.get('account'), params.get('model'))
+    if name == 'room_adopt':
+        check_account(params['account'])
+        return cli.adopt(actor, params['room_id'], params['target_session'], params['account'], params.get('name'),
+                         model=params.get('model'), role=params.get('role'))
+    if name == 'room_create':
+        owner = cli.agent_of(params['owner']) if params.get('owner') else None
+        return cli.call('POST', '/api/rooms', actor, name=params['name'], owner=owner)
+    room = '/api/rooms/' + urllib.parse.quote(params.get('room_id', ''), safe='')
+    if name == 'room_host_assign':
+        target = identity.USER if params['target'] == identity.USER else cli.agent_of(params['target'])
+        return cli.call('POST', room + '/owner', actor, session=target)
+    if name == 'room_move':
+        target = cli.agent_of(params['target'])
+        cli.call('POST', '/api/register', session=target, kind=cli.kind_of(target))
+        return cli.call('POST', '/api/move', actor, session=target, room_id=None if params['room_id'] == 'none' else params['room_id'])
+    if name in ('room_off', 'room_on'):
+        return cli.call('POST', '/api/off', actor, session=cli.agent_of(params['target']), on=name == 'room_off',
+                        reason=params.get('reason', ''))
+    if name == 'room_role':
+        return cli.call('POST', '/api/role', actor, session=cli.agent_of(params['target']), role=params['text'])
+    if name == 'room_resume':
+        return cli.call('POST', room + '/resume', actor)
+    if name == 'room_hops':
+        if params['limit'] < 0:
+            raise ToolError('limit 不能是負的')
+        return cli.call('POST', room + '/hops', actor, limit=params['limit'])
+    raise ToolError('未知的管理工具：' + name)
 
 
 def plan(name, params, actor):
@@ -279,7 +440,7 @@ class Server:
         if not isinstance(name, str) or name not in BY_NAME:
             raise ProtocolError(-32602, 'Unknown tool')
         try:
-            result = invoke(name, params.get('arguments', {}))
+            result = invoke(name, params.get('arguments', {}), params.get('_meta'))
             return tool_result(json.dumps(result, ensure_ascii=False))
         except ToolError as error:
             return tool_result(str(error), error=True)

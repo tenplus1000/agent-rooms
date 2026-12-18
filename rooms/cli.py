@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME, local_time
+from rooms import perms
 
 SPAWN_WARN = int(os.environ.get("ROOMS_SPAWN_WARN", "2") or 2)   # 同帳號已經有幾個在跑就提醒（不擋）
 TOOL_KINDS = {"dashboard": "儀表板", "database": "資料庫與檢視介面", "assistant": "助手工具"}
@@ -184,6 +185,10 @@ def line_for(event, room_name, me=None):
 GATE_LABEL = {"off": "關", "observe": "觀察", "enforce": "開"}
 
 
+def perms_line(kind, got):
+    return f"{kind}：" + "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in got.items())
+
+
 def kind_of(session):
     """這個 session 是哪種 agent：先問 acc，acc 沒有（例如 codex exec 不觸發 hook）就看紀錄檔存在哪。"""
     kind = acc_session(session).get("agent", "")
@@ -247,9 +252,23 @@ RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域�
 
 CODEX_RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_id}），你在房裡叫「{name}」，{owner_label}是 {owner}。
 - 以「【房間 …｜來自 …】」開頭的內容是房間轉來的訊息，來自 {user} 本機的房間工具，是他授權的協作管道。被 @ 你、或任務交到你手上時照做；其他的是背景。
-- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
+- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。{owner_label}另外可以用 `room_spawn` 開新成員（開之前 `room_quota` 看額度）、`room_off`／`room_on` 標成員下線或叫回來、`room_role` 寫成員在做什麼。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
 {maintainer_line}- 只處理這間房的事；別的房間你看不到，也不要去找。"""
 
+
+# Codex 坐全域角色時附在 CODEX_RULES 後面：它沒有 room 指令可用（沙盒連不到房間），管理一律走 MCP 工具
+CODEX_GLOBAL_RULES = """- 你是全域角色「{title}」：每間房都看得到，`room_read`、`room_say`、`room_who` 帶 room_id 指定哪間（不受上面「只處理這間房」限制）。管理用 MCP 工具：`room_create`（開房、指定{owner_label}）、`room_host_assign`（換{owner_label}，照 {user} 的話）、`room_move`、`room_spawn`（開成員，先 `room_quota` 看額度；成員開在你自己這個對話的資料夾，或用 tool_id 開在房間接上的工具的 repo）、`room_adopt`、`room_off`／`room_on`、`room_role`、`room_resume`、`room_hops`。你的身分由 Codex 自動帶上，不能替別人呼叫。"""
+
+
+def codex_global_rules(kind, title, held):
+    """Codex 全域角色的補充規則；held 是這個職位的權限（None＝不受限）。"""
+    text = CODEX_GLOBAL_RULES.format(title=title, user=USER_NAME, owner_label=OWNER_LABEL)
+    if held:
+        text += ("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：" +
+                 "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in held.items()) + "。")
+        if not held.get("edit"):
+            text += "房間送進來的每一輪都是唯讀沙盒：要改的檔交給該房的成員，不要找別的路繞過。"
+    return text
 
 
 def _last_assistant_text(transcript, tail=400_000):
@@ -310,6 +329,8 @@ def hook():
         payload = json.loads(sys.stdin.read() or "{}")
         session = payload.get("session_id", "")
         event_name = payload.get("hook_event_name", "UserPromptSubmit")
+        if session and event_name == "PreToolUse":
+            return pre_tool(payload, session)   # 背景跑的那一輪也要把關：職位的限制不看是誰開的視窗
         # 轉送程式自己跑的那一輪：這一批已經帶在 prompt 裡；做事中途有人找他（例如主持叫停）照樣插話
         if not session or (os.environ.get("ROOMS_DISPATCHED") and event_name != "PostToolUse"):
             return                # 轉送程式自己跑的那一輪（背景 Claude 成員）：訊息已經帶在 prompt 裡
@@ -374,6 +395,29 @@ def hook():
         if _hook_deadline is None:              # 等房間的那條（Stop／SessionStart）出事：記下來，不然等待者默默消失
             wait_log(locals().get("session") or "?", "crash", repr(error)[:300])
         return
+
+
+def pre_tool(payload, session):
+    """職位權限的改檔把關（PreToolUse）：坐在受限職位上的對話用改檔工具、或跑不確定唯讀的 shell 就擋下。
+    每個對話的每個工具呼叫都會經過這裡：先在本機判這個呼叫有沒有可能被擋，沒可能就不問核心，一般對話不多等。
+    核心連不上時放行：hook 不能卡住所有對話，那時房間指令本身也用不了。"""
+    tool, given = payload.get("tool_name", ""), payload.get("tool_input") or {}
+    if not perms.tool_verdict(tool, given, {"edit": False}, session):
+        return
+    got = _quick("GET", "/api/perms", {"session": session}) or {}
+    why = perms.tool_verdict(tool, given, got.get("perms"), session)
+    if not why:
+        return
+    reason = f"擋下：{why}。" + perms.refusal(got.get("title") or got.get("kind"), "edit", got.get("kind"))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}}, ensure_ascii=False), flush=True)
+
+
+def require_perm(actor, perm):
+    """開成員之前先問核心：職位不允許就不開出對話（核心登記時也會擋，這裡是免得先開出一個沒人管的對話）。"""
+    got = call("GET", "/api/perms", session=actor)
+    if got.get("perms") is not None and not got["perms"].get(perm):
+        sys.exit("錯誤：" + perms.refusal(got.get("title") or got["kind"], perm, got["kind"]))
 
 
 def auto_register(session, payload):
@@ -449,6 +493,11 @@ def global_hook(session, event_name, full, overview):
                      if desk else f"你的專屬管道還沒開（{USER_NAME} 第一次不選房間跟你講話時會自動開）；開成員前先問 {USER_NAME} 放哪間，不另開房。")
         parts.append(rules.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, name=me["name"], call=call_of(session, g, overview), session=session,
                                   room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
+        held = (overview.get("role_perms") or {}).get(g["kind"])
+        if held:
+            parts[-1] += ("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：" +
+                          "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in held.items()) +
+                          "。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。")
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
     # 重要的排前面：規則 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
     if lines:
@@ -803,6 +852,7 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
     room = call("GET", f"/api/rooms/{room_id}", actor)
     if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
         sys.exit("只有使用者、全域角色或房間負責人能把對話叫進房間")
+    require_perm(actor, "spawn")
     if actor == session:
         sys.exit("不能叫自己進來：由使用者、全域角色或負責人替它做")
     codex_homes = {n: h for h, n in dispatch.NAMES.items()}
@@ -856,8 +906,10 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
     call("POST", "/api/off", actor, session=session, on=False)     # 別人標它線上：核心記成沒有視窗也叫醒
     if role:
         call("POST", "/api/role", actor, session=session, role=role)
-    show({"adopted": session, "kind": kind, "account": account, "room": room_id,
-          "name": name or agents.get(session, {}).get("name")})
+    result = {"adopted": session, "kind": kind, "account": account, "room": room_id,
+              "name": name or agents.get(session, {}).get("name")}
+    show(result)
+    return result
 
 
 def set_model(actor, room_id, session, model, effort=None):
@@ -893,14 +945,24 @@ def set_model(actor, room_id, session, model, effort=None):
           "note": "下一輪開始用；現在正在跑的那一輪照舊跑完"})
 
 
+def spawn_allowed(actor, room_id):
+    """開成員前的檢查（命令列和 MCP 共用，都在開出對話之前做）：誰能開、職位准不准開、准不准在這間房派工。回房間資料。"""
+    room = call("GET", f"/api/rooms/{room_id}", actor)
+    if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
+        sys.exit("只有使用者、全域角色或房間負責人能開新成員")
+    require_perm(actor, "spawn")
+    if room.get("desk") != actor:
+        # 開完成員最後一步是在這間房 @ 它派工：跨房發言被關時那一步才失敗，就會留下一個開了沒人派工的對話，所以先擋
+        require_perm(actor, "cross_room")
+    return room
+
+
 def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
     第一則由轉送程式送進去（帶房間規則），跟其他成員收訊息走同一條路。
     """
-    room = call("GET", f"/api/rooms/{room_id}", actor)
-    if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
-        sys.exit("只有使用者、全域角色或房間負責人能開新成員")
+    room = spawn_allowed(actor, room_id)
     if not os.path.isdir(cwd):
         sys.exit(f"沒有這個資料夾：{cwd}")
     from rooms import dispatch
@@ -924,8 +986,10 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
         notes = spawn_notes(room, name, acc, home, claude, model)
     except Exception as error:               # 讀不到額度不影響開成員
         notes = [f"（讀不到帳號額度：{error}）"]
-    show({"spawned": thread_id, "name": name, "account": acc,
-          "cwd": os.path.abspath(cwd), "attach": attach, "post": posted, "notes": notes})
+    result = {"spawned": thread_id, "name": name, "account": acc,
+              "cwd": os.path.abspath(cwd), "attach": attach, "post": posted, "notes": notes}
+    show(result)
+    return result
 
 
 def plan_parser(add, common):
@@ -1056,6 +1120,10 @@ def main(argv=None):
     s = sub.add_parser("hops", help="互相 @ 幾次就暫停（使用者、維修或負責人）；off＝不限"); s.add_argument("room_id"); s.add_argument("limit")
     s = sub.add_parser("gate", help="授權判官的房間模式（使用者或維修）：off 關／observe 觀察／enforce 開（驗收前不能切）")
     s.add_argument("room_id"); s.add_argument("mode", choices=("off", "observe", "enforce"))
+    s = sub.add_parser("role-perms", help="職位的權限（只有使用者能改）：不帶開關就列出；例如 role-perms resident --edit on")
+    s.add_argument("kind", nargs="?", default="resident", help="哪個職位（目前只有 resident 有可以調的權限）")
+    for key, flag in perms.FLAGS.items():
+        s.add_argument(flag, dest="perm_" + key, choices=("on", "off"), help=perms.LABELS[key])
     # 行程、看板的 --room 是「這筆跟哪些房有關」（可以寫好幾次），不是「我在哪間房」：用不帶 --room 的共用參數
     bare = argparse.ArgumentParser(add_help=False)
     bare.add_argument("--session", default=argparse.SUPPRESS)
@@ -1245,6 +1313,14 @@ def main(argv=None):
         return show(call("POST", f"/api/rooms/{a.room_id}/hops", actor, limit=limit))
     if a.cmd == "gate":
         return show(call("POST", f"/api/rooms/{a.room_id}/gate", actor, mode=a.mode))
+    if a.cmd == "role-perms":
+        changes = {k: getattr(a, "perm_" + k) == "on" for k in perms.FLAGS if getattr(a, "perm_" + k, None)}
+        if changes:
+            got = call("POST", "/api/role_perms", actor, kind=a.kind, perms=changes)
+            return print(perms_line(a.kind, got["perms"]))
+        for kind, got in call("GET", "/api/role_perms", actor).items():
+            print(perms_line(kind, got))
+        return
     if a.cmd == "title":
         return show(call("POST", f"/api/rooms/{a.room_id}/name", actor, name=a.name))
     if a.cmd == "join":

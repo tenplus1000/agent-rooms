@@ -285,8 +285,8 @@ def execute(request):
     for key in ('model', 'effort'):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()):
             raise BridgeError(f'{key} must be a non-empty string')
-    if params.get('sandbox', 'workspace-write') != 'workspace-write':
-        raise BridgeError('sandbox can only be workspace-write')
+    if params.get('sandbox', 'workspace-write') not in ('workspace-write', 'read-only'):
+        raise BridgeError('sandbox can only be workspace-write or read-only')
     if method == 'turn/steer':
         allowed.add('expectedTurnId')
     if set(params) - allowed:
@@ -325,7 +325,10 @@ def execute(request):
         for key in ('model', 'effort'):
             if key in params:
                 outgoing[key] = params[key]
-        if 'sandbox' in params:
+        if params.get('sandbox') == 'read-only':
+            # 職位不准改檔（例如常駐）：這一輪和之後的都唯讀；房間的事走 MCP 工具，不受沙盒影響
+            outgoing['sandboxPolicy'] = {'type': 'readOnly'}
+        elif 'sandbox' in params:
             # Threads opened before thread/start set a sandbox were read-only; this turn
             # and the ones after it get workspace-write, with network like a trusted window.
             outgoing['sandboxPolicy'] = {'type': 'workspaceWrite', 'networkAccess': True}

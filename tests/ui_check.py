@@ -383,6 +383,13 @@ try:
     check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 + 60) < 2 and js("!!store.get('deskFloat:resident', null)")
           and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
     js("store.set('deskFloat:resident', null)")
+    js("document.querySelector('#roombar [data-perms=\"resident\"]').click()"); settle(0.5)
+    items = js("[...document.querySelectorAll('.menu-pop button')].map(b => b.textContent)") or []
+    check("職位鈕底下有「權限」：三個開關", len(items) == 3 and all(any(k in t for t in items) for k in ("允許改檔", "允許開成員", "允許跨房傳訊")))
+    shot("常駐權限選單")
+    js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.includes('允許改檔')).click()"); settle(1.0)
+    check("網頁上切換「允許改檔」存到核心", call("GET", "/api/overview")["role_perms"]["resident"]["edit"] is True)
+    call("POST", "/api/role_perms", kind="resident", perms={"edit": False})
     click(*center('#outside [data-global="r"]')); settle(0.8)
     check("再點職位鈕收起浮出的房", not js("!!document.getElementById('deskFloat')"))
     ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])

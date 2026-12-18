@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import paths, procs
+from rooms import paths, perms, procs
 from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,6 +128,55 @@ def call(method, path, **params):
     if not payload.get("ok"):
         raise RuntimeError(payload.get("error"))
     return payload["result"]
+
+
+PERMS_CACHE = os.path.expanduser("~/.local/state/agent-rooms/edit-blocked.json")
+_perms_lock = threading.Lock()
+
+
+def edit_blocked(session):
+    """這個對話坐的職位不允許改檔（常駐預設如此）：房間送進去的每一輪用唯讀沙盒、Claude 成員不給改檔工具。
+    跟 hook 的 PreToolUse 是同一條規則，這裡是 hook 沒裝、或 Codex 沒有 PreToolUse 時的那一道。
+
+    問不到核心時用最後一次查到的結果（存在檔案裡，轉送程式重開也還在）：已知受限的對話照樣唯讀，
+    從沒查到過的照一般成員放行。全部擋會讓所有成員在核心重啟的空檔都變唯讀、做不了事；
+    全部放行則常駐會在那個空檔拿到可寫的一輪。用快取只會在「核心斷線期間使用者剛好改了權限」時跟現況不一致，
+    而那時偏嚴（剛開放改檔仍唯讀）或偏寬（剛關掉仍可寫）都只到核心接回、下一次查到為止。"""
+    try:
+        got = call("GET", "/api/perms", session=session)
+    except Exception:
+        with _perms_lock:
+            return bool(_read_perms_cache().get(session))
+    blocked = got.get("perms") is not None and not got["perms"].get("edit")
+    with _perms_lock:
+        known = _read_perms_cache()
+        if known.get(session, False) != blocked:
+            if blocked:
+                known[session] = True
+            else:
+                known.pop(session, None)          # 只記受限的：一般成員不必記，檔案不會越長越大
+            _write_perms_cache(known)
+    return blocked
+
+
+def _read_perms_cache():
+    try:
+        with open(PERMS_CACHE, encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_perms_cache(known):
+    try:
+        os.makedirs(os.path.dirname(PERMS_CACHE), exist_ok=True)
+        tmp = PERMS_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(known, fh)
+        os.replace(tmp, PERMS_CACHE)
+    except OSError as error:
+        log("記不下職位權限的快取", error)
 
 
 def log(*parts):
@@ -382,12 +431,17 @@ def user_active(session, last_sent):
 
 def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
-    from rooms.cli import CODEX_RULES as RULES, line_for, maintainer_line, tools_text
+    from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          maintainer_line=maintainer_line(overview))
+    g = (overview.get("globals") or {}).get(session)
+    if g:
+        kind = g["kind"]
+        rules += "\n" + codex_global_rules(kind, (overview.get("role_titles") or {}).get(kind, kind),
+                                            (overview.get("role_perms") or {}).get(kind))
     tools = tools_text(overview, [room["room_id"]])
     projects = room_projects(room["room_id"], session, codex=True)
     lines = [line_for(e, room["name"], session) for e in events]
@@ -518,6 +572,22 @@ class Worker(threading.Thread):
                 self.held = events[-1]["seq"]
             time.sleep(BACKOFF["user_turn"])
             return
+        blocked = edit_blocked(self.session)
+        if blocked and kind == "desktop":
+            # 桌面版走桌面程式內部的 IPC（沒有公開文件、隨版本改），送出的沙盒設定有沒有生效房間確認不了；
+            # 確認不了就不送，訊息留著，免得受限的職位拿到一輪可以寫檔的
+            self.fail("readonly_unavailable", "這個對話的職位不允許改檔，但它開在 Codex 桌面版，房間送進去的那一輪沒辦法設成唯讀，"
+                      "所以不替它送；訊息留著。改用 CLI 開這個對話（codex resume），或由使用者在職位的「權限」打開改檔", events)
+            time.sleep(BACKOFF["unavailable"])
+            return
+        if status == "active" and blocked:
+            # 插話（turn/steer）只是把訊息加進正在跑的那一輪，沙盒沿用那一輪的；那一輪可能是使用者在視窗裡開的、可以寫檔。
+            # 等它跑完，用新的一輪（turn/start 帶唯讀）送進去
+            if self.held != ("readonly", events[-1]["seq"]):
+                self.note("delayed", "職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送")
+                self.held = ("readonly", events[-1]["seq"])
+            time.sleep(BACKOFF["user_turn"])
+            return
         if status == "active":
             method = "turn/steer"
         elif status == "idle":
@@ -548,6 +618,8 @@ class Worker(threading.Thread):
             # 房間開的成員要能寫它的工作資料夾；被 room on 叫回來時 daemon 重新載入對話，
             # 不帶這個就退回唯讀（2026-12-07），所以只要是房間開的成員，每次 turn/start 都帶
             params["sandbox"] = "workspace-write"
+        if kind == "cli" and method == "turn/start" and blocked:
+            params["sandbox"] = "read-only"        # 職位不准改檔：這一輪起唯讀（房間的事走 MCP 工具，不受沙盒影響）
         if kind == "cli" and method == "turn/start":
             chosen = codex_member(self.session)       # 開成員時指定的模型／推理強度，每一輪都帶上
             params.update({k: v for k, v in chosen.items() if v and k in ("model", "effort")})
@@ -1254,6 +1326,8 @@ class HeadlessClaudeWorker(Worker):
             args += ["--model", member["model"]]
         if member.get("effort"):
             args += ["--effort", member["effort"]]
+        if edit_blocked(self.session):
+            args += ["--disallowedTools", " ".join(sorted(perms.EDIT_TOOLS))]   # shell 寫檔仍由 PreToolUse hook 擋
         env = dict(os.environ, ROOMS_DISPATCHED="1")
         env.pop("CLAUDE_CONFIG_DIR", None)
         if os.path.realpath(member["home"]) != os.path.realpath(os.path.expanduser("~/.claude")):

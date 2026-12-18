@@ -20,7 +20,11 @@ EXPECTED = {
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
     'room_plan', 'room_plan_add', 'room_plan_set', 'room_plan_rm', 'room_plan_row_add', 'room_plan_row_set',
     'room_plan_row_rm', 'room_plan_notebook',
+    'room_spawn', 'room_adopt', 'room_quota', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
+    'room_role', 'room_resume', 'room_hops',
 }
+# room_quota 讀這台機器真的帳號額度，不在暫存核心的範圍裡：清單裡要有，但這支測試不呼叫（tests/test_mcp_admin.py 另測）
+NOT_CALLED = {'room_quota'}
 
 
 class Client:
@@ -57,9 +61,14 @@ class Client:
         assert 'error' not in response, response
         return response['result']
 
-    def tool(self, tool, session='mcp-a', fail=False, **arguments):
+    def tool(self, tool, session='mcp-a', fail=False, legacy=False, **arguments):
+        """照 Codex 的方式呼叫：身分放在 _meta.threadId（Codex 自己填），arguments 不帶 session。
+        legacy=True 是沒有 _meta 的舊用戶端：身分只能寫在 arguments。"""
         self.called.add(tool)
-        result = self.rpc('tools/call', {'name': tool, 'arguments': {'session': session, **arguments}})
+        params = {'name': tool, 'arguments': {'session': session, **arguments} if legacy else arguments}
+        if not legacy:
+            params['_meta'] = {'threadId': session, 'x-codex-turn-metadata': {'thread_id': session}}
+        result = self.rpc('tools/call', params)
         assert result['isError'] == fail, result
         assert len(result['content']) == 1 and result['content'][0]['type'] == 'text', result
         text = result['content'][0]['text']
@@ -114,7 +123,7 @@ def main():
             assert core.poll() is None, (base / 'core.log').read_text()
             try:
                 with urllib.request.urlopen(base_url + '/api/overview', timeout=1) as response:
-                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'calendar': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'gate_enforce_ready': False}
+                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'gate_enforce_ready': False}
                 break
             except (urllib.error.URLError, TimeoutError):
                 if time.monotonic() >= deadline:
@@ -134,10 +143,11 @@ def main():
         listed = client.rpc('tools/list')['tools']
         assert len(listed) == len(EXPECTED) and {tool['name'] for tool in listed} == EXPECTED
         for tool in listed:
-            assert 'session' in tool['inputSchema']['required']
+            assert 'session' not in tool['inputSchema']['required']      # 身分由 Codex 帶，不靠模型填
             assert 'as' not in tool['inputSchema']['properties']
+            assert tool['inputSchema']['additionalProperties'] is False
         report['tools'] = sorted(EXPECTED)
-        print('PASS initialize -> tools/list: 24 tools; session identity; no listen', flush=True)
+        print(f'PASS initialize -> tools/list: {len(EXPECTED)} tools; identity from _meta; no listen', flush=True)
 
         def cli(*args):
             result = subprocess.run([str(REPO / 'bin/room'), *args], cwd=base, env=env,
@@ -254,8 +264,40 @@ def main():
         assert client.tool('room_leave', 'mcp-b')['room_id'] is None
         assert client.tool('room_who', 'mcp-b', fail=True) == '你現在不在任何房間。先 room join <房間>'
         assert client.tool('room_read', 'mcp-b', fail=True, room_id=room_id) == '你不在這間房，看不到它的內容'
-        assert client.called == EXPECTED
-        print(f'PASS all {len(EXPECTED)} tools exercised; current-room lookup and core room boundary preserved', flush=True)
+        # 身分：_meta 帶的才算數；模型在 arguments 寫別人的 session 會被拒，管理工具沒有 _meta 不執行
+        mine = client.tool('room_join', 'mcp-b', room_id=room_id)
+        assert mine['session'] == 'mcp-b'
+        spoof = client.rpc('tools/call', {'name': 'room_say', 'arguments': {'session': 'mcp-a', 'text': '冒用'},
+                                          '_meta': {'threadId': 'mcp-b'}})
+        assert spoof['isError'] and '不能用別的 session' in spoof['content'][0]['text'], spoof
+        mixed = client.rpc('tools/call', {'name': 'room_say', 'arguments': {'text': '來源不一致'},
+                                          '_meta': {'threadId': 'mcp-b', 'x-codex-turn-metadata': {'thread_id': 'mcp-a'}}})
+        assert mixed['isError'] and '不一致' in mixed['content'][0]['text'], mixed
+        assert client.tool('room_say', 'mcp-b', legacy=True, text='舊用戶端照舊能發言')['from'] == 'mcp-b'
+        for name, args in (('room_role', {'target': 'mcp-a', 'text': 'x'}), ('room_spawn', {'room_id': room_id, 'name': 'n', 'role': 'r', 'text': 't'})):
+            refused = client.rpc('tools/call', {'name': name, 'arguments': {'session': 'mcp-a', **args}})
+            assert refused['isError'] and '可信的呼叫者身分' in refused['content'][0]['text'], refused
+        assert all(e.get('text') != '冒用' for e in client.tool('room_read', 'mcp-b'))
+        # 管理工具：一般成員（mcp-b）被核心擋；房間負責人（mcp-a 開的房）能做
+        assert '只有使用者、全域角色或房間負責人能開新成員' in client.tool(
+            'room_spawn', 'mcp-b', fail=True, room_id=room_id, name='新人', role='試', text='開工')
+        assert client.tool('room_adopt', 'mcp-b', fail=True, room_id=room_id, target_session='nobody', account='沒有的帳號').startswith('沒有這個帳號')
+        assert client.tool('room_spawn', 'mcp-b', fail=True, room_id=room_id, name='x', role='r', text='t', cwd='/') == '未知參數：cwd'
+        assert client.tool('room_role', target='mcp-b', text='測試身分')['role'] == '測試身分'
+        assert client.tool('room_off', target='mcp-b', reason='做完了')['off']
+        assert not client.tool('room_on', target='mcp-b')['off']
+        assert client.tool('room_create', fail=True, name='替別人開房', owner='mcp-b')     # 一般負責人不能替別人開房
+        as_user('/api/global', session='mcp-a', kind='resident')
+        made_room = client.tool('room_create', name='管理開的房', owner='mcp-b')
+        assert made_room['owner'] == 'mcp-b'
+        assert client.tool('room_host_assign', room_id=made_room['room_id'], target='user')['owner'] == 'user'
+        assert client.tool('room_move', target='mcp-b', room_id=made_room['room_id'])['room_id'] == made_room['room_id']
+        assert client.tool('room_hops', room_id=room_id, limit=0) is not None
+        assert client.tool('room_resume', room_id=room_id) is not None
+        as_user('/api/global', session='mcp-a', kind='')
+        print('PASS identity bound to _meta (spoof/mismatch refused, legacy ordinary tools kept), admin tools via core checks', flush=True)
+        assert client.called == EXPECTED - NOT_CALLED
+        print(f'PASS {len(client.called)} of {len(EXPECTED)} tools exercised (room_quota reads real accounts, tested in tests/test_mcp_admin.py); current-room lookup and core room boundary preserved', flush=True)
 
         client.rpc('server/discover', error=-32601)
         client.rpc('tools/call', {'name': 'listen', 'arguments': {}}, error=-32602)
@@ -267,7 +309,7 @@ def main():
         assert client.read()['error']['code'] == -32600
         # Notifications must not cause tool side effects or produce replies.
         client.write({'jsonrpc': '2.0', 'method': 'tools/call',
-                      'params': {'name': 'room_say', 'arguments': {'session': 'mcp-a', 'text': 'MUST-NOT-SEND'}}})
+                      'params': {'name': 'room_say', 'arguments': {'text': 'MUST-NOT-SEND'}, '_meta': {'threadId': 'mcp-a'}}})
         assert client.rpc('ping') == {}
         assert all(event.get('text') != 'MUST-NOT-SEND' for event in client.tool('room_read'))
         assert client.tool('room_dnd', fail=True, on='true') == 'on 必須是 boolean'
