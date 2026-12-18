@@ -250,8 +250,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .keybtns { flex-direction: column; }
 .keyp .keybtns { gap: 8px; margin-bottom: 6px; }
 .keyp .keybtn { font-size: 14px; padding: 6px; }
-.keytoggle { display: flex; align-items: center; gap: 6px; align-self: flex-start; padding: 3px 9px; font-size: 11px;
+.keytoggle { display: flex; align-items: center; justify-content: center; gap: 6px; align-self: stretch; width: 100%; padding: 5px 9px; font-size: 12px;
   background: rgba(20,24,31,0.88); border-radius: 8px; color: var(--dim); }
+.keyhead { display: flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12px; white-space: nowrap; margin-bottom: 4px; }
+.keyhead .keymark { background: #f47067; color: #0b1220; border-radius: 8px; padding: 0 5px; font-weight: 700; font-size: 10px; }
+.keyfold { margin-left: auto; flex-shrink: 0; padding: 0 6px; font-size: 11px; line-height: 18px; }
+.keyhead > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.keyhead .keymark { flex-shrink: 0; }
 .keytoggle:hover { color: var(--text); border-color: var(--accent); }
 .keytoggle.hot { border-color: #f47067; color: var(--text); }
 .keytoggle .keymark { background: #f47067; color: #0b1220; border-radius: 8px; padding: 0 5px; font-weight: 700; font-size: 10px; }
@@ -2615,13 +2620,16 @@ function keyCard() {
     el("span", { text: "管理 key" }), mark ? el("span", { class: "keymark", "data-keymark": "1", text: mark }) : null,
     el("span", { class: "keyarrow", text: open ? "▾" : "▸" }));
   if (!open) return toggle;
+  // 展開後小鈕換成整張卡（不留在上面）；卡標題右邊的箭頭再收回小鈕
+  const fold = el("button", { class: "keyfold", "data-keyfold": "1", title: "收起", text: "▾",
+    on: { click: e => { e.stopPropagation(); store.set("keysOpen", false); drawQuota(); } } });
   const card = el("div", { class: "qcard" + (warn ? " hot" : ""), "data-keycard": "1", style: "cursor:pointer", title: "看所有用到 key 的地方" },
-    el("div", { style: "font-weight:600;margin-bottom:4px", text: "OpenRouter key ▸" }),
+    el("div", { class: "keyhead", title: "OpenRouter key" }, el("span", { text: "管理 key" }), mark ? el("span", { class: "keymark", "data-keymark": "1", text: mark }) : null, fold),
     el("div", { class: "keybtns" }, ...keyButtons()), warn ? el("div", { class: "err", text: warn }) : null,
     el("button", { class: "keyadd", "data-keyadd": "1", title: "加一把 key", text: "＋",
       on: { click: e => { e.stopPropagation(); keyAddForm(); } } }));
   card.addEventListener("click", () => keyPanel());
-  return el("div", { class: "keywrap", "data-keywrap": "1" }, toggle, card);
+  return el("div", { class: "keywrap", "data-keywrap": "1" }, card);
 }
 // 加 key：輸入框用密碼欄，送出後頁面只拿回尾三碼；key 寫進小幫手那台機器存 key 的資料夾（600）
 function keyAddForm() {

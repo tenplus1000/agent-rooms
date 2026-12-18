@@ -1123,6 +1123,7 @@ try:
     shot("key收合")
     js("document.querySelector('[data-keytoggle]').click()"); settle(0.4)
     check("按「管理 key」展開清單、記在這台瀏覽器", js("!!document.querySelector('[data-keycard]') && store.get('keysOpen', false) === true"))
+    check("展開後「管理 key」鈕換成整張卡，不留在上面", js("!document.querySelector('[data-keytoggle]') && !!document.querySelector('[data-keycard] [data-keyfold]')"))
     shot("key展開")
     check("左欄有 key 開關，只有尾三碼", js("(() => { const c = document.querySelector('[data-keycard]'); return c && c.innerText.includes('key1 …aaa') && c.innerText.includes('key2 …bbb'); })()"))
     check("頁面原始碼與畫面都沒有完整 key", "sk-or-v1" not in (js("document.documentElement.outerHTML") or ""))
@@ -1167,8 +1168,12 @@ try:
     check("同一把 key 再加會被擋、表單留著", js("!!document.querySelector('[data-keyform]')") and not os.path.exists(keys_dir + "/key4"))
     key("Escape"); settle(0.3)
     shot("加key之後")
-    js("document.querySelector('[data-keytoggle]').click()"); settle(0.4)
-    check("再按「管理 key」收起來", js("!document.querySelector('[data-keycard]') && store.get('keysOpen', true) === false"))
+    js("document.querySelector('[data-keyfold]').click()"); settle(0.4)
+    check("按卡上的箭頭收回「管理 key」", js("!document.querySelector('[data-keycard]') && !!document.querySelector('[data-keytoggle]') && store.get('keysOpen', true) === false"))
+    check("「管理 key」鈕撐滿左欄、文字置中", js("""(() => { const b = document.querySelector('[data-keytoggle]'), p = document.querySelector('.mebtn'); if (!b || !p) return false;
+      const r = b.getBoundingClientRect(), q = p.getBoundingClientRect(), t = b.querySelector('span').getBoundingClientRect();
+      const mid = [...b.children].reduce((a, n) => { const x = n.getBoundingClientRect(); return [Math.min(a[0], x.left), Math.max(a[1], x.right)]; }, [1e9, -1e9]);
+      return Math.abs(r.width - q.width) < 3 && Math.abs((mid[0] + mid[1]) / 2 - (r.left + r.right) / 2) < 3; })()"""))
     # 「開視窗」旁的帳號選單：小幫手說這種對話有兩個以上帳號才出現小箭頭，選了就帶帳號送出
     js("S.local.open = true")
     click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
