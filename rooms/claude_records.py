@@ -268,6 +268,7 @@ def restore(removed_json):
     with open(removed_json, encoding="utf-8") as fh:
         info = json.load(fh)
     path = info["path"]
+    st = os.stat(path)                     # 放回去也不改修改時間：resume 清單照它排序
     rows = {no: text for no, text in info["removed"]}
     tmp = path + ".restore.tmp"
     with open(path, "rb") as src, open(tmp, "wb") as out:
@@ -279,6 +280,7 @@ def restore(removed_json):
         for n in sorted(rows):
             out.write(rows[n].encode("utf-8"))
     os.replace(tmp, path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
 def prune(now=None):

@@ -283,3 +283,19 @@ class RepairPendingTest(unittest.TestCase):
             self.assertEqual(cr.repair_pending(lambda s: False, paths.get, log=lambda *a: None), 1)
             self.assertEqual(cr.repair_pending(lambda s: False, paths.get, log=lambda *a: None), 0)
         self.assertIn("session-owner", open(paths["s2"]).read())
+
+
+class RestoreKeepsTimeTest(unittest.TestCase):
+    def test_putting_lines_back_keeps_the_modified_time(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "s1.jsonl")
+        with open(path, "w") as fh:
+            fh.write(TALK + OWNER + TALK)
+        old = time.time() - 86400 * 5
+        os.utime(path, (old, old))
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")), \
+                mock.patch.dict(os.environ, {"ROOMS_CLEAR_SESSION_OWNER": "1"}):
+            cr.strip_file(path, lambda s: False)
+            self.assertEqual(cr.repair(path), (1, 0))
+        self.assertIn("session-owner", open(path).read())
+        self.assertAlmostEqual(os.path.getmtime(path), old, delta=1)      # resume 清單照修改時間排，不能變成剛剛
