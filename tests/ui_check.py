@@ -398,6 +398,28 @@ try:
     js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.includes('允許改檔')).click()"); settle(1.0)
     check("網頁上切換「允許改檔」存到核心", call("GET", "/api/overview")["role_perms"]["resident"]["edit"] is True)
     call("POST", "/api/role_perms", kind="resident", perms={"edit": False})
+    # 浮出的專屬管道裡的成員：按住拖進一般房間就移過去，拖的時候不反白字
+    b2 = js(f"""(() => {{ const p = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
+        return [p.left + p.width / 2, p.top + p.height / 2]; }})()""")
+    js("getSelection().removeAllRanges()")
+    drag(center('#deskFloat .dot[data-session="d1"] circle'), b2); sync()
+    check("從浮出的專屬管道把成員拖進一般房間", next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "d1")["room_id"] == r2
+          and js("getSelection().toString()") == "")
+    call("POST", "/api/move", session="d1", room_id=desk["room_id"]); sync()
+    # 職位鈕本身就是那個全域角色：按住拖進房間是移房（不切模式），點一下照舊切模式
+    mode0 = js("S.mode")
+    js("getSelection().removeAllRanges()")
+    drag(center('#outside [data-global="r"]'), b2); sync()
+    check("把職位鈕（全域角色）拖進一般房間：移過去、沒反白、模式不變",
+          next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "r")["room_id"] == r2
+          and js("getSelection().toString()") == "" and js("S.mode") == mode0)
+    check("全域角色進房後在房裡畫成小球", js(f"!!document.querySelector('#svg [data-room=\"{r2}\"] .dot[data-session=\"r\"]')"))
+    shot("全域角色拖進房")
+    js("getSelection().removeAllRanges()")
+    drag(center(f'#svg [data-room="{r2}"] .dot[data-session="r"] circle'), center('#deskFloat [data-desk-room] polygon')); sync()
+    check("房裡的全域角色小球拖回浮出的專屬管道", next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "r")["room_id"] == desk["room_id"]
+          and js("getSelection().toString()") == "")
+    call("POST", "/api/move", session="r", room_id=None); sync()
     click(*center('#outside [data-global="r"]')); settle(0.8)
     check("再點職位鈕收起浮出的房", not js("!!document.getElementById('deskFloat')"))
     ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
@@ -996,6 +1018,13 @@ try:
     check("放大後拖卡：存的位置照縮放換算", pos and abs(pos["x"] - (before[0] + 100)) < 3 and abs(pos["y"] - (before[1] + 50)) < 3)
     check("放大後拖卡：卡跟著游標走", abs(after[0] - before[2] - 120) < 4 and abs(after[1] - before[3] - 60) < 4)
     shot("個人：看板放大 120%")
+    # 拖畫布本身：按住空白處拖，整張看板跟著捲（放大後畫布比畫面大，捲得動）
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 80; s.scrollTop = 60"); settle(0.3)
+    sb = js("(() => { const s = document.querySelector('.plan-stage'), b = s.getBoundingClientRect(); return [b.right - 30, b.bottom - 30, s.scrollLeft, s.scrollTop]; })()")
+    hit_card = js(f"!!document.elementFromPoint({sb[0]}, {sb[1]}).closest('.plan-card')")
+    drag((sb[0], sb[1]), (sb[0] - 70, sb[1] - 40)); settle(0.5)
+    sa = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
+    check("拖空白處移動整張看板", not hit_card and sa[0] - sb[2] > 50 and sa[1] - sb[3] > 25)
     js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5)
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("關掉再開，縮放比例還在", js("document.querySelector('[data-zoomlevel]').textContent") == "120%")
@@ -1071,6 +1100,12 @@ try:
     open_cards = sum(1 for c in call("GET", "/api/plan")["cards"] if c["status"] != "done")
     check("成員新增後左欄跟著變：待辦、行程各幾項", js("document.querySelector('[data-mecount]') && document.querySelector('[data-mecount]').textContent") == f"待辦 {open_cards} · 行程 1"
           and "成員登記的" in (js("document.querySelector('[data-mecard]').title") or ""))
+    check("個人按鈕：圖示＋字一行、數字一行，都水平置中", js("""(() => { const b = document.querySelector('[data-mecard]').getBoundingClientRect();
+        const mid = r => (r.left + r.right) / 2, c = mid(b);
+        const l = document.querySelector('[data-mecard] .me-l'), n = document.querySelector('[data-mecount]');
+        const ic = l.querySelector('svg').getBoundingClientRect(), tx = l.querySelector('b').getBoundingClientRect();
+        const line = { left: ic.left, right: tx.right };
+        return Math.abs(mid(line) - c) < 1.5 && Math.abs(mid(n.getBoundingClientRect()) - c) < 1.5 && n.getBoundingClientRect().top >= tx.bottom - 1; })()"""))
     shot("左欄個人按鈕（待辦與行程）")
     call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"}); sync()
     check("行程變 0 就只寫待辦", js("document.querySelector('[data-mecount]').textContent") == f"待辦 {open_cards}")
@@ -1081,6 +1116,14 @@ try:
     call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"})
     # key 總開關
     settle(1)
+    js("store.set('keysOpen', false); drawQuota()"); settle(0.3)
+    check("key 平時只有一顆「管理 key」、清單收著", js("!!document.querySelector('[data-keytoggle]') && !document.querySelector('[data-keycard]')")
+          and "管理 key" in (js("document.querySelector('[data-keytoggle]').innerText") or ""))
+    check("收著也看得出有問題：小鈕變紅、掛記號", js("document.querySelector('[data-keytoggle]').classList.contains('hot') && !!document.querySelector('[data-keymark]')"))
+    shot("key收合")
+    js("document.querySelector('[data-keytoggle]').click()"); settle(0.4)
+    check("按「管理 key」展開清單、記在這台瀏覽器", js("!!document.querySelector('[data-keycard]') && store.get('keysOpen', false) === true"))
+    shot("key展開")
     check("左欄有 key 開關，只有尾三碼", js("(() => { const c = document.querySelector('[data-keycard]'); return c && c.innerText.includes('key1 …aaa') && c.innerText.includes('key2 …bbb'); })()"))
     check("頁面原始碼與畫面都沒有完整 key", "sk-or-v1" not in (js("document.documentElement.outerHTML") or ""))
     check("還沒切過時標出來", "還沒切過" in (js("document.querySelector('[data-keycard]').innerText") or ""))
@@ -1106,6 +1149,26 @@ try:
     check("掃描列出名單外的地方", "new.env" in (js("document.querySelector('.keyp').innerText") or ""))
     shot("key名單外")
     key("Escape"); settle(0.4)
+    # 加 key：展開的清單底下「＋」，輸入名字和 key；存成下一號的檔（600），頁面只拿回尾三碼
+    KC = "sk-or-v1-" + "c" * 61 + "ccc"
+    js("document.querySelector('[data-keyadd]').click()"); settle(0.4)
+    check("按「＋」跳出加 key 的表單，key 是密碼欄", js("document.querySelector('[data-keyform] [data-keysecret]').type") == "password"
+          and not js("!!document.querySelector('.keyp')"))
+    js("document.querySelector('[data-keyname]').value = '備用'"); js("document.querySelector('[data-keysecret]').focus()"); type_text(KC)
+    shot("加key表單")
+    js("document.querySelector('[data-keysend]').click()"); settle(1)
+    check("新 key 存成 key3、權限 600", os.path.exists(keys_dir + "/key3") and open(keys_dir + "/key3").read().strip() == KC
+          and os.stat(keys_dir + "/key3").st_mode & 0o777 == 0o600)
+    check("卡上多一顆、只有名字和尾三碼", "備用 …ccc" in (js("document.querySelector('[data-keycard]').innerText") or "")
+          and not js("!!document.querySelector('[data-keyform]')") and "sk-or-v1" not in (js("document.documentElement.outerHTML") or ""))
+    js("document.querySelector('[data-keyadd]').click()"); settle(0.4)
+    js("document.querySelector('[data-keysecret]').focus()"); type_text(KC)
+    js("document.querySelector('[data-keysend]').click()"); settle(1)
+    check("同一把 key 再加會被擋、表單留著", js("!!document.querySelector('[data-keyform]')") and not os.path.exists(keys_dir + "/key4"))
+    key("Escape"); settle(0.3)
+    shot("加key之後")
+    js("document.querySelector('[data-keytoggle]').click()"); settle(0.4)
+    check("再按「管理 key」收起來", js("!document.querySelector('[data-keycard]') && store.get('keysOpen', true) === false"))
     # 「開視窗」旁的帳號選單：小幫手說這種對話有兩個以上帳號才出現小箭頭，選了就帶帳號送出
     js("S.local.open = true")
     click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)

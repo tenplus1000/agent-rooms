@@ -164,6 +164,29 @@ class KeySwitch(unittest.TestCase):
         self.assertEqual(got["skipped"], 1)
         self.assertNotIn(K2, json.dumps(got))
 
+    def test_add_writes_next_slot_owner_only_and_view_shows_only_the_tail(self):
+        k3 = "sk-or-v1-" + "d" * 61 + "333"
+        got = keyswitch.add("備用", k3)
+        path = self.dir / "key3"
+        self.assertEqual(path.read_text().strip(), k3)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([(k["slot"], k["name"], k["tail"]) for k in got["keys"]],
+                         [("1", "key1", "111"), ("2", "key2", "222"), ("3", "備用", "333")])
+        self.assertNotIn(k3, json.dumps(got))
+        keyswitch.switch(3)                                        # 加進來的那把也切得過去
+        self.assertEqual(self.raw.read_text().strip(), k3)
+
+    def test_add_rejects_bad_duplicate_or_clashing_input(self):
+        for name, key in (("x", "not-a-key"), ("x", K1), ("key2", "sk-or-v1-" + "e" * 64), ("a\nb", "sk-or-v1-" + "e" * 64)):
+            with self.assertRaises(ValueError):
+                keyswitch.add(name, key)
+        self.assertFalse((self.dir / "key3").exists())
+
+    def test_slots_sort_by_number(self):
+        for n in range(3, 11):
+            keyswitch.add("", f"sk-or-v1-{n:064d}")
+        self.assertEqual([k["slot"] for k in keyswitch.view()["keys"]], [str(n) for n in range(1, 11)])
+
     def test_not_configured_shows_nothing(self):
         (self.dir / "key2").unlink()
         self.assertEqual(keyswitch.view(), {"configured": False})

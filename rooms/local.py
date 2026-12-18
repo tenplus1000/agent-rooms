@@ -529,6 +529,9 @@ class Handler(BaseHTTPRequestHandler):
             if urlparse(self.path).path == "/local/keys/switch":
                 from rooms import keyswitch
                 return self._send(keyswitch.switch(data.get("slot")))
+            if urlparse(self.path).path == "/local/keys/add":
+                from rooms import keyswitch
+                return self._send(keyswitch.add(data.get("name"), data.get("key")))
             if urlparse(self.path).path == "/local/keys/scan":
                 from rooms import keyswitch
                 threading.Thread(target=keyswitch.scan, daemon=True).start()

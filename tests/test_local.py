@@ -51,6 +51,24 @@ class LocalHelperTest(unittest.TestCase):
                                                 "b": {"background": False, "pending": True}})
             self.assertCountEqual(check.call_args_list, [mock.call(s) for s in ("a", "b", "c")])
 
+    def test_add_key_goes_through_the_same_gate(self):
+        body = json.dumps({"name": "n", "key": "sk-or-v1-" + "f" * 64}).encode()
+        def post(headers):
+            req = urllib.request.Request(self.url + "/local/keys/add", data=body, method="POST", headers=headers)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, None
+        with mock.patch("rooms.keyswitch.add", return_value={"configured": True}) as add:
+            self.assertEqual(post({"Origin": "http://localhost:8775"})[0], 403)
+            self.assertEqual(post({"X-Rooms-Local": "1", "Origin": "http://evil.example"})[0], 403)
+            add.assert_not_called()
+            self.assertEqual(post({"X-Rooms-Local": "1", "Origin": "http://localhost:8775"}), (200, {"configured": True}))
+            add.assert_called_once_with("n", "sk-or-v1-" + "f" * 64)
+        with mock.patch("rooms.keyswitch.add", side_effect=ValueError("看起來不是 OpenRouter key")):
+            self.assertEqual(post({"X-Rooms-Local": "1", "Origin": "http://localhost:8775"})[0], 400)
+
     def test_decide_rejects_unknown_choice(self):
         req = urllib.request.Request(self.url + "/local/decide", data=b'{"choice": "maybe"}', method="POST",
                                      headers={"X-Rooms-Local": "1", "Origin": "http://localhost:8775"})

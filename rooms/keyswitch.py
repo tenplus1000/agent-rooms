@@ -1,7 +1,8 @@
 """一個開關換掉所有專案用的 OpenRouter key。
 
 設定都在這台機器自己的資料夾（ROOMS_KEYS_DIR，預設 ~/.config/agent-rooms/openrouter），不進 repo：
-  key1、key2     兩把 key（權限 600）
+  key1、key2…   每把 key 一個檔（權限 600）；頁面上「＋」加的照號碼往下排
+  names.json     {號碼: 名字}，使用者加 key 時取的名字；沒取就叫 keyN
   targets.json   {"hosts": {名字: {"via": [...ssh...], "scan": [資料夾...]}},
                   "targets": [{id, project, host, path, mode, restart, verify, note}],
                   "ignore": [{"match": 路徑正規式, "why": 為什麼不切}]}
@@ -48,9 +49,17 @@ def _write_json(name, data):
     os.replace(tmp, _path(name))
 
 
+def _slots():
+    try:
+        names = os.listdir(base())
+    except OSError:
+        return []
+    return sorted((n[3:] for n in names if re.fullmatch(r"key[1-9][0-9]*", n)), key=int)
+
+
 def keys():
     out = {}
-    for slot in ("1", "2"):
+    for slot in _slots():
         try:
             with open(_path("key" + slot), encoding="utf-8") as fh:
                 value = fh.read().strip()
@@ -62,7 +71,37 @@ def keys():
 
 
 def configured():
-    return len(keys()) == 2 and os.path.exists(_path("targets.json"))
+    # 一把 key 沒得切；至少兩把、而且列了要換的地方，頁面才出現開關
+    return len(keys()) >= 2 and os.path.exists(_path("targets.json"))
+
+
+def add(name, key):
+    """加一把 key：寫成下一個號碼的檔（600），名字記在 names.json。回頁面看的（只有尾三碼）。"""
+    key, name = (key or "").strip(), (name or "").strip()
+    if not re.fullmatch(r"sk-or-[A-Za-z0-9_-]{20,200}", key):
+        raise ValueError("看起來不是 OpenRouter key（sk-or- 開頭）")
+    if len(name) > 40 or any(c in name for c in "\r\n\t"):
+        raise ValueError("名字太長或有換行")
+    with _lock:
+        known = keys()
+        if key in known.values():
+            raise ValueError("這把 key 已經在清單裡")
+        labels = _names()
+        if name and name in {labels.get(s) or "key" + s for s in known}:
+            raise ValueError("名字跟現有的重複")
+        os.makedirs(base(), mode=0o700, exist_ok=True)
+        slot = str(max(map(int, _slots()), default=0) + 1)
+        fd = os.open(_path("key" + slot), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(key + "\n")
+        if name:
+            labels[slot] = name
+            _write_json("names.json", labels)
+    return view()
+
+
+def _names():
+    return {str(k): v for k, v in _read_json("names.json", {}).items() if isinstance(v, str)}
 
 
 def _config():
@@ -140,7 +179,8 @@ def view(check=False):
         _status.update(at=time.time(), rows=rows)
     scan = _read_json("scan.json", {})
     return {"configured": True, "active": state.get("active"), "pending": state.get("pending", []),
-            "switched_at": state.get("switched_at"), "keys": [{"slot": s, "tail": v[-3:]} for s, v in sorted(known.items())],
+            "switched_at": state.get("switched_at"),
+            "keys": [{"slot": s, "tail": v[-3:], "name": _names().get(s) or "key" + s} for s, v in known.items()],
             "targets": _public_rows(_status["rows"]), "checked": _status["at"], "scan": scan}
 
 
