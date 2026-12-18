@@ -1,0 +1,477 @@
+"""待辦：記事本（使用者的草稿）、看板管理者、看板（一個專案一張卡），以及行程的可見範圍與每輪帶給 agent 的內容。"""
+import contextlib
+import datetime
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+_tmp = tempfile.mkdtemp(prefix="rooms-test-data-")
+os.environ.setdefault("ROOMS_DATA_DIR", _tmp)
+REPO = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+from rooms import cli, core as core_mod, server  # noqa: E402
+from rooms.core import Core, RoomError  # noqa: E402
+from rooms.identity import USER  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.core = Core(pathlib.Path(self.tmp.name))
+        self.addCleanup(lambda: getattr(self.core, "_notebook_wait", None) and self.core._notebook_wait.cancel())
+        c = self.core
+        for sid in ("maint", "resi", "m1", "m2", "loose"):
+            c.register(sid, "claude", sid)
+        c.set_global(USER, "maint", "maintainer")
+        c.set_global(USER, "resi", "resident")
+        self.r1 = c.create_room(USER, "甲房")["room_id"]
+        self.r2 = c.create_room(USER, "乙房")["room_id"]
+        c.move(USER, "m1", self.r1)
+        c.move(USER, "m2", self.r2)
+
+    def card(self, title="專案", rooms=(), rows=()):
+        card = self.core.plan_add(USER, title, rooms=rooms)
+        for row in rows:
+            card = self.core.plan_row_add(USER, card["id"], row)
+        return card
+
+
+class BoardRights(Base):
+    def test_card_fields_ids_and_restart(self):
+        card = self.card("網站改版", [self.r1], [{"text": "畫草圖", "status": "doing", "room": self.r1, "note": "等素材"}])
+        self.assertEqual(card["id"], "P1")
+        self.assertEqual(card["status"], "todo")
+        self.assertEqual(card["rooms"], [self.r1])
+        self.assertIsNone(card["pos"])
+        self.assertEqual(card["rows"][0]["status"], "doing")
+        self.assertTrue(card["by"] and card["at"])
+        self.assertEqual(self.core.plan_add(USER, "第二張")["id"], "P2")
+        again = Core(pathlib.Path(self.tmp.name)).plan(USER)["cards"]
+        self.assertEqual([c["id"] for c in again], ["P1", "P2"])
+
+    def test_no_room_card_is_allowed(self):
+        self.assertEqual(self.core.plan_add(USER, "還沒有房間的事")["rooms"], [])
+
+    def test_unknown_room_status_or_task_is_refused(self):
+        with self.assertRaises(RoomError):
+            self.core.plan_add(USER, "x", rooms=["R99"])
+        with self.assertRaises(RoomError):
+            self.core.plan_add(USER, "x", status="maybe")
+        card = self.card()
+        with self.assertRaises(RoomError):
+            self.core.plan_row_add(USER, card["id"], {"text": "x", "task": "T9"})
+        with self.assertRaises(RoomError):
+            self.core.plan_row_add(USER, card["id"], {"text": " "})
+
+    def test_globals_read_and_write_everything(self):
+        card = self.card("甲", [self.r1])
+        self.card("沒房")
+        for sid in ("maint", "resi"):
+            self.assertEqual(len(self.core.plan(sid)["cards"]), 2)
+        self.core.plan_set("resi", card["id"], title="甲改", status="doing", rooms=[self.r1, self.r2])
+        self.core.plan_row_add("maint", card["id"], {"text": "一列"})
+        got = self.core.plan(USER)["cards"][0]
+        self.assertEqual((got["title"], got["status"], got["rooms"], len(got["rows"])), ("甲改", "doing", [self.r1, self.r2], 1))
+        self.assertEqual(got["by"], "maint")
+
+    def test_member_sees_only_cards_of_own_room(self):
+        self.card("甲的", [self.r1])
+        self.card("乙的", [self.r2])
+        self.card("兩房", [self.r1, self.r2])
+        self.card("沒房")
+        self.assertEqual([c["title"] for c in self.core.plan("m1")["cards"]], ["甲的", "兩房"])
+        self.assertEqual([c["title"] for c in self.core.plan("m2")["cards"]], ["乙的", "兩房"])
+        self.assertEqual(self.core.plan("loose")["cards"], [])
+        self.assertFalse(self.core.plan("m1")["admin"])
+
+    def test_member_cannot_change_cards_or_other_rooms_rows(self):
+        card = self.card("兩房", [self.r1, self.r2], [{"text": "甲的列", "room": self.r1}, {"text": "乙的列", "room": self.r2},
+                                                      {"text": "沒房的列"}])
+        other = self.card("乙的", [self.r2], [{"text": "乙", "room": self.r2}])
+        for call in (lambda: self.core.plan_add("m1", "x"),
+                     lambda: self.core.plan_set("m1", card["id"], status="done"),
+                     lambda: self.core.plan_remove("m1", card["id"]),
+                     lambda: self.core.plan_row_add("m1", card["id"], {"text": "x"}),
+                     lambda: self.core.plan_row_remove("m1", card["id"], 1),
+                     lambda: self.core.plan_row_set("m1", card["id"], 2, {"status": "done"}),     # 別房的列
+                     lambda: self.core.plan_row_set("m1", card["id"], 3, {"status": "done"}),     # 沒標房的列
+                     lambda: self.core.plan_row_set("m1", card["id"], 1, {"text": "改字"}),       # 自己房的列也不能改字
+                     lambda: self.core.plan_row_set("m1", card["id"], 1, {"room": self.r2}),
+                     lambda: self.core.plan_row_set("m1", other["id"], 1, {"status": "done"})):  # 看不到的卡
+            with self.assertRaises(RoomError) as hit:
+                call()
+            self.assertEqual(hit.exception.status, 403)
+
+    def test_member_reports_progress_on_own_rows(self):
+        card = self.card("甲的", [self.r1], [{"text": "做 A", "room": self.r1}])
+        got = self.core.plan_row_set("m1", card["id"], 1, {"status": "blocked", "note": "等金鑰"})
+        self.assertEqual((got["rows"][0]["status"], got["rows"][0]["note"]), ("blocked", "等金鑰"))
+        self.assertEqual(got["by"], "m1")
+        self.core.plan_row_set("m1", card["id"], 1, {"note": ""})
+        self.assertNotIn("note", self.core.plan(USER)["cards"][0]["rows"][0])
+
+    def test_owner_away_still_counts_as_own_room(self):
+        self.core.set_owner(USER, self.r1, "m2")           # m2 在乙房、負責甲房
+        card = self.card("甲的", [self.r1], [{"text": "做 A", "room": self.r1}])
+        self.assertEqual([c["id"] for c in self.core.plan("m2")["cards"]], [card["id"]])
+        self.core.plan_row_set("m2", card["id"], 1, {"status": "done"})
+
+    def test_drag_position_keeps_last_editor(self):
+        card = self.card("甲")
+        self.core.plan_set("resi", card["id"], title="甲二")
+        moved = self.core.plan_set(USER, card["id"], pos={"x": 12.34, "y": -5})
+        self.assertEqual(moved["pos"], {"x": 12.3, "y": -5.0})
+        self.assertEqual(moved["by"], "resi")
+
+    def test_rows_set_and_remove(self):
+        card = self.card("甲", rows=[{"text": "一"}, {"text": "二"}])
+        self.core.plan_row_set(USER, card["id"], 2, {"text": "二改", "room": self.r2, "task": ""})
+        self.assertEqual(self.core.plan(USER)["cards"][0]["rows"][1]["room"], self.r2)
+        self.core.plan_row_set(USER, card["id"], 2, {"room": ""})
+        self.assertNotIn("room", self.core.plan(USER)["cards"][0]["rows"][1])
+        self.core.plan_row_remove(USER, card["id"], 1)
+        self.assertEqual([r["text"] for r in self.core.plan(USER)["cards"][0]["rows"]], ["二改"])
+        with self.assertRaises(RoomError):
+            self.core.plan_row_set(USER, card["id"], 5, {"status": "done"})
+
+
+class Notebook(Base):
+    def setUp(self):
+        super().setUp()
+        self.core.set_plan_keeper(USER, "maintainer")    # 這組測試從維修當管理者開始；預設是常駐
+
+    def test_only_user_writes_and_only_globals_read(self):
+        self.core.set_notebook(USER, "買牛奶")
+        for sid in ("maint", "resi"):
+            self.assertEqual(self.core.notebook(sid)["text"], "買牛奶")
+        for sid in ("m1", "loose", ""):
+            with self.assertRaises(RoomError) as hit:
+                self.core.notebook(sid)
+            self.assertEqual(hit.exception.status, 403)
+        for sid in ("maint", "resi", "m1"):
+            with self.assertRaises(RoomError):
+                self.core.set_notebook(sid, "改掉")
+        self.assertTrue(self.core.notebook(USER)["at"])
+
+    def test_keeper_setting(self):
+        with tempfile.TemporaryDirectory() as fresh:
+            self.assertEqual(Core(pathlib.Path(fresh)).plan(USER)["keeper"], "resident")   # 預設是常駐
+        with self.assertRaises(RoomError):
+            self.core.set_plan_keeper("maint", "maintainer")
+        with self.assertRaises(RoomError):
+            self.core.set_plan_keeper(USER, "someone")
+        self.core.set_plan_keeper(USER, "maintainer")
+        self.assertEqual(Core(pathlib.Path(self.tmp.name)).plan(USER)["keeper"], "maintainer")
+
+    def desk_posts(self, sid):
+        rid = next((r for r, room in self.core.state["rooms"].items() if room.get("desk") == sid), None)
+        return [e for e in self.core.events.get(rid, []) if e["type"] == "post"] if rid else []
+
+    def test_wakes_keeper_once_after_settling(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.core.set_notebook(USER, "第一版")
+            self.core.set_notebook(USER, "第一版，再補一句")
+            self.core._notebook_wait.cancel()
+            now = time.time()
+            self.assertEqual(self.core._notebook_settle(now + 10), [])       # 還沒停夠久
+            self.core._notebook_wait.cancel()
+            self.assertEqual(self.desk_posts("maint"), [])
+            self.assertEqual(self.core._notebook_settle(now + 3601), ["maint"])
+            self.assertEqual(self.core._notebook_settle(now + 9999), [])     # 同一次只叫一次
+        posts = self.desk_posts("maint")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["wake"], ["maint"])
+        self.assertIn("第一版，再補一句", posts[0]["text"])
+        self.assertTrue(posts[0]["notebook"])
+        self.assertEqual(self.desk_posts("resi"), [])                          # 另一個全域角色不叫
+        got = self.core.listen("maint", wait=0)
+        self.assertTrue(any(e.get("notebook") for e in got["events"]))
+
+    def test_same_text_does_not_wake(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.core.set_notebook(USER, "x")
+            self.core._notebook_wait.cancel()
+            self.core._notebook_settle(time.time() + 3601)
+            self.assertFalse(self.core.set_notebook(USER, "x")["changed"])
+            self.assertEqual(self.core._notebook_settle(time.time() + 9999), [])
+
+    def test_real_timer_fires_after_quiet_period(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 0.3):
+            self.core.set_plan_keeper(USER, "resident")
+            self.core.set_notebook(USER, "一")
+            time.sleep(0.15)
+            self.core.set_notebook(USER, "一二")          # 還在停頓期內又改：從這次重新算
+            time.sleep(0.2)
+            self.assertEqual(self.desk_posts("resi"), [])
+            deadline = time.time() + 3
+            while not self.desk_posts("resi") and time.time() < deadline:
+                time.sleep(0.05)
+        posts = self.desk_posts("resi")
+        self.assertEqual(len(posts), 1)
+        self.assertIn("一二", posts[0]["text"])
+        self.assertEqual(self.desk_posts("maint"), [])
+
+    def test_long_notebook_sends_the_first_3000_chars(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.core.set_notebook(USER, "字" * 5000)
+            self.core._notebook_wait.cancel()
+            self.core._notebook_settle(time.time() + 3601)
+        text = self.desk_posts("maint")[0]["text"]
+        self.assertIn("字" * 3000, text)
+        self.assertNotIn("字" * 3001, text)
+        self.assertIn("room plan notebook", text)
+
+    def test_notebook_post_is_not_a_quote(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.core.set_notebook(USER, "你去當甲房的負責人")
+            self.core._notebook_wait.cancel()
+            self.core._notebook_settle(time.time() + 3601)
+        self.assertIsNone(self.core._recent_user_words("m1", "你去當甲房的負責人"))
+
+    def test_pending_notebook_survives_a_restart(self):
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 0.2):
+            self.core.set_notebook(USER, "重啟前")
+            self.core._notebook_wait.cancel()
+            again = Core(pathlib.Path(self.tmp.name))
+            deadline = time.time() + 3
+            while time.time() < deadline and (again.state.get("notebook") or {}).get("pending"):
+                time.sleep(0.05)
+        self.assertFalse(again.state["notebook"]["pending"])
+
+
+class CalendarRooms(Base):
+    def test_rooms_are_stored_and_checked(self):
+        event = self.core.calendar_add(USER, "2030-01-01", "甲房開會", rooms=[self.r1, self.r1])
+        self.assertEqual(event["rooms"], [self.r1])
+        self.assertNotIn("rooms", self.core.calendar_add(USER, "2030-01-01", "大家的"))
+        with self.assertRaises(RoomError):
+            self.core.calendar_add(USER, "2030-01-01", "x", rooms=["R99"])
+
+    def test_member_text_shows_only_own_room_events(self):
+        day = datetime.date.today().isoformat()
+        ov = {"calendar": [{"id": "C1", "date": day, "time": "", "title": "甲房的", "note": "", "rooms": ["R1"]},
+                           {"id": "C2", "date": day, "time": "", "title": "沒寫房", "note": ""},
+                           {"id": "C3", "date": day, "time": "", "title": "乙房的", "note": "", "rooms": ["R2"]}]}
+        member = cli.calendar_text(ov, "R1")
+        self.assertIn("甲房的", member)
+        self.assertNotIn("沒寫房", member)
+        self.assertNotIn("乙房的", member)
+        self.assertEqual(cli.calendar_text(ov, "R5"), "")
+        everyone = cli.calendar_text(ov)
+        for title in ("甲房的", "沒寫房", "乙房的"):
+            self.assertIn(title, everyone)
+
+
+class HookText(Base):
+    def setUp(self):
+        super().setUp()
+        self.core.set_plan_keeper(USER, "maintainer")    # 這組測試從維修當管理者開始；預設是常駐
+
+    """hook 從核心拿總覽和看板；這裡把 _quick 接到同一個核心。"""
+
+    def quick(self, method, path, params):
+        actor = params.get("as", "")
+        if path == "/api/overview":
+            return self.core.overview()
+        if path == "/api/plan":
+            return self.core.plan(actor)
+        if path == "/api/rooms":
+            return self.core.list_rooms(actor)
+        if path == "/api/listen":
+            return self.core.listen(params["session"], wait=0, consume=False)
+        return None
+
+    def run_hook(self, session):
+        out = io.StringIO()
+        payload = json.dumps({"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "嗨"})
+        with mock.patch.object(cli, "_quick", self.quick), mock.patch.object(cli, "_ack_shown"), \
+                mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(out), \
+                mock.patch.dict(os.environ, {"ROOMS_DISPATCHED": ""}):
+            cli.hook()
+        text = out.getvalue()
+        return json.loads(text)["hookSpecificOutput"]["additionalContext"] if text else ""
+
+    def test_member_gets_projects_of_this_room_only(self):
+        self.card("甲的專案", [self.r1, self.r2], [{"text": "甲要做的", "room": self.r1, "status": "blocked", "note": "等人"},
+                                                    {"text": "乙要做的", "room": self.r2}])
+        self.card("乙的專案", [self.r2])
+        text = self.run_hook("m1")
+        self.assertIn("這間房相關的專案", text)
+        self.assertIn("甲的專案", text)
+        self.assertIn("甲要做的", text)
+        self.assertIn("卡住", text)
+        self.assertNotIn("乙要做的", text)
+        self.assertNotIn("乙的專案", text)
+
+    def test_member_without_projects_gets_none(self):
+        self.card("乙的專案", [self.r2])
+        self.assertNotIn("這間房相關的專案", self.run_hook("m1"))
+
+    def test_member_calendar_is_filtered(self):
+        day = datetime.date.today().isoformat()
+        self.core.calendar_add(USER, day, "甲房的行程", rooms=[self.r1])
+        self.core.calendar_add(USER, day, "大家的行程")
+        text = self.run_hook("m1")
+        self.assertIn("甲房的行程", text)
+        self.assertNotIn("大家的行程", text)
+        glob = self.run_hook("maint")
+        self.assertIn("甲房的行程", glob)
+        self.assertIn("大家的行程", glob)
+
+    def test_only_keeper_gets_board_summary_in_order(self):
+        self.card("看得到的卡", [self.r1], [{"text": "一"}, {"text": "二"}])
+        text = self.run_hook("maint")
+        self.assertIn("看板摘要", text)
+        self.assertIn("P1 看得到的卡｜還沒開始｜" + self.r1 + "｜2 列", text)
+        self.assertLess(text.index("看板摘要"), text.index("各房間現況"))
+        self.assertNotIn("看板摘要", self.run_hook("resi"))
+        self.core.set_plan_keeper(USER, "resident")
+        self.assertIn("看板摘要", self.run_hook("resi"))
+        self.assertNotIn("看板摘要", self.run_hook("maint"))
+
+    def test_summary_comes_after_calls(self):
+        self.card("卡")
+        self.core.post("m1", self.r1, "@maint 幫忙")
+        text = self.run_hook("maint")
+        self.assertLess(text.index("找你的訊息"), text.index("看板摘要"))
+
+    def test_keeper_context_stays_within_budget(self):
+        for i in range(300):
+            self.core.plan_add(USER, f"很長的專案標題{i}" + "字" * 150, rooms=[self.r1])
+        for i in range(30):
+            self.core.post("m1", self.r1, "@maint " + "話" * 500)
+        text = self.run_hook("maint")
+        self.assertLessEqual(len(text), cli.CONTEXT_BUDGET)
+        self.assertIn("看板摘要", text)
+        self.assertIn("room plan", text)
+
+    def test_member_projects_are_capped(self):
+        for i in range(100):
+            self.card(f"專案{i}" + "字" * 100, [self.r1], [{"text": "列" * 200, "room": self.r1}])
+        text = cli.room_plan_text(self.core.plan("m1"), self.r1)
+        self.assertLessEqual(len(text), cli.PLAN_BUDGET)
+        self.assertIn("沒放進來", text)
+
+    def test_dispatch_prompts_carry_room_projects(self):
+        from rooms import dispatch
+        self.card("甲的專案", [self.r1], [{"text": "甲要做的", "room": self.r1}])
+        room = next(r for r in self.core.list_rooms(USER) if r["room_id"] == self.r1)
+
+        def call(method, path, **params):
+            return self.quick(method, path, params)
+        with mock.patch.object(dispatch, "call", call):
+            for render in (dispatch.render, dispatch.render_claude):
+                text = render(room, "m1", [])
+                self.assertIn("甲的專案", text)
+                self.assertIn("甲要做的", text)
+            self.assertIn("room_plan_row_set", dispatch.render(room, "m1", []))
+
+
+class HttpAndCli(Base):
+    def setUp(self):
+        super().setUp()
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.core))
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.addCleanup(self.http.shutdown)
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+
+    def req(self, method, path, **body):
+        data = json.dumps(body, ensure_ascii=False).encode() if method == "POST" else None
+        if method == "GET":
+            path += "?" + "&".join(f"{k}={v}" for k, v in body.items())
+        request = urllib.request.Request(self.url + path, data=data, method=method, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as resp:
+                return resp.status, json.load(resp)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def room(self, *args, stdin=None):
+        env = {**os.environ, "ROOMS_URL": self.url, "PYTHONDONTWRITEBYTECODE": "1"}
+        env.pop("ROOMS_USER_ID", None)
+        got = subprocess.run([sys.executable, "-m", "rooms.cli", *args], cwd=REPO, env=env, input=stdin,
+                             capture_output=True, text=True, timeout=20)
+        return got.returncode, got.stdout + got.stderr
+
+    def test_http_routes(self):
+        status, got = self.req("POST", "/api/plan", **{"as": USER, "title": "卡", "rooms": [self.r1]})
+        self.assertEqual(status, 200)
+        cid = got["result"]["id"]
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows", **{"as": USER, "text": "列", "room": self.r1})[0], 200)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows/1", **{"as": "m1", "status": "done"})[0], 200)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows/1", **{"as": "m2", "status": "todo"})[0], 403)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}", **{"as": USER, "pos": {"x": 5, "y": 6}})[1]["result"]["pos"], {"x": 5.0, "y": 6.0})
+        self.assertEqual(self.req("GET", "/api/plan", **{"as": "m2"})[1]["result"]["cards"], [])
+        self.assertEqual(self.req("POST", "/api/plan/notebook", **{"as": "maint", "text": "x"})[0], 403)
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.assertEqual(self.req("POST", "/api/plan/notebook", **{"as": USER, "text": "筆記"})[0], 200)
+            self.core._notebook_wait.cancel()
+        self.assertEqual(self.req("GET", "/api/plan/notebook", **{"as": "m1"})[0], 403)
+        self.assertEqual(self.req("GET", "/api/plan/notebook", **{"as": "resi"})[1]["result"]["text"], "筆記")
+        self.assertEqual(self.req("POST", "/api/plan/keeper", **{"as": "m1", "kind": "resident"})[0], 403)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows/1/delete", **{"as": USER})[0], 200)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}/delete", **{"as": USER})[0], 200)
+        self.assertEqual(self.req("GET", "/api/plan")[0], 403)                 # 沒帶身分
+
+    def test_cli_commands(self):
+        code, out = self.room("plan", "add", "網站改版", "--room", self.r1, "--room", self.r2, "--status", "doing", "--user")
+        self.assertEqual(code, 0, out)
+        self.assertIn("P1 網站改版［進行中］", out)
+        code, out = self.room("plan", "row", "P1", "add", "-", "--room", self.r1, "--note", "要 $13.10", "--user",
+                              stdin="寫 `README` 的 $HOME 段落\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("寫 `README` 的 $HOME 段落", out)
+        code, out = self.room("plan", "row", "P1", "set", "1", "--status", "blocked", "--note", "等審稿", "--session", "m1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[卡住]", out)
+        code, out = self.room("plan", "row", "P1", "set", "1", "--text", "偷改", "--session", "m1")
+        self.assertNotEqual(code, 0)
+        code, out = self.room("plan", "--session", "m2")
+        self.assertIn("P1 網站改版", out)
+        self.assertIn("寫 `README`", out)                      # 乙房成員看得到卡上全部的列（卡含乙房）
+        code, out = self.room("plan", "set", "P1", "--no-room", "--user")
+        self.assertIn("房間：還沒有", out)
+        code, out = self.room("plan", "--session", "m2")
+        self.assertIn("沒有跟你房間有關的卡", out)
+        code, out = self.room("plan", "set", "P1", "--title", "新標題", "--room", self.r2, "--user")
+        self.assertIn("P1 新標題", out)
+        self.assertEqual(self.room("plan", "row", "P1", "rm", "1", "--user")[0], 0)
+        self.assertNotEqual(self.room("plan", "keeper", "resident", "--session", "maint")[0], 0)
+        self.assertEqual(self.room("plan", "keeper", "resident", "--user")[0], 0)
+        with mock.patch.object(core_mod, "NOTEBOOK_SETTLE", 3600):
+            self.core.set_notebook(USER, "記事本全文")
+            self.core._notebook_wait.cancel()
+        code, out = self.room("plan", "notebook", "--session", "resi")
+        self.assertEqual((code, out.strip()), (0, "記事本全文"))
+        self.assertNotEqual(self.room("plan", "notebook", "--session", "m1")[0], 0)
+        self.assertEqual(self.room("plan", "rm", "P1", "--user")[0], 0)
+        code, out = self.room("cal", "add", "2030-01-01", "甲房會議", "--room", self.r1, "--room", self.r2, "--user")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.core.calendar()[0]["rooms"], [self.r1, self.r2])
+        code, out = self.room("cal", "--user")
+        self.assertIn(f"［{self.r1}、{self.r2}］", out)
+
+
+class McpTools(unittest.TestCase):
+    def test_mcp_stdio_suite_including_plan_tools(self):
+        """adapters/mcp/test_mcp.py：自己開一個暫存核心，逐一呼叫每個工具（含看板）。"""
+        env = {k: v for k, v in os.environ.items() if k != "ROOMS_USER_ID"}
+        got = subprocess.run([sys.executable, str(REPO / "adapters/mcp/test_mcp.py")], cwd=REPO, env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout[-2000:] + got.stderr[-2000:])
+        self.assertIn("PASS plan tools", got.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

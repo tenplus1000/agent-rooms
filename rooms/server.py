@@ -139,6 +139,35 @@ def make_handler(core, remote=False):
             given = (self.headers.get("X-Rooms-Via") or str(a.get("via") or "")).strip()
             return " ".join(given.split())[:24] or "program"
 
+        def _plan(self, method, path, a, actor):
+            """待辦：記事本、看板管理者、看板的卡與列。只傳有帶來的欄位，沒帶的就是不改。"""
+            given = lambda *keys: {k: a[k] for k in keys if k in a}
+            if path == "/api/plan":
+                if method == "POST":
+                    return core.plan_add(actor, a.get("title", ""), a.get("rooms") or (), a.get("status") or "todo",
+                                         a.get("rows") or (), a.get("pos"))
+                return core.plan(actor)
+            if path == "/api/plan/notebook":
+                if method in ("POST", "PUT"):
+                    return core.set_notebook(actor, a.get("text", ""))
+                return core.notebook(actor)
+            if path == "/api/plan/keeper" and method == "POST":
+                return core.set_plan_keeper(actor, a.get("kind", ""))
+            m = re.fullmatch(r"/api/plan/(P\d+)(?:/(delete|rows)(?:/(\d+)(?:/(delete))?)?)?", path)
+            if m and method == "POST":
+                card, sub, row, row_sub = m.groups()
+                if sub is None:
+                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos"))
+                if sub == "delete" and row is None:
+                    return core.plan_remove(actor, card)
+                if sub == "rows" and row is None:
+                    return core.plan_row_add(actor, card, given("text", "status", "room", "task", "note"))
+                if sub == "rows" and row_sub == "delete":
+                    return core.plan_row_remove(actor, card, row)
+                if sub == "rows":
+                    return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note"))
+            raise RoomError(f"沒有這個入口：{method} {path}", 404)
+
         def _route(self, method, path, a, actor):
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():
@@ -157,7 +186,7 @@ def make_handler(core, remote=False):
             if method == "GET" and path == "/api/quote":
                 return core.verify_quote(actor, a.get("session", ""), a.get("at", ""), a.get("text", ""))
             if method == "GET" and path == "/api/overview":
-                return core.overview()
+                return core.overview(actor)
             if method == "POST" and path == "/api/register":
                 return core.register(a["session"], a.get("kind", ""), a.get("name", ""), a.get("spawned_by"),
                                      a.get("platform", ""), a.get("auto_name") in (True, "1", "true", 1))
@@ -188,9 +217,12 @@ def make_handler(core, remote=False):
             if method == "POST" and path == "/api/role_title":
                 return core.set_role_title(actor, a.get("kind", ""), a.get("title", ""))
             if method == "GET" and path == "/api/calendar":
-                return core.calendar()
+                return core.calendar(actor)
             if method == "POST" and path == "/api/calendar":
-                return core.calendar_add(actor, a.get("date"), a.get("title"), a.get("time", ""), a.get("note", ""))
+                return core.calendar_add(actor, a.get("date"), a.get("title"), a.get("time", ""), a.get("note", ""),
+                                         a.get("rooms") or ())
+            if path.startswith("/api/plan"):
+                return self._plan(method, path, a, actor)
             if method == "POST" and path == "/api/calendar/remove":
                 return core.calendar_remove(actor, a.get("id"))
             if method == "POST" and path == "/api/user_here":

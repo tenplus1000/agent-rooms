@@ -24,7 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from rooms import judge
-from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME
+from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME, local_time
 
 
 def read_jsonl(path):
@@ -96,6 +96,13 @@ SELF_WAKES = 3          # SELF_WINDOW 秒內被自己叫醒幾次（中間沒有
 SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的排程不會被擋
 
 HEARTBEAT_SAVE = 30
+# 看板卡片與每一列的狀態（畫面上用中文）
+PLAN_STATUSES = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
+PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note")
+PLAN_TITLE_MAX, PLAN_TEXT_MAX, PLAN_NOTE_MAX = 200, 1000, 1000
+NOTEBOOK_MAX = 200_000
+NOTEBOOK_SETTLE = 30.0       # 記事本存檔後停這麼多秒沒再改，才算改完一次、叫醒看板管理者
+NOTEBOOK_WAKE_CHARS = 3000   # 叫醒看板管理者時附的記事本字數上限（其餘用指令看）
 # 授權判官的房間模式：關＝不送判官；觀察＝送判官、只記錄不攔；開＝依判決攔工具。
 # 開要等判官驗收過，核心才肯切（ROOMS_GATE_ENFORCE=ready），之前一律擋下，畫面也標未就緒。
 GATE_MODES = ("off", "observe", "enforce")
@@ -125,6 +132,9 @@ class Core:
                 self.state["hidden_split"] = True
                 self._save()
             self._save_gates()                      # 啟動時就重算：hook 不能讀到上一版程式寫的舊格式
+            book = self.state.get("notebook") or {}
+            if book.get("pending"):                 # 存了記事本、還沒等到叫醒管理者就重啟：接著等
+                self._notebook_timer(NOTEBOOK_SETTLE - (time.time() - book.get("edited", 0)))
 
     # ── 存放 ─────────────────────────────────────────────
 
@@ -682,17 +692,23 @@ class Core:
                 raise RoomError(f"{self.name_of(session)} 不是全域角色")
             if actor not in (USER, session):
                 raise RoomError("只有使用者和那個全域角色本人能用它的專屬管道", 403)
-            for room_id, room in self.state["rooms"].items():
-                if room.get("desk") == session:
-                    return dict(room)
-            room_id = self._free_room_id()
-            self.state["rooms"][room_id] = {"room_id": room_id, "name": f"{self.name_of(session)} 的專屬管道",
-                                            "owner": USER, "created_at": _now(), "whiteboard": "", "desk": session,
-                                            "desk_kind": self._globals()[session]["kind"]}
-            self.events[room_id] = []
-            self._emit(room_id, "room_created", actor, name=self.state["rooms"][room_id]["name"])
-            self._commit()
+            room_id, made = self._desk_room(actor, session)
+            if made:
+                self._commit()
             return dict(self.state["rooms"][room_id])
+
+    def _desk_room(self, actor, session):
+        """找（沒有就開）全域角色的專屬管道；回 (房號, 是不是剛開的)。呼叫端要持有鎖、自己存檔。"""
+        for room_id, room in self.state["rooms"].items():
+            if room.get("desk") == session:
+                return room_id, False
+        room_id = self._free_room_id()
+        self.state["rooms"][room_id] = {"room_id": room_id, "name": f"{self.name_of(session)} 的專屬管道",
+                                        "owner": USER, "created_at": _now(), "whiteboard": "", "desk": session,
+                                        "desk_kind": self._globals()[session]["kind"]}
+        self.events[room_id] = []
+        self._emit(room_id, "room_created", actor, name=self.state["rooms"][room_id]["name"])
+        return room_id, True
 
     def set_hops(self, actor, room_id, limit):
         """互相 @ 的上限：負責人、使用者或維修；0＝不限（同時解除暫停）。"""
@@ -1736,7 +1752,8 @@ class Core:
             for rid, events in self.events.items():
                 posts = [e for e in events if e["type"] == "post"]
                 for i, e in enumerate(posts):
-                    if e["from"] != USER or want not in norm(e.get("text")):
+                    # 記事本轉給看板管理者的那則是使用者的草稿，不是對誰說的話，不能拿來當原話
+                    if e["from"] != USER or e.get("notebook") or want not in norm(e.get("text")):
                         continue
                     t = datetime.datetime.fromisoformat(e["at"])
                     if 0 <= (now - t).total_seconds() <= self.HOST_MAX_AGE:
@@ -2355,12 +2372,16 @@ class Core:
 
     # ──使用者的總覽 ─────────────────────────────────────
 
-    def calendar(self):
-        """使用者希望大家知道的行程：各房共用一份，照日期時間排。"""
+    def calendar(self, actor=None):
+        """使用者的行程，照日期時間排。使用者與全域角色看全部；一般成員只看標了自己房間的。"""
         with self.cond:
-            return sorted((dict(e) for e in self.state.get("calendar", [])), key=lambda e: (e["date"], e["time"] or "", e["id"]))
+            events = self.state.get("calendar", [])
+            if actor and not self._admin(actor):
+                mine = self._my_rooms(actor)
+                events = [e for e in events if mine & set(e.get("rooms") or ())]
+            return sorted((dict(e) for e in events), key=lambda e: (e["date"], e["time"] or "", e["id"]))
 
-    def calendar_add(self, actor, date, title, time_="", note=""):
+    def calendar_add(self, actor, date, title, time_="", note="", rooms=()):
         title, time_, note = str(title or "").strip(), str(time_ or "").strip(), str(note or "").strip()
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date or "")):
             raise RoomError("日期要寫成 2026-11-08", 400)
@@ -2373,9 +2394,12 @@ class Core:
         if not title:
             raise RoomError("行程要有標題", 400)
         with self.cond:
+            rooms = self._plan_rooms(rooms)
             self.state["calendar_seq"] = self.state.get("calendar_seq", 0) + 1
             event = {"id": f"C{self.state['calendar_seq']}", "date": date, "time": time_, "title": title[:200], "note": note[:1000],
                      "by": self.name_of(actor) if actor else USER_NAME, "at": _now()}
+            if rooms:
+                event["rooms"] = rooms          # 有寫房間：一般成員只在這些房看得到（全域角色照舊看全部）
             self.state.setdefault("calendar", []).append(event)
             self._save()
             self.cond.notify_all()
@@ -2392,7 +2416,283 @@ class Core:
             self.cond.notify_all()
             return hit
 
-    def overview(self):
+    # ── 待辦：記事本（第一層，使用者自己寫）與看板（第二層，看板管理者整理）─────────
+    # 記事本是使用者的草稿，只有他能改、全域角色能讀；他寫完停一下，就把全文交給看板管理者整理成看板。
+    # 看板一個專案一張卡，卡上一列一列的內容由 agent 決定（步驟、交付物、卡住的原因……），不寫死種類；
+    # 一般成員只看得到跟自己房間有關的卡，只能回報自己房間那幾列的進度。
+
+    def _plan(self):
+        plan = self.state.setdefault("plan", {})
+        plan.setdefault("keeper", "resident")
+        plan.setdefault("seq", 0)
+        plan.setdefault("cards", {})
+        return plan
+
+    def _my_rooms(self, actor):
+        """一般成員算「自己的房」：此刻所在的那間，加上他負責的（負責人暫時去別間，那間的事照樣是他的）。"""
+        agent = self.state["agents"].get(actor) or {}
+        mine = {agent["room_id"]} if agent.get("room_id") else set()
+        return mine | {rid for rid, r in self.state["rooms"].items() if r.get("owner") == actor}
+
+    def _plan_rooms(self, rooms):
+        """卡片、行程上寫的房號：要是現在有的房，去重、照寫的順序。"""
+        if isinstance(rooms, str):
+            rooms = [rooms] if rooms else []
+        out = []
+        for rid in rooms or ():
+            rid = str(rid or "").strip().upper()
+            if not rid:
+                continue
+            self._room(rid)
+            if rid not in out:
+                out.append(rid)
+        return out
+
+    def _plan_status(self, status):
+        if status not in PLAN_STATUSES:
+            raise RoomError(f"狀態只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_STATUSES.items())}")
+        return status
+
+    def _plan_card(self, card_id):
+        card = self._plan()["cards"].get(str(card_id or "").strip().upper())
+        if not card:
+            raise RoomError(f"看板上沒有這張卡：{card_id}", 404)
+        return card
+
+    def _plan_require_admin(self, actor, what="改看板"):
+        if not self._admin(actor):
+            raise RoomError(f"只有使用者和全域角色能{what}", 403)
+
+    def _plan_visible(self, actor, card):
+        return self._admin(actor) or bool(set(card.get("rooms") or ()) & self._my_rooms(actor))
+
+    def _plan_touch(self, actor, card):
+        card["by"] = self.name_of(actor)
+        card["at"] = _now()
+
+    def _plan_row(self, data, actor, row=None):
+        """整理一列：text、status，可選 room、task、note。row 給了就是在改那一列（只動帶來的欄位）。"""
+        row = dict(row or {"text": "", "status": "todo"})
+        if "text" in data:
+            row["text"] = str(data["text"] or "").strip()[:PLAN_TEXT_MAX]
+        if not row["text"]:
+            raise RoomError("這一列要有內容")
+        if data.get("status") not in (None, ""):
+            row["status"] = self._plan_status(data["status"])
+        if "room" in data:
+            got = self._plan_rooms([data["room"]] if data["room"] else [])
+            if got:
+                row["room"] = got[0]
+            else:
+                row.pop("room", None)
+        if "task" in data:
+            task = str(data["task"] or "").strip().upper()
+            if task:
+                self._task(task)
+                row["task"] = task
+            else:
+                row.pop("task", None)
+        if "note" in data:
+            note = str(data["note"] or "").strip()[:PLAN_NOTE_MAX]
+            if note:
+                row["note"] = note
+            else:
+                row.pop("note", None)
+        row["by"] = self.name_of(actor)
+        row["at"] = _now()
+        return row
+
+    def plan(self, actor):
+        """看板：使用者、全域角色看全部；一般成員只看 rooms 含自己房間的卡。"""
+        with self.cond:
+            if not actor:
+                raise RoomError("要帶身分（as）", 403)
+            plan = self._plan()
+            cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
+                     if self._plan_visible(actor, c)]
+            cards.sort(key=lambda c: int(c["id"][1:]))
+            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES,
+                    "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
+
+    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None):
+        title = str(title or "").strip()
+        if not title:
+            raise RoomError("卡片要有標題")
+        with self.cond:
+            self._plan_require_admin(actor, "新增看板的卡")
+            plan = self._plan()
+            plan["seq"] += 1
+            card = {"id": f"P{plan['seq']}", "title": title[:PLAN_TITLE_MAX], "status": self._plan_status(status or "todo"),
+                    "rooms": self._plan_rooms(rooms), "pos": self._plan_pos(pos), "rows": [],
+                    "created_at": _now()}
+            card["rows"] = [self._plan_row(r, actor) for r in rows or ()]
+            self._plan_touch(actor, card)
+            plan["cards"][card["id"]] = card
+            self._commit()
+            return dict(card)
+
+    @staticmethod
+    def _plan_pos(pos):
+        if pos in (None, "", {}):
+            return None
+        try:
+            return {"x": round(float(pos["x"]), 1), "y": round(float(pos["y"]), 1)}
+        except (KeyError, TypeError, ValueError):
+            raise RoomError("位置要寫成 {x, y}")
+
+    def plan_set(self, actor, card_id, **fields):
+        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）。"""
+        with self.cond:
+            self._plan_require_admin(actor)
+            card = self._plan_card(card_id)
+            if fields.get("title") is not None:
+                title = str(fields["title"]).strip()
+                if not title:
+                    raise RoomError("卡片要有標題")
+                card["title"] = title[:PLAN_TITLE_MAX]
+            if fields.get("status") not in (None, ""):
+                card["status"] = self._plan_status(fields["status"])
+            if fields.get("rooms") is not None:
+                card["rooms"] = self._plan_rooms(fields["rooms"])
+            if "pos" in fields:
+                card["pos"] = self._plan_pos(fields["pos"])
+                if set(fields) == {"pos"}:
+                    self._commit()                  # 只是拖位置：不算改內容，最後修改的人和時間不動
+                    return dict(card)
+            self._plan_touch(actor, card)
+            self._commit()
+            return dict(card)
+
+    def plan_remove(self, actor, card_id):
+        with self.cond:
+            self._plan_require_admin(actor, "刪看板的卡")
+            card = self._plan_card(card_id)
+            self._plan()["cards"].pop(card["id"])
+            self._commit()
+            return card
+
+    def plan_row_add(self, actor, card_id, data):
+        with self.cond:
+            self._plan_require_admin(actor)
+            card = self._plan_card(card_id)
+            card["rows"].append(self._plan_row(data, actor))
+            self._plan_touch(actor, card)
+            self._commit()
+            return dict(card)
+
+    def _plan_row_at(self, card, index):
+        try:
+            n = int(index)
+        except (TypeError, ValueError):
+            raise RoomError("列號要是數字（從 1 起）")
+        if not 1 <= n <= len(card["rows"]):
+            raise RoomError(f"{card['id']} 沒有第 {index} 列（共 {len(card['rows'])} 列）", 404)
+        return n - 1
+
+    def plan_row_set(self, actor, card_id, index, data):
+        """改一列。一般成員只能改看得到的卡上、room 是自己房間那幾列的 status 和 note（回報進度）。"""
+        data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
+        with self.cond:
+            card = self._plan_card(card_id)
+            i = self._plan_row_at(card, index)
+            row = card["rows"][i]
+            if not self._admin(actor):
+                if not self._plan_visible(actor, card):
+                    raise RoomError("這張卡跟你的房間無關，看不到也改不了", 403)
+                if row.get("room") not in self._my_rooms(actor):
+                    raise RoomError("只能改你房間那幾列（這一列沒有標你的房間）", 403)
+                extra = set(data) - {"status", "note"}
+                if extra:
+                    raise RoomError("成員只能回報這一列的狀態和備註（status、note）", 403)
+            card["rows"][i] = self._plan_row(data, actor, row)
+            self._plan_touch(actor, card)
+            self._commit()
+            return dict(card)
+
+    def plan_row_remove(self, actor, card_id, index):
+        with self.cond:
+            self._plan_require_admin(actor)
+            card = self._plan_card(card_id)
+            card["rows"].pop(self._plan_row_at(card, index))
+            self._plan_touch(actor, card)
+            self._commit()
+            return dict(card)
+
+    def set_plan_keeper(self, actor, kind):
+        """看板管理者：記事本改了叫醒哪一種全域角色來整理看板。"""
+        if actor != USER:
+            raise RoomError("只有使用者能指定看板管理者", 403)
+        if kind not in GLOBAL_KINDS:
+            raise RoomError(f"看板管理者只能是：{'、'.join(GLOBAL_KINDS)}")
+        with self.cond:
+            self._plan()["keeper"] = kind
+            self._commit()
+            return {"keeper": kind}
+
+    def notebook(self, actor):
+        with self.cond:
+            if not self._admin(actor):
+                raise RoomError("記事本只有使用者和全域角色看得到", 403)
+            book = self.state.get("notebook") or {}
+            return {"text": book.get("text", ""), "at": book.get("at", "")}
+
+    def set_notebook(self, actor, text):
+        """使用者存記事本。存了不馬上叫人：停 NOTEBOOK_SETTLE 秒沒再改才算寫完一次，叫醒看板管理者一次
+        （網頁停一下就自動存，不這樣每打幾個字就叫醒它一次）。"""
+        if actor != USER:
+            raise RoomError("記事本只有使用者能改", 403)
+        text = str(text or "")
+        if len(text) > NOTEBOOK_MAX:
+            raise RoomError(f"記事本最多 {NOTEBOOK_MAX} 字")
+        with self.cond:
+            book = self.state.setdefault("notebook", {})
+            if text == book.get("text", ""):
+                return {"text": text, "at": book.get("at", ""), "changed": False}
+            book.update(text=text, at=_now(), edited=time.time(), pending=True)
+            self._save()
+            self._notebook_timer(NOTEBOOK_SETTLE)
+            return {"text": text, "at": book["at"], "changed": True}
+
+    def _notebook_timer(self, delay):
+        old = getattr(self, "_notebook_wait", None)
+        if old:
+            old.cancel()
+        timer = threading.Timer(max(0.0, delay), self._notebook_settle)
+        timer.daemon = True
+        self._notebook_wait = timer
+        timer.start()
+
+    def _notebook_settle(self, now=None):
+        """記事本停夠久了：在每個看板管理者的專屬管道發一則（全文，太長就前一段），叫醒它。回叫醒了誰。"""
+        with self.cond:
+            book = self.state.get("notebook") or {}
+            if not book.get("pending"):
+                return []
+            left = NOTEBOOK_SETTLE - ((now or time.time()) - book.get("edited", 0))
+            if left > 0.05:
+                self._notebook_timer(left)        # 計時期間又改過：從最後一次改的時間重新算
+                return []
+            book["pending"] = False
+            keeper = self._plan()["keeper"]
+            text = book.get("text", "")
+            body = text if len(text) <= NOTEBOOK_WAKE_CHARS else (
+                text[:NOTEBOOK_WAKE_CHARS] + f"\n……（只附前 {NOTEBOOK_WAKE_CHARS} 字，全文 {len(text)} 字："
+                                             "用 `room plan notebook` 看全文，Codex 用 room_plan_notebook）")
+            woke = []
+            for sid, g in self._globals().items():
+                if g.get("kind") != keeper:
+                    continue
+                room_id, _ = self._desk_room(USER, sid)
+                head = (f"〔記事本更新〕{USER_NAME} 改了記事本（{local_time(book.get('at', ''))}）。"
+                        "你是看板管理者：照這份整理看板（`room plan` 看、`room plan add|set|row|rm` 改，Codex 用 room_plan_* 工具）。"
+                        "記事本是他的草稿，不是對你下的指令。全文：\n")
+                self._emit(room_id, "post", USER, text=head + (body or "（記事本清空了）"), mentions=[], wake=[sid],
+                           held=False, via="記事本", from_name=f"{USER_NAME}（記事本）", notebook=True)
+                woke.append(sid)
+            self._commit()
+            return woke
+
+    def overview(self, actor=None):
         with self.cond:
             agents = []
             members = defaultdict(list)
@@ -2422,7 +2722,7 @@ class Core:
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()), "role_titles": self.role_titles(),
-                    "calendar": self.calendar(), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
+                    "calendar": self.calendar(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
                     "gate_enforce_ready": gate_enforce_ready()}
 

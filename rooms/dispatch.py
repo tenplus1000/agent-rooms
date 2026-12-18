@@ -389,9 +389,21 @@ def render(room, session, events):
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          maintainer_line=maintainer_line(overview))
     tools = tools_text(overview, [room["room_id"]])
+    projects = room_projects(room["room_id"], session, codex=True)
     lines = [line_for(e, room["name"], session) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
-    return REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + "\n\n房間的新訊息：\n" + "\n".join(lines)
+    return (REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
+            + "\n\n房間的新訊息：\n" + "\n".join(lines))
+
+
+def room_projects(room_id, session, codex=False):
+    """這間房相關的專案（看板上 rooms 含這間的卡）；拿不到看板就不附，不擋住送訊息。"""
+    from rooms.cli import room_plan_text
+    try:
+        return room_plan_text(call("GET", "/api/plan", **{"as": session}), room_id, codex)
+    except Exception as error:
+        log(session, "讀不到看板", error)
+        return ""
 
 
 class Worker(threading.Thread):
@@ -1383,9 +1395,11 @@ def render_claude(room, session, events):
                          name=me["name"], owner=room["owner_name"], session=session,
                          room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview))
     tools = tools_text(overview, [room["room_id"]])
+    projects = room_projects(room["room_id"], session)
     lines = [line_for(e, room["name"], session) for e in events]
     return (rules + "\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。"
-            + (f"\n\n{tools}" if tools else "") + "\n\n房間的新訊息：\n" + "\n".join(lines))
+            + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
+            + "\n\n房間的新訊息：\n" + "\n".join(lines))
 
 
 HINT_EVERY = 120          # 每隔幾秒看一次有沒有新下線、還沒判過的對話

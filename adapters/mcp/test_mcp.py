@@ -18,6 +18,8 @@ EXPECTED = {
     'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_host', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
     'room_moves', 'room_calendar', 'room_calendar_add', 'room_calendar_remove', 'room_dnd', 'task_new', 'task_list', 'task_claim', 'task_submit',
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
+    'room_plan', 'room_plan_add', 'room_plan_set', 'room_plan_rm', 'room_plan_row_add', 'room_plan_row_set',
+    'room_plan_row_rm', 'room_plan_notebook',
 }
 
 
@@ -130,7 +132,7 @@ def main():
         assert init['capabilities'] == {'tools': {'listChanged': False}}
         client.write({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
         listed = client.rpc('tools/list')['tools']
-        assert len(listed) == 28 and {tool['name'] for tool in listed} == EXPECTED
+        assert len(listed) == len(EXPECTED) and {tool['name'] for tool in listed} == EXPECTED
         for tool in listed:
             assert 'session' in tool['inputSchema']['required']
             assert 'as' not in tool['inputSchema']['properties']
@@ -186,7 +188,10 @@ def main():
         assert len(client.tool('room_threads', **{'all': True})) >= 2
         assert client.tool('room_moves', 'mcp-b')[-1]['to'] == room_id
         event = client.tool('room_calendar_add', 'mcp-b', date='2030-01-02', title='課', time='14:00')
-        assert client.tool('room_calendar', 'mcp-b')[0]['title'] == '課'
+        assert client.tool('room_calendar', 'mcp-b') == []        # 沒標房間：一般成員看不到
+        mine = client.tool('room_calendar_add', 'mcp-b', date='2030-01-03', title='房裡的課', rooms=[room_id])
+        assert [e['title'] for e in client.tool('room_calendar', 'mcp-b')] == ['房裡的課']
+        client.tool('room_calendar_remove', 'mcp-b', id=mine['id'])
         client.tool('room_calendar_remove', 'mcp-b', id=event['id'])
         assert client.tool('room_calendar', 'mcp-b') == []
         assert client.tool('room_dnd', 'mcp-b', on=True)['dnd'] is True
@@ -202,6 +207,40 @@ def main():
         assert client.tool('task_drop', task_id=extra, reason='測試取消')['status'] == 'dropped'
         print('PASS who/read(since,limit)/whiteboard/threads(all)/close/moves/dnd/list/amend/park/revise/drop', flush=True)
 
+        # 看板：成員（mcp-a、mcp-b 都只是房裡成員）只能讀自己房的卡、回報自己房那幾列；卡和其他列由使用者改
+        card = as_user('/api/plan', title='MCP 專案', rooms=[room_id])
+        other_room = as_user('/api/rooms', name='別房')['room_id']
+        as_user(f"/api/plan/{card['id']}/rows", text='我們房的', room=room_id)
+        as_user(f"/api/plan/{card['id']}/rows", text='別房的', room=other_room)
+        hidden = as_user('/api/plan', title='別房專案', rooms=[other_room])
+        seen = client.tool('room_plan', 'mcp-b')
+        assert [c['id'] for c in seen['cards']] == [card['id']], seen
+        done = client.tool('room_plan_row_set', 'mcp-b', card_id=card['id'], index=1, status='blocked', note='等審稿')
+        assert done['rows'][0]['status'] == 'blocked' and done['rows'][0]['note'] == '等審稿'
+        assert '只能改你房間那幾列' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=2, status='done')
+        assert client.tool('room_plan_add', 'mcp-b', fail=True, title='成員不能開卡')
+        assert client.tool('room_plan_set', 'mcp-b', fail=True, card_id=card['id'], status='done')
+        assert client.tool('room_plan_row_add', 'mcp-b', fail=True, card_id=card['id'], text='x')
+        assert client.tool('room_plan_row_rm', 'mcp-b', fail=True, card_id=card['id'], index=1)
+        assert client.tool('room_plan_rm', 'mcp-b', fail=True, card_id=hidden['id'])
+        assert '記事本只有使用者和全域角色看得到' == client.tool('room_plan_notebook', 'mcp-b', fail=True)
+        assert client.tool('room_plan_add', fail=True, title='x', rooms='R1') == 'rooms 必須是 array'
+        # 指定全域角色（只在本機做）之後，它能讀寫整張看板、讀記事本
+        as_user('/api/global', session='mcp-a', kind='resident')
+        as_user('/api/plan/notebook', text='記事本 MCP')
+        assert client.tool('room_plan_notebook')['text'] == '記事本 MCP'
+        made = client.tool('room_plan_add', title='常駐開的卡', rooms=[room_id], status='doing')
+        assert made['status'] == 'doing' and made['rooms'] == [room_id]
+        assert client.tool('room_plan_set', card_id=made['id'], rooms=[])['rooms'] == []
+        assert len(client.tool('room_plan_row_add', card_id=made['id'], text='一列', task=task_id)['rows']) == 1
+        row = client.tool('room_plan_row_set', card_id=made['id'], index=1, text='改字', task='')['rows'][0]
+        assert row['text'] == '改字' and 'task' not in row, row
+        assert client.tool('room_plan_row_rm', card_id=made['id'], index=1)['rows'] == []
+        assert client.tool('room_plan_rm', card_id=made['id'])['id'] == made['id']
+        assert len(client.tool('room_plan')['cards']) == 2
+        as_user('/api/global', session='mcp-a', kind='')
+        print('PASS plan tools: member sees own-room cards, reports own rows; global role edits the board', flush=True)
+
         own = client.tool('task_new', objective='自我檢查禁止測試', criteria='核心必須拒絕', verifier='mcp-b')['id']
         client.tool('task_claim', 'mcp-b', task_id=own)
         client.tool('task_submit', 'mcp-b', task_id=own, note='只用來驗證拒絕')
@@ -216,7 +255,7 @@ def main():
         assert client.tool('room_who', 'mcp-b', fail=True) == '你現在不在任何房間。先 room join <房間>'
         assert client.tool('room_read', 'mcp-b', fail=True, room_id=room_id) == '你不在這間房，看不到它的內容'
         assert client.called == EXPECTED
-        print('PASS all 20 tools exercised; current-room lookup and core room boundary preserved', flush=True)
+        print(f'PASS all {len(EXPECTED)} tools exercised; current-room lookup and core room boundary preserved', flush=True)
 
         client.rpc('server/discover', error=-32601)
         client.rpc('tools/call', {'name': 'listen', 'arguments': {}}, error=-32602)
