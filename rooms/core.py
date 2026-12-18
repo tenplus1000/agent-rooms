@@ -2626,6 +2626,10 @@ class Core:
             plan = self._plan()
             cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
                      if self._plan_visible(actor, c)]
+            for c in cards:                     # 在等的那張：看得到才附標題（一般成員可能看不到別房的卡）
+                front = plan["cards"].get(c.get("after") or "")
+                if front and self._plan_visible(actor, front):
+                    c["after_title"] = front["title"]
             cards.sort(key=lambda c: int(c["id"][1:]))
             return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "global_group": PLAN_GLOBAL,
                     "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
@@ -2657,19 +2661,61 @@ class Core:
         except (KeyError, TypeError, ValueError):
             raise RoomError("位置要寫成 {x, y}")
 
+    def _plan_after(self, card, front):
+        """疊卡：card 接在 front 後面（等 front）。一張卡只接一張；不能接自己、不能接成環、不能等已結案的卡。"""
+        plan = self._plan()
+        front = self._plan_card(front)
+        if front is card:
+            raise RoomError(f"{card['id']} 不能接在自己後面")
+        if front.get("status") == "done":
+            raise RoomError(f"{front['id']} 已經結案了，不用等它")
+        seen, cur = set(), front
+        while cur is not None and cur["id"] not in seen:     # 從 front 往前走：走到 card 就是環
+            if cur is card:
+                raise RoomError(f"{card['id']} 不能接在 {front['id']} 後面：{front['id']} 已經（直接或間接）在等 {card['id']}，會接成一圈")
+            seen.add(cur["id"])
+            cur = plan["cards"].get(cur.get("after") or "")
+        card["after"] = front["id"]
+        card.pop("freed", None)
+
+    def _plan_release(self, front, why):
+        """front 結案或被刪：接在它後面的卡。結案＝拆下來、標「可以動了」（freed）讓看板管理者知道；
+        刪掉＝改接到 front 原本在等的那張（等的鏈不斷），front 沒在等誰就拆下來、不標。"""
+        for c in self._plan()["cards"].values():
+            if c is front or c.get("after") != front["id"]:
+                continue
+            if why == "removed" and front.get("after") and front["after"] != c["id"]:
+                c["after"] = front["after"]
+                continue
+            c.pop("after", None)
+            if why == "done":
+                c["freed"] = {"after": front["id"], "at": _now()}
+
     def plan_set(self, actor, card_id, **fields):
         """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）、
-        rank＋rank_room（在那一組排第幾，同組其他卡自動讓位；rank_room 沒寫時卡只在一組就是那組）。"""
+        rank＋rank_room（在那一組排第幾，同組其他卡自動讓位；rank_room 沒寫時卡只在一組就是那組）、
+        after（接在哪張卡後面＝在等它；空的＝拆開，同時清掉「前面那張結案了」的標記）。"""
         with self.cond:
             self._plan_require_admin(actor)
             card = self._plan_card(card_id)
+            if "after" in fields:
+                if str(fields["after"] or "").strip():
+                    self._plan_after(card, fields["after"])
+                else:
+                    card.pop("after", None)
+                    card.pop("freed", None)
             if fields.get("title") is not None:
                 title = str(fields["title"]).strip()
                 if not title:
                     raise RoomError("卡片要有標題")
                 card["title"] = title[:PLAN_TITLE_MAX]
             if fields.get("status") not in (None, ""):
+                before = card["status"]
                 card["status"] = self._plan_status(fields["status"])
+                if card["status"] != before:
+                    card.pop("freed", None)         # 狀態動了＝有人接手了，「可以動了」的標記就不用再提醒
+                    if card["status"] == "done":
+                        self._plan_release(card, "done")
             if fields.get("rooms") is not None:
                 card["rooms"] = self._plan_rooms(fields["rooms"])
                 self._plan_rerank(self._plan())     # 進新房的排最後，離開的房後面往前補
@@ -2686,12 +2732,16 @@ class Core:
                     return dict(card)
             self._plan_touch(actor, card)
             self._commit()
-            return dict(card)
+            out = dict(card)
+            if card.get("after"):
+                out["after_title"] = self._plan_card(card["after"])["title"]      # 改卡的人一定是使用者或全域角色，看得到
+            return out
 
     def plan_remove(self, actor, card_id):
         with self.cond:
             self._plan_require_admin(actor, "刪看板的卡")
             card = self._plan_card(card_id)
+            self._plan_release(card, "removed")
             self._plan()["cards"].pop(card["id"])
             self._plan_rerank(self._plan())         # 後面的往前補
             self._commit()
@@ -2790,6 +2840,8 @@ class Core:
         """送進房裡的內容（不含開頭的 @）：哪張卡、要做整張還是哪一列，最後一行「看板 P#」。"""
         q = self._plan_quote
         lines = [f"〔看板・開始做〕{card['id']}「{q(card['title'])}」（{self.plan_rank_text(card)}）"]
+        if card.get("after"):
+            lines.append(f"這張卡接在 {card['after']} 後面（等 {card['after']}）。")
         if i is None:
             open_rows = [(n, r) for n, r in enumerate(card.get("rows") or (), 1) if r.get("status") != "done"]
             if open_rows:

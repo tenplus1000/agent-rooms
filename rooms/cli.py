@@ -559,6 +559,16 @@ def _rank(card, room_id=None, lead="｜"):
     return f"{lead}{text}" if text else ""
 
 
+def _after(card, lead="｜"):
+    """疊卡：「接在 P2 後面（等 P2）」；前面那張剛結案的寫「P2 已結案，可以動了」。"""
+    if card.get("after"):
+        title = f"「{card['after_title']}」" if card.get("after_title") else " "
+        return f"{lead}接在 {card['after']}{title}後面（等 {card['after']}）"
+    if card.get("freed"):
+        return f"{lead}{card['freed']['after']} 已結案，可以動了"
+    return ""
+
+
 def _fit_lines(head, rows, budget, more):
     """head＋一行一行放，放不下就停在整行、最後寫還有幾行沒放（more 是看全部的方法）。"""
     kept, used = [], len(head)
@@ -578,7 +588,10 @@ def keeper_plan_text(plan, budget=PLAN_BUDGET):
     if not cards:
         return head + "\n（看板還是空的）"
     rows = [f"- {c['id']} {c['title']}｜{PLAN_LABEL.get(c['status'], c['status'])}{_rank(c)}｜"
-            f"{'、'.join(c.get('rooms') or ()) or '還沒有房間'}｜{len(c.get('rows') or ())} 列" for c in cards]
+            f"{'、'.join(c.get('rooms') or ()) or '還沒有房間'}｜{len(c.get('rows') or ())} 列{_after(c)}" for c in cards]
+    freed = [c["id"] for c in cards if c.get("freed") and c.get("status") != "done"]
+    if freed:           # 前面那張結案了：放在最前面，看板管理者一眼看到哪幾張可以動了
+        head += f"\n前面那張已結案、可以動了：{'、'.join(freed)}（狀態一改或拆開，這個提醒就消失）"
     return _fit_lines(head, rows, max(budget, 300), "用 `room plan` 看全部")
 
 
@@ -598,7 +611,7 @@ def room_plan_text(plan, room_id, codex=False, budget=PLAN_BUDGET):
     head = f"這間房相關的專案（{how}；狀態：todo 還沒開始、doing 進行中、blocked 卡住、ready 可以結案、done 已結案）："
     rows = []
     for c in cards:
-        rows.append(f"■ {c['id']} {c['title']}（{PLAN_LABEL.get(c['status'], c['status'])}{_rank(c, room_id, '・')}）")
+        rows.append(f"■ {c['id']} {c['title']}（{PLAN_LABEL.get(c['status'], c['status'])}{_rank(c, room_id, '・')}{_after(c, '・')}）")
         rows += [plan_row_line(n, r) for n, r in enumerate(c.get("rows") or (), 1) if r.get("room") == room_id]
     return _fit_lines(head, rows, budget, "用 `room plan` 看全部")
 RECENT_HOURS = 24
@@ -1016,13 +1029,16 @@ def plan_parser(add, common):
     s = g.add_parser("add", help="新增一張卡"); s.add_argument("title", help="標題；- 是從 stdin 讀")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help="相關的房（可以寫好幾次；不寫＝還沒有對應的房間）")
     s.add_argument("--status", choices=statuses, default="todo")
-    s = g.add_parser("set", help="改卡：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）")
+    s = g.add_parser("set", help="改卡：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）、接在哪張後面（--after／--no-after）")
     s.add_argument("card_id"); s.add_argument("--title", default=None); s.add_argument("--status", choices=statuses, default=None)
     s.add_argument("--rank", nargs="+", default=None, metavar="R# N",
                    help="在那間房排第幾（1 最優先），同房其他卡自動往後讓：--rank R2 1；沒連房的卡寫 --rank _ 1；"
                         "卡只連一間房（或沒連房）可以只寫數字 --rank 1")
     s.add_argument("--room", dest="rooms", action="append", default=None, metavar="R#")
     s.add_argument("--no-room", dest="no_room", action="store_true")
+    s.add_argument("--after", default=None, metavar="P#",
+                   help="接在那張卡後面＝在等它（畫面上疊在它背後）；一張卡只接一張，不能接成環")
+    s.add_argument("--no-after", dest="no_after", action="store_true", help="拆開：不再接在別張後面（也清掉「前面那張結案了」的標記）")
     s = g.add_parser("rm", help="刪一張卡"); s.add_argument("card_id")
     g.add_parser("notebook", help="印記事本全文（只有全域角色）")
     s = g.add_parser("keeper", help="指定看板管理者（只有使用者）：記事本改了叫醒哪個全域角色")
@@ -1063,7 +1079,11 @@ def plan_cmd(a, actor):
             if len(a.rank) > 2:
                 sys.exit("--rank 寫成「--rank R2 1」或「--rank 1」")
             rank = {"rank": a.rank[-1], "rank_room": a.rank[0] if len(a.rank) == 2 else None}
-        return print_card(call("POST", f"/api/plan/{a.card_id.upper()}", actor, title=a.title, status=a.status, rooms=rooms, **rank))
+        if a.after and a.no_after:
+            sys.exit("--after 和 --no-after 只能選一個")
+        after = {"after": "" if a.no_after else a.after.upper()} if (a.after or a.no_after) else {}
+        return print_card(call("POST", f"/api/plan/{a.card_id.upper()}", actor, title=a.title, status=a.status, rooms=rooms,
+                               **rank, **after))
     if action == "rm":
         call("POST", f"/api/plan/{a.card_id.upper()}/delete", actor)
         return print(f"刪掉了 {a.card_id.upper()}")
@@ -1091,7 +1111,7 @@ def plan_cmd(a, actor):
 
 def print_card(card):
     who = f"，{card['by']} {local_time(card['at'])} 改" if card.get("by") else ""
-    print(f"{card['id']} {card['title']}［{PLAN_LABEL.get(card['status'], card['status'])}{_rank(card, lead='・')}］"
+    print(f"{card['id']} {card['title']}［{PLAN_LABEL.get(card['status'], card['status'])}{_rank(card, lead='・')}{_after(card, '・')}］"
           f"房間：{'、'.join(card.get('rooms') or ()) or '還沒有'}（{len(card.get('rows') or ())} 列{who}）")
     for n, row in enumerate(card.get("rows") or (), 1):
         print(plan_row_line(n, row))

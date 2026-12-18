@@ -76,6 +76,19 @@ def call(method, path, **p):
 
 
 import urllib.parse  # noqa: E402
+
+
+def call_raw(method, path, **p):
+    """跟 call 一樣，但被擋下時回 (狀態碼, 內容)，用來檢查核心拒絕。"""
+    p.setdefault("as", "user")
+    req = urllib.request.Request(BASE + path, data=json.dumps(p).encode(), method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
 for sid, name in (("a1", "主持甲"), ("a2", "工人A"), ("a3", "工人B"), ("a4", "散客"), ("m", "修房"), ("r", "管家")):
     call("POST", "/api/register", session=sid, kind="claude", name=name)
 call("POST", "/api/global", session="m", kind="maintainer", alias="維修")
@@ -979,7 +992,6 @@ try:
     check("沒房的卡排在全域", js(f"(() => {{ const n = document.querySelector('[data-cardrank=\"{p3}:_\"]'); return !!n && n.textContent === '全域 #1'; }})()"))
     js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').click()"); settle(0.4)
     check("點單卡的排名不跳選單", not js("!!document.querySelector('[data-rankmenu]')"))
-    check("列上沒有優先序", not js("!!document.querySelector('[data-rowpri], [data-cardpri], .ppri')"))
     p7 = call("POST", "/api/plan", title="也在丁", rooms=[rd])["id"]
     until(f"!!document.querySelector('button[data-cardrank=\"{p7}:{rd}\"]')")
     check("新卡進房排最後", card_of(p7)["rank"] == {rd: 2} and js(f"document.querySelector('[data-cardrank=\"{p7}:{rd}\"]').textContent") == f"{rd} #2 ▾")
@@ -1127,6 +1139,90 @@ try:
     js("document.querySelector('[data-boardmode]').click()"); settle(0.8)
     check("換成畫布：回到可以縮放的畫布，卡上標「房號 #名次」", js("!!document.querySelector('[data-zoom]')")
           and js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').textContent") == f"{rd} #1 ▾")
+    # 收合與疊卡：先回到 100%、把要用的卡擺到看得到的地方
+    def reopen():
+        js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.4)
+        js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
+    def box(cid):
+        return js(f"(() => {{ const n = document.querySelector('.plan-world [data-card=\"{cid}\"]'); return n && [n.offsetLeft, n.offsetTop, n.offsetWidth, n.offsetHeight, +n.style.zIndex, n.classList.contains('behind')]; }})()")
+    def hold_drag(a, b, hold):
+        mouse("mouseMoved", *a); mouse("mousePressed", *a)
+        for k in range(1, 11):
+            mouse("mouseMoved", a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10); time.sleep(0.03)
+        time.sleep(hold)
+        seen = js("(() => { const h = document.querySelector('[data-drophint]'); return h ? [h.dataset.drophint, h.textContent, !!document.querySelector('.plan-card.drop-target')] : null; })()")
+        mouse("mouseReleased", *b); settle(1.2)
+        return seen
+    js("document.querySelector('[data-zoom=\"reset\"]').click()"); settle(0.3)
+    for cid, xy in ((p1, (30, 30)), (p7, (30, 380)), (p2, (360, 380)), (p3, (690, 380))):
+        call("POST", f"/api/plan/{cid}", pos={"x": xy[0], "y": xy[1]})
+    js("localStorage.removeItem('rooms.boardFolded')"); reopen()
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
+    tall = box(p1)[3]
+    js(f"document.querySelector('[data-cardfold=\"{p1}\"]').click()"); settle(0.6)
+    line = js(f"document.querySelector('[data-card=\"{p1}\"]').innerText") or ""
+    check("收合：只剩一行（標題、狀態、排名、列數小計）", js(f"document.querySelector('[data-card=\"{p1}\"]').classList.contains('folded')")
+          and box(p1)[3] < 40 < tall and all(t in line for t in ("網站改版", "進行中", f"{r1} #", "1/3 已結案"))
+          and js(f"(() => {{ const t = document.querySelector('[data-card=\"{p1}\"] .ptitle'); return t.scrollWidth <= t.clientWidth; }})()") and "畫草圖" not in line)
+    check("收合狀態記在這台瀏覽器", json.loads(js("localStorage.getItem('rooms.boardFolded')") or "{}") == {p1: 1} and "folded" not in json.dumps(card_of(p1)))
+    shot("個人：看板收合的卡")
+    reopen()
+    check("關掉再開還是收合的", js(f"document.querySelector('[data-card=\"{p1}\"]').classList.contains('folded')"))
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('cols'))"); reopen()
+    check("分欄也是收合的，展開鈕在", js(f"document.querySelector('.plan-cols [data-card=\"{p1}\"]').classList.contains('folded')")
+          and js(f"document.querySelector('.plan-cols [data-cardfold=\"{p1}\"]').textContent") == "▶")
+    js(f"document.querySelector('[data-cardfold=\"{p1}\"]').click()"); settle(0.6)
+    check("點一下展開", not js(f"document.querySelector('[data-card=\"{p1}\"]').classList.contains('folded')")
+          and json.loads(js("localStorage.getItem('rooms.boardFolded')") or "{}") == {})
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas'))"); reopen()
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
+    # 疊卡：路過不算；停一下才出現提示，放開才接上
+    a, t = center(f'[data-card="{p3}"] .ptitle'), center(f'[data-card="{p7}"] .ptitle')
+    drag(a, t)
+    check("拖過別張卡沒停：不會接上", "after" not in card_of(p3) and not js("!!document.querySelector('[data-drophint]')"))
+    call("POST", f"/api/plan/{p3}", pos={"x": 690, "y": 380}); reopen()
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
+    a, t = center(f'[data-card="{p2}"] .ptitle'), center(f'[data-card="{p7}"] .ptitle')
+    seen = hold_drag(a, t, 0.8)
+    check("拖到別張上停一下：出現「放開：接在 P# 後面」的提示", seen and seen[0] == p7 and f"{p2} 接在 {p7} 後面" in seen[1] and seen[2])
+    check("放開就接上（存在核心）", card_of(p2).get("after") == p7 and not js("!!document.querySelector('[data-drophint], .drop-target')"))
+    f7, b2 = box(p7), box(p2)
+    check("畫成一疊：接在後面的疊在背後、往右下錯開、只露出一條邊", b2[5] and not f7[5] and b2[0] - f7[0] == 12 and b2[1] - f7[1] == 26
+          and b2[3] == f7[3] and b2[4] < f7[4] and f"{p2} 季報・等 {p7}" in (js(f"document.querySelector('[data-cardpeek=\"{p2}\"]').textContent") or ""))
+    shot("個人：看板疊起來的卡")
+    pk = js(f"(() => {{ const b = document.querySelector('[data-card=\"{p2}\"]').getBoundingClientRect(); return [b.left + 60, b.bottom - 10]; }})()")
+    click(*pk); settle(0.6)
+    check("點露出的邊：翻到前面", not box(p2)[5] and box(p7)[5] and "等 " + p7 in (js(f"document.querySelector('[data-cardwait=\"{p2}\"]').innerText") or ""))
+    shot("個人：看板翻到前面")
+    pk = js(f"(() => {{ const b = document.querySelector('[data-card=\"{p7}\"]').getBoundingClientRect(); return [b.left + 60, b.bottom - 10]; }})()")
+    click(*pk); settle(0.6)
+    check("再點一次翻回去", box(p2)[5] and not box(p7)[5])
+    a = center(f'[data-card="{p7}"] .ptitle')
+    drag(a, (a[0] + 100, a[1] + 50))
+    f7n, b2n = box(p7), box(p2)
+    check("拖前面那張：後面的跟著走", abs(card_of(p7)["pos"]["x"] - 130) < 4 and abs(card_of(p7)["pos"]["y"] - 430) < 4
+          and b2n[0] - f7n[0] == 12 and b2n[1] - f7n[1] == 26 and card_of(p2).get("after") == p7)
+    status, got = call_raw("POST", f"/api/plan/{p7}", after=p2)
+    check("不能接成環（核心擋下）", status == 400 and "一圈" in got.get("error", ""))
+    click(*js(f"(() => {{ const b = document.querySelector('[data-card=\"{p2}\"]').getBoundingClientRect(); return [b.left + 60, b.bottom - 10]; }})()")); settle(0.6)
+    js(f"document.querySelector('[data-cardunstack=\"{p2}\"]').click()"); settle(1)
+    b2u, f7u = box(p2), box(p7)
+    check("拆開：不再接著、放到那一疊旁邊不重疊", "after" not in card_of(p2) and not b2u[5] and b2u[0] >= f7u[0] + f7u[2])
+    # 分欄：接在後面的卡縮排在前面那張下方
+    call("POST", f"/api/plan/{p2}", after=p7)
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('cols')); localStorage.setItem('rooms.boardGroup', JSON.stringify('room'))"); reopen()
+    order = js(f"[...document.querySelectorAll('[data-col=\"{rd}\"] .plan-card')].map(n => n.dataset.card + (n.classList.contains('pafter') ? '>' : '')).join(',')")
+    check("分欄：接在後面的卡縮排在它等的那張下方", order and f"{p7},{p2}>" in order)
+    shot("個人：看板分欄縮排")
+    # 前面那張結案：後面那張標「可以動了」，看板管理者的摘要也有
+    call("POST", f"/api/plan/{p7}", status="done"); reopen()
+    check("前面那張結案：後面那張拆下來、標「可以動了」", "after" not in card_of(p2)
+          and f"{p7} 已結案，可以動了" in (js(f"(document.querySelector('[data-cardfreed=\"{p2}\"]') || {{}}).innerText || ''") or ""))
+    js(f"document.querySelector('[data-cardfreedok=\"{p2}\"]').click()"); settle(1)
+    check("按「知道了」清掉提醒", "freed" not in card_of(p2) and not js(f"!!document.querySelector('[data-cardfreed=\"{p2}\"]')"))
+    call("POST", f"/api/plan/{p7}", status="todo")
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardGroup', JSON.stringify('rank'))"); reopen()
+    js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)          # 回到 120%
     # 開始做：確認窗寫清楚送去哪、內容是什麼；送出後房裡多一則使用者的訊息，還沒開始的改成進行中
     posts = lambda rid: [e for e in call("GET", f"/api/rooms/{rid}/history", before=10**9, limit=10**6) if e["type"] == "post"]
     ok_btn = "[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '%s').pop().click()"

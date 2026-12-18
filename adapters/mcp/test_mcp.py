@@ -255,6 +255,11 @@ def main():
         assert '從 1 起' in client.tool('room_plan_set', fail=True, card_id=made['id'], rank=0)
         assert '只有使用者和全域角色' in client.tool('room_plan_set', 'mcp-b', fail=True, card_id=card['id'], rank=1)
         assert '未知參數' in client.tool('room_plan_set', fail=True, card_id=made['id'], priority='high')
+        # 疊卡：after 接在另一張後面（在等它），不能成環，成員不能接，空字串拆開
+        assert client.tool('room_plan_set', card_id=second['id'], after=made['id'])['after'] == made['id']
+        assert '一圈' in client.tool('room_plan_set', fail=True, card_id=made['id'], after=second['id'])
+        assert '只有使用者和全域角色' in client.tool('room_plan_set', 'mcp-b', fail=True, card_id=card['id'], after=made['id'])
+        assert 'after' not in client.tool('room_plan_set', card_id=second['id'], after='')
         assert '房間由使用者或全域角色改' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, room=room_id)
         client.tool('room_plan_row_add', card_id=made['id'], text='二')
         client.tool('room_plan_rm', card_id=client.tool('room_plan')['cards'][-1]['id'])

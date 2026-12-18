@@ -266,6 +266,92 @@ class Rank(Base):
         self.assertIn(f"（{self.r1} 第 2 優先）", self.core.plan_start(USER, "P1", dry=True)["text"].splitlines()[0])
 
 
+class Stacking(Base):
+    """疊卡：card["after"]＝接在哪張後面（在等它）。"""
+
+    def test_attach_detach_and_restart(self):
+        a, b = self.card("第二版"), self.card("看板")
+        got = self.core.plan_set(USER, b["id"], after=a["id"].lower())
+        self.assertEqual(got["after"], a["id"])
+        self.assertEqual(Core(pathlib.Path(self.tmp.name)).plan(USER)["cards"][1]["after"], a["id"])      # 存在核心
+        self.assertNotIn("after", self.core.plan_set(USER, b["id"], after=""))
+        self.assertNotIn("after", self.core._plan_card(b["id"]))
+
+    def test_one_front_only_self_cycle_done_unknown_refused(self):
+        p1, p2, p3 = self.card("一"), self.card("二"), self.card("三")
+        self.core.plan_set(USER, p2["id"], after=p1["id"])
+        self.core.plan_set(USER, p3["id"], after=p2["id"])
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_set(USER, p1["id"], after=p3["id"])          # 間接成環
+        self.assertIn("一圈", str(hit.exception))
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, p1["id"], after=p2["id"])          # 直接成環
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, p1["id"], after=p1["id"])          # 自己
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, p1["id"], after="P99")
+        self.assertNotIn("after", self.core._plan_card(p1["id"]))
+        self.core.plan_set(USER, p3["id"], after=p1["id"])              # 一張卡只接一張：換一張就是改接
+        self.assertEqual(self.core._plan_card(p3["id"])["after"], p1["id"])
+        p4 = self.card("結案的")
+        self.core.plan_set(USER, p4["id"], status="done")
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, p3["id"], after=p4["id"])          # 不用等已結案的卡
+
+    def test_front_done_frees_followers_and_status_change_clears(self):
+        p1, p2, p3 = self.card("第二版"), self.card("看板"), self.card("更後面")
+        self.core.plan_set(USER, p2["id"], after=p1["id"])
+        self.core.plan_set(USER, p3["id"], after=p2["id"])
+        self.core.plan_set(USER, p1["id"], status="done")
+        c2, c3 = self.core._plan_card(p2["id"]), self.core._plan_card(p3["id"])
+        self.assertNotIn("after", c2)
+        self.assertEqual(c2["freed"]["after"], p1["id"])
+        self.assertEqual(c3["after"], p2["id"])                          # 只放開直接接在後面的
+        keeper = cli.keeper_plan_text(self.core.plan("maint"))
+        self.assertIn(f"前面那張已結案、可以動了：{p2['id']}", keeper.splitlines()[1])
+        self.assertIn(f"{p2['id']} 看板｜還沒開始｜全域 第 2 優先｜還沒有房間｜0 列｜{p1['id']} 已結案，可以動了", keeper)
+        self.assertIn(f"{p3['id']} 更後面｜還沒開始｜全域 第 3 優先｜還沒有房間｜0 列｜接在 {p2['id']}「看板」後面（等 {p2['id']}）", keeper)
+        self.core.plan_set(USER, p2["id"], status="doing")
+        self.assertNotIn("freed", self.core._plan_card(p2["id"]))
+        self.assertNotIn("可以動了", cli.keeper_plan_text(self.core.plan("maint")))
+        self.core.plan_set(USER, p3["id"], status="done")               # 沒人接在後面也不會出錯
+        p4 = self.card("再一張")
+        self.core.plan_set(USER, p4["id"], after=p2["id"])
+        self.core.plan_set(USER, p2["id"], status="done")
+        self.core.plan_set(USER, p4["id"], after="")                    # 拆開（知道了）也清掉提醒
+        self.assertNotIn("freed", self.core._plan_card(p4["id"]))
+
+    def test_removing_front_reattaches_to_its_front(self):
+        p1, p2, p3, p4 = self.card("一"), self.card("二"), self.card("三"), self.card("四")
+        self.core.plan_set(USER, p2["id"], after=p1["id"])
+        self.core.plan_set(USER, p3["id"], after=p2["id"])
+        self.core.plan_set(USER, p4["id"], after=p3["id"])
+        self.core.plan_remove(USER, p2["id"])                           # 中間那張刪掉：鏈不斷
+        self.assertEqual(self.core._plan_card(p3["id"])["after"], p1["id"])
+        self.core.plan_remove(USER, p1["id"])                           # 底那張刪掉：拆下來，不標「可以動了」
+        c3 = self.core._plan_card(p3["id"])
+        self.assertNotIn("after", c3)
+        self.assertNotIn("freed", c3)
+        self.assertEqual(self.core._plan_card(p4["id"])["after"], p3["id"])
+
+    def test_rights_same_as_editing_card(self):
+        p1, p2 = self.card("甲", [self.r1]), self.card("甲二", [self.r1])
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_set("m1", p2["id"], after=p1["id"])
+        self.assertEqual(hit.exception.status, 403)
+        self.assertEqual(self.core.plan_set("resi", p2["id"], after=p1["id"])["after"], p1["id"])
+
+    def test_member_view_and_start_text_say_waiting(self):
+        front, back = self.card("第二版", [self.r2]), self.card("看板", [self.r1])
+        self.core.plan_set(USER, back["id"], after=front["id"])
+        member = self.core.plan("m1")["cards"]
+        self.assertNotIn("after_title", member[0])                       # 成員看不到乙房的卡：只寫卡號
+        self.assertIn(f"P2 看板（還沒開始・{self.r1} 第 1 優先・接在 P1 後面（等 P1））", cli.room_plan_text(self.core.plan("m1"), self.r1))
+        self.assertEqual(self.core.plan(USER)["cards"][1]["after_title"], "第二版")
+        self.core.set_owner(USER, self.r1, "m1")
+        self.assertIn("這張卡接在 P1 後面（等 P1）", self.core.plan_start(USER, back["id"], dry=True)["text"])
+
+
 class OpenCount(Base):
     def test_overview_counts_open_cards_visible_to_actor(self):
         self.card("甲", [self.r1])
@@ -675,6 +761,9 @@ class HttpAndCli(Base):
         other = self.req("POST", "/api/plan", **{"as": USER, "title": "也在甲", "rooms": [self.r1]})[1]["result"]["id"]
         self.assertEqual(self.req("POST", f"/api/plan/{other}", **{"as": USER, "rank": 1, "rank_room": self.r1})[1]["result"]["rank"], {self.r1: 1})
         self.assertEqual(self.req("POST", f"/api/plan/{other}", **{"as": "m1", "rank": 2})[0], 403)
+        self.assertEqual(self.req("POST", f"/api/plan/{other}", **{"as": USER, "after": cid})[1]["result"]["after"], cid)
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}", **{"as": USER, "after": other})[0], 400)      # 成環
+        self.assertNotIn("after", self.req("POST", f"/api/plan/{other}", **{"as": USER, "after": ""})[1]["result"])
         status, got = self.req("POST", f"/api/plan/{cid}", **{"as": USER, "priority": "low"})          # 舊參數：講清楚改成什麼
         self.assertEqual(status, 400)
         self.assertIn("rank", got["error"])
@@ -718,6 +807,15 @@ class HttpAndCli(Base):
         self.assertNotEqual(self.room("plan", "row", "P1", "add", "x", "--priority", "low", "--user")[0], 0)
         code, out = self.room("plan", "row", "P1", "add", "第二列", "--user")
         self.assertEqual(code, 0, out)
+        code, out = self.room("plan", "set", "P2", "--after", "p1", "--user")       # 疊卡：P2 接在 P1 後面
+        self.assertEqual(code, 0, out)
+        self.assertIn("接在 P1「新標題」後面（等 P1）", out)
+        self.assertNotEqual(self.room("plan", "set", "P1", "--after", "P2", "--user")[0], 0)     # 成環
+        self.assertNotEqual(self.room("plan", "set", "P2", "--after", "P1", "--no-after", "--user")[0], 0)
+        self.assertNotEqual(self.room("plan", "set", "P2", "--no-after", "--session", "m2")[0], 0)   # 成員不能拆
+        code, out = self.room("plan", "set", "P2", "--no-after", "--user")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("接在", out)
         self.assertEqual(self.room("plan", "rm", "P2", "--user")[0], 0)
         self.assertEqual(self.room("plan", "row", "P1", "rm", "2", "--user")[0], 0)
         self.assertEqual(self.room("plan", "row", "P1", "rm", "1", "--user")[0], 0)

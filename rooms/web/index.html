@@ -195,7 +195,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   border-left: 3px solid var(--st, var(--line)); border-radius: 8px; padding: 8px 10px; cursor: grab; user-select: none; touch-action: none;
   box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .plan-card:hover { border-color: var(--accent); border-left-color: var(--st, var(--accent)); }
-.plan-card.dragging { cursor: grabbing; z-index: 5; box-shadow: 0 10px 28px rgba(0,0,0,.5); opacity: .95; }
+.plan-card.dragging { cursor: grabbing; z-index: 100 !important; box-shadow: 0 10px 28px rgba(0,0,0,.5); opacity: .95; }
 .plan-cols .plan-card { position: relative; width: auto; margin-bottom: 8px; }
 .plan-card .phead { display: flex; align-items: flex-start; gap: 6px; }
 .plan-card .ptitle { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; word-break: break-word; }
@@ -218,6 +218,38 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .plan-card .prow .pgo { font-size: 10.5px; padding: 0 6px; }
 .plan-card .pmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
 .plan-card .psent { color: var(--accent); font-size: 10.5px; margin-top: 2px; }
+/* 收合：只剩一行（收合狀態記在這台瀏覽器） */
+.plan-card .pfold { flex-shrink: 0; font-size: 10px; line-height: 16px; padding: 0 3px; margin-top: 1px; border-color: transparent; background: transparent; color: var(--dim); cursor: pointer; }
+.plan-card .pfold:hover { color: var(--text); border-color: var(--line); }
+.plan-card.folded { padding: 5px 10px 5px 8px; }
+.plan-card.folded .phead { align-items: center; }
+.plan-card.folded .pfold { margin-top: 0; }
+.plan-card.folded { width: max-content; min-width: 270px; max-width: 480px; }
+.plan-cols .plan-card.folded { width: auto; min-width: 0; max-width: none; }
+.plan-card.folded .ptitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; min-width: 4em; }
+.plan-card.folded .pranks { margin-top: 0; flex-wrap: nowrap; flex-shrink: 0; }
+.plan-card .ptally { font-size: 10.5px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.plan-card .ptally.all { color: var(--ok); }
+.plan-card .pwaits { font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; white-space: nowrap; flex-shrink: 0; border: 1px solid rgba(240,180,80,.5); color: var(--warn); }
+.plan-card .pwaits.freed { border-color: rgba(120,200,140,.55); color: var(--ok); }
+/* 疊卡：接在別張後面（在等它） */
+.plan-card .pwait { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 5px; font-size: 11px; color: var(--warn); }
+.plan-card .pwait.freed { color: var(--ok); }
+.plan-card .pwait span { flex: 1; min-width: 0; }
+.plan-card .pwait button { font-size: 10.5px; line-height: 16px; padding: 0 7px; border-radius: 8px; cursor: pointer; }
+.plan-card .ppeek { display: none; }
+.plan-card.behind { overflow: hidden; cursor: pointer; padding: 0; }
+.plan-card.behind > * { visibility: hidden; pointer-events: none; }
+.plan-card.behind > .ppeek { display: block; visibility: visible; position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box;
+  padding: 0 10px; line-height: 26px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.plan-card.behind:hover > .ppeek { color: var(--text); }
+.plan-card.behind:hover { border-color: var(--accent); border-left-color: var(--st, var(--accent)); }
+.plan-card.lifted { z-index: 100 !important; }
+.plan-card.drop-target { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.plan-drophint { position: absolute; z-index: 101; transform: translateY(calc(-100% - 6px)); background: var(--accent); color: #0b1220; font-size: 12px; font-weight: 600;
+  padding: 2px 8px; border-radius: 6px; white-space: nowrap; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
+.plan-cols .plan-card.pafter { margin-left: calc(var(--depth, 1) * 16px); }
+.plan-cols .plan-card.pafter::before { content: "⤷"; position: absolute; left: -14px; top: 6px; color: var(--warn); font-size: 12px; }
 .plan-menu { position: fixed; z-index: 60; min-width: 200px; max-width: 320px; max-height: 50vh; overflow: auto; background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; }
 .plan-menu .pm-head { font-size: 12px; color: var(--dim); padding: 2px 6px 6px; }
@@ -2389,9 +2421,48 @@ function boardView(host) {
         text: `${groupLabel(g)} #${n} ▾` }, (e, b) => rankMenu(b, c.id, g));
     }));
   }
+  // 收合：記在這台瀏覽器（看板是共用的，誰收起哪張是自己的習慣，不進核心）
+  const isFolded = id => !!store.get("boardFolded", {})[id];
+  function toggleFold(id) {
+    const live = new Set(plan.cards.map(c => c.id)), f = {};
+    for (const k of Object.keys(store.get("boardFolded", {}))) if (live.has(k)) f[k] = 1;      // 刪掉的卡順手清掉
+    if (f[id]) delete f[id]; else f[id] = 1;
+    store.set("boardFolded", f);
+    draw();
+  }
+  function tally(c) {
+    const rows = c.rows || [], done = rows.filter(r => r.status === "done").length;
+    return el("span", { class: "ptally" + (rows.length && done === rows.length ? " all" : ""), "data-cardtally": c.id,
+      text: rows.length ? `${done}/${rows.length} 已結案` : "沒有列" });
+  }
+  const waitText = c => `接在 ${c.after}${c.after_title ? "「" + c.after_title + "」" : " "}後面（等 ${c.after}）`;
+  // 在等哪張（拆開）、前面那張結案了（知道了＝清掉提醒）
+  function waitBar(c) {
+    if (c.after) return el("div", { class: "pwait", "data-cardwait": c.id }, el("span", { text: "⤷ " + waitText(c) }),
+      tap("button", { "data-cardunstack": c.id, title: "不再接在後面：拆開成獨立的一張", text: "拆開" }, () => unstack(c)));
+    if (c.freed) return el("div", { class: "pwait freed", "data-cardfreed": c.id }, el("span", { text: `✓ ${c.freed.after} 已結案，可以動了` }),
+      tap("button", { "data-cardfreedok": c.id, title: "清掉這個提醒（狀態改了也會自己消失）", text: "知道了" }, () => setCard(c.id, { after: "" })));
+    return null;
+  }
+  // 拆開：畫布上把它放到那一疊的右邊（不然會回到接上之前的舊位置，可能剛好壓在別張上）
+  function unstack(c) {
+    const n = world && world.querySelector(`[data-card="${c.id}"]`), base = n && world.querySelector(`[data-stack="${n.dataset.stack}"]`);
+    if (!n || !base) return setCard(c.id, { after: "" });
+    const right = Math.max(...[...world.querySelectorAll(`[data-stack="${n.dataset.stack}"]`)].map(e => e.offsetLeft + e.offsetWidth));
+    delete flipped[n.dataset.stack];
+    setCard(c.id, { after: "", pos: { x: right + 24, y: base.offsetTop } });
+  }
   function cardEl(c, focus) {
     const chip = tap("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下換下一個狀態",
       text: PLAN_LABEL[c.status] || c.status }, () => setCard(c.id, { status: nextStatus(c.status) }));
+    const folded = isFolded(c.id);
+    const fold = tap("button", { class: "pfold", "data-cardfold": c.id, title: folded ? "展開" : "收合成一行", text: folded ? "▶" : "▼" }, () => toggleFold(c.id));
+    const peek = el("div", { class: "ppeek", "data-cardpeek": c.id, title: "點一下翻到前面看", text: `${c.id} ${c.title}${c.after ? `・等 ${c.after}` : ""}` });
+    if (folded) return el("div", { class: "plan-card folded st-" + c.status, "data-card": c.id, "data-group": focus || "" },
+      el("div", { class: "phead" }, fold, el("b", { class: "ptitle", title: c.title, text: c.title }), rankChips(c, focus),
+        c.after ? el("span", { class: "pwaits", "data-cardwait": c.id, title: waitText(c), text: `等 ${c.after}` }) : null,
+        !c.after && c.freed ? el("span", { class: "pwaits freed", "data-cardfreed": c.id, title: `${c.freed.after} 已結案`, text: "可以動了" }) : null,
+        tally(c), chip), peek);
     const rows = (c.rows || []).map((r, i) => {
       const n = i + 1, key = `${c.id}:${n}`;
       return el("li", { class: "prow", "data-row": key },
@@ -2410,14 +2481,16 @@ function boardView(host) {
     const tags = (c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + roomName(r) }))
       : [el("span", { class: "ptag none", text: "還沒有房間" })];
     return el("div", { class: "plan-card st-" + c.status, "data-card": c.id, "data-group": focus || "" },
-      el("div", { class: "phead" }, el("b", { class: "ptitle", text: c.title }), chip),
+      el("div", { class: "phead" }, fold, el("b", { class: "ptitle", text: c.title }), chip),
       rankChips(c, focus),
+      waitBar(c),
       el("div", { class: "pbar" },
         tap("div", { class: "ptags", "data-cardrooms": c.id, role: "button", tabindex: "0", title: "點一下改連到哪幾間房" }, (e, b) => roomMenu(b, c.id, 0), ...tags),
         tap("button", { class: "pgo", "data-cardstart": c.id, title: "開始做整張卡：送到它連的房間", text: "▶ 開始做" }, () => start(c.id, 0))),
       rows.length ? el("ul", { class: "prows" }, ...rows) : null,
       el("div", { class: "pby", text: `${c.id}${c.by ? `・${c.by} ${when(c.at)}` : ""}` }),
-      last ? el("div", { class: "psent", "data-cardsent": c.id, title: (c.sent || []).map(sentText).join("\n"), text: sentText(last) }) : null);
+      last ? el("div", { class: "psent", "data-cardsent": c.id, title: (c.sent || []).map(sentText).join("\n"), text: sentText(last) }) : null,
+      peek);
   }
   function sentText(x) { return `已送出：${x.room} ${when(x.at)}${x.row ? `（第 ${x.row} 列）` : ""}`; }
   function draw() {
@@ -2433,29 +2506,103 @@ function boardView(host) {
     sizer.append(world);
     stage.append(sizer);
     if (!shown().length) world.append(el("div", { class: "plan-empty", text: archive ? "還沒有已結案的卡。" : "看板還是空的：在記事本寫下要做的事，看板管理者會整理成卡片。" }));
+    // 一疊一疊畫：最前面是被等的那張（疊的底），接在它後面的往右下錯開、只露出一條邊和標題；整疊的位置是底那張的 pos
     const placed = [], loose = [];
-    for (const c of shown()) {
-      const n = cardEl(c);
-      world.append(n);
-      if (c.pos) { n.style.left = c.pos.x + "px"; n.style.top = c.pos.y + "px"; placed.push(n); } else loose.push(n);
-      grab(n, c);
+    for (const st of stacks()) {
+      const front = st.members.find(c => c.id === flipped[st.root.id]) || st.root;
+      st.order = [front, ...st.members.filter(c => c !== front)];
+      st.els = st.order.map((c, k) => {
+        const n = cardEl(c);
+        if (k) n.classList.add("behind");
+        n.dataset.stack = st.root.id;
+        world.append(n);
+        return n;
+      });
+      st.order.forEach((c, k) => grab(st.els[k], c, null, st));
+      (st.root.pos ? placed : loose).push(st);
     }
-    // 沒有位置的新卡：一張一張找空的地方（從左上往右、往下掃），只畫不存，拖過才存。量的都是縮放前的座標
-    const rect = n => ({ x: n.offsetLeft, y: n.offsetTop, w: n.offsetWidth, h: n.offsetHeight });
-    const boxes = placed.map(rect), gap = 16, width = Math.max(stage.clientWidth / zoom - 24, 300);
-    for (const n of loose) {
-      const w = n.offsetWidth, h = n.offsetHeight;
+    for (const st of placed) layStack(st, st.root.pos.x, st.root.pos.y);
+    // 沒有位置的新卡：一疊一疊找空的地方（從左上往右、往下掃），只畫不存，拖過才存。量的都是縮放前的座標
+    const boxes = placed.map(stackBox), gap = 16, width = Math.max(stage.clientWidth / zoom - 24, 300);
+    for (const st of loose) {
+      layStack(st, 0, 0);
+      const { w, h } = stackBox(st);
       let at = null;
       for (let y = 16; !at && y < 20000; y += 24)
         for (let x = 16; x + w <= Math.max(width, w + 32); x += 24)
           if (!boxes.some(b => x < b.x + b.w + gap && x + w + gap > b.x && y < b.y + b.h + gap && y + h + gap > b.y)) { at = { x, y }; break; }
-      n.style.left = at.x + "px"; n.style.top = at.y + "px";
+      layStack(st, at.x, at.y);
       boxes.push({ x: at.x, y: at.y, w, h });
     }
     fit();
     // 第一次打開：捲到留白後面，卡片從左上角開始；之後重畫照原本捲到哪
     if (!opened) { opened = true; [stage.scrollLeft, stage.scrollTop] = [PAD * zoom - 12, PAD * zoom - 12]; }
     else [stage.scrollLeft, stage.scrollTop] = keep;
+  }
+  // 疊卡：card.after＝在等哪張。同一疊＝被等的那張（底）加上所有直接、間接接在它後面的卡（照卡號、深度優先）。
+  // 被等的那張不在畫面上（已結案、或看的是已結案）時，自己就是底。
+  const STACK_DX = 12, STACK_DY = 26;
+  let flipped = {};          // 底的卡號 → 翻到前面看的那張（只在這次打開時有效，不存）
+  function stacks() {
+    const list = shown(), ids = new Set(list.map(c => c.id)), kids = {}, seen = new Set(), out = [];
+    const byId = (x, y) => x.id.slice(1) - y.id.slice(1);
+    for (const c of list) if (c.after && c.after !== c.id && ids.has(c.after)) (kids[c.after] = kids[c.after] || []).push(c);
+    const walk = (c, into) => { if (seen.has(c.id)) return; seen.add(c.id); into.push(c); (kids[c.id] || []).sort(byId).forEach(k => walk(k, into)); };
+    const roots = list.filter(c => !(c.after && ids.has(c.after)));
+    for (const c of [...roots, ...list]) if (!seen.has(c.id)) { const members = []; walk(c, members); out.push({ root: c, members }); }   // 後面那一輪：萬一資料接成環也畫得出來
+    return out;
+  }
+  // 這張卡和直接、間接接在它後面的卡（拖它去接別張時，不能接到這些上面：會成環）
+  function subtree(id) {
+    const out = new Set([id]);
+    for (let grew = true; grew;) { grew = false; for (const c of plan.cards) if (c.after && out.has(c.after) && !out.has(c.id)) { out.add(c.id); grew = true; } }
+    return out;
+  }
+  function layStack(st, x, y) {
+    const h = st.els[0].offsetHeight, w = st.els[0].offsetWidth, n = st.els.length;
+    st.els.forEach((e, k) => {
+      e.style.left = x + k * STACK_DX + "px"; e.style.top = y + k * STACK_DY + "px"; e.style.zIndex = n - k + 1;
+      e.style.height = k ? h + "px" : ""; e.style.width = k ? w + "px" : "";      // 背後的卡跟最前面那張一樣大（收合的卡比較寬）
+    });
+  }
+  function stackBox(st) {
+    const f = st.els[0], k = st.els.length - 1;
+    return { x: f.offsetLeft, y: f.offsetTop, w: f.offsetWidth + k * STACK_DX, h: f.offsetHeight + k * STACK_DY };
+  }
+  function flip(st, c) {
+    if (c === st.root) delete flipped[st.root.id]; else flipped[st.root.id] = c.id;
+    draw();
+  }
+  // 拖到別張卡上：停一下（DWELL）才出現「放開：接在 P2 後面」的提示，有提示時放開才接上；路過不算，避免誤接
+  const DWELL = 450;
+  function dropTarget(d, x, y) {
+    const skip = subtree(d.c.id);
+    for (const e of document.elementsFromPoint(x, y)) {
+      const n = e.closest && e.closest(".plan-card");
+      if (!n || d.moving.includes(n) || !world || !world.contains(n)) continue;
+      const id = n.dataset.card;
+      return skip.has(id) || id === d.c.after ? null : n;
+    }
+    return null;
+  }
+  function aim(d, n) {
+    if (d.aim === n) return;
+    clearTimeout(d.timer);
+    clearAim(d);
+    d.aim = n;
+    if (n) d.timer = setTimeout(() => {
+      if (drag !== d || d.aim !== n) return;
+      d.armed = n;
+      n.classList.add("drop-target");
+      d.hint = el("div", { class: "plan-drophint", "data-drophint": n.dataset.card, text: `放開：${d.c.id} 接在 ${n.dataset.card} 後面（等 ${n.dataset.card}）` });
+      d.hint.style.left = n.offsetLeft + "px"; d.hint.style.top = n.offsetTop + "px";
+      world.append(d.hint);
+    }, DWELL);
+  }
+  function clearAim(d) {
+    if (d.armed) d.armed.classList.remove("drop-target");
+    if (d.hint) d.hint.remove();
+    d.armed = d.hint = null;
   }
   // 畫布大小：world 用縮放前的座標，外面的 sizer 照縮放後的大小撐開捲軸
   function fit() {
@@ -2523,6 +2670,14 @@ function boardView(host) {
     return PLAN_ST.filter(st => archive ? st === "done" : st !== "done").map(st => [st, PLAN_LABEL[st],
       shown().filter(c => c.status === st).sort((x, y) => best(x) - best(y) || x.id.slice(1) - y.id.slice(1)).map(c => [c, null])]);
   }
+  // 分欄：同一欄裡，接在後面的卡縮排排在它等的那張下方（等的那張在別欄就照原本的位置，卡上寫等誰）
+  function nest(mine) {
+    const here = new Set(mine.map(([c]) => c.id)), kids = {}, top = [], seen = new Set(), out = [];
+    for (const e of mine) { const a = e[0].after; if (a && a !== e[0].id && here.has(a)) (kids[a] = kids[a] || []).push(e); else top.push(e); }
+    const walk = (e, depth) => { const k = e[0].id + ":" + e[1]; if (seen.has(k)) return; seen.add(k); out.push([e[0], e[1], depth]); (kids[e[0].id] || []).forEach(x => walk(x, depth + 1)); };
+    [...top, ...mine].forEach(e => walk(e, 0));
+    return out;
+  }
   function drawCols() {
     const list = columns();
     const cols = el("div", { class: "plan-cols by-" + group(), "data-cols": group(), style: `--ncol: ${Math.max(list.length, 1)}` });
@@ -2532,7 +2687,11 @@ function boardView(host) {
       const col = el("div", { class: "plan-col" + (group() === "status" ? " st-" + key : ""), "data-col": key },
         el("div", { class: "pcolh" }, group() === "status" ? el("span", { class: "pdot st-" + key }) : null,
           el("b", { text: title }), el("small", { text: String(mine.length) })));
-      for (const [c, g] of mine) { const n = cardEl(c, g); col.append(n); grab(n, c, g); }
+      for (const [c, g, depth] of nest(mine)) {
+        const n = cardEl(c, g);
+        if (depth) { n.classList.add("pafter"); n.style.setProperty("--depth", depth); }
+        col.append(n); grab(n, c, g);
+      }
       cols.append(col);
     }
   }
@@ -2550,39 +2709,54 @@ function boardView(host) {
     if (to === PLAN_GLOBAL && next.length) return toast(`${c.id} 還連著 ${next.join("、")}，從 ${from} 拿掉就好；要變成沒有房間，先拿掉其他房`), draw();
     setCard(c.id, { rooms: next, rank: at, rank_room: to });
   }
-  function grab(n, c, from) {
+  // 畫布上的疊卡：拖底那張＝整疊一起走；拖接在後面的那張＝只拿起它（拖到別張上停一下放開＝改接那張，放在空白處會彈回去，拆開用卡上的按鈕）
+  function grab(n, c, from, st) {
     n.addEventListener("pointerdown", e => {
       if (e.button !== 0) return;
       e.preventDefault();
       const cols = mode() === "cols";
-      drag = { n, c, sx: e.clientX, sy: e.clientY, x: n.offsetLeft, y: n.offsetTop, moved: false, cols };
+      const moving = !st ? [n] : c === st.root ? st.els : [n];
+      drag = { n, c, st, sx: e.clientX, sy: e.clientY, x: n.offsetLeft, y: n.offsetTop, moved: false, cols, moving,
+               starts: moving.map(m => [m.offsetLeft, m.offsetTop]), aim: null, armed: null };
       n.setPointerCapture(e.pointerId);
     });
     n.addEventListener("pointermove", e => {
       if (!drag || drag.n !== n) return;
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-      if (!drag.moved) { drag.moved = true; n.classList.add("dragging"); }
+      if (!drag.moved) { drag.moved = true; n.classList.add("dragging"); drag.moving.forEach(m => m !== n && m.classList.add("lifted")); }
       if (drag.cols) {
         n.style.transform = `translate(${dx}px, ${dy}px)`;
         const hit = colAt(e.clientX, e.clientY);
         stage.querySelectorAll(".plan-col").forEach(col => col.classList.toggle("over", col === hit));
       } else {
         // 滑鼠移動的是螢幕上的距離，卡的位置是縮放前的座標：要除回去，放大時卡才會跟著游標
-        n.style.left = Math.max(0, drag.x + dx / zoom) + "px"; n.style.top = Math.max(0, drag.y + dy / zoom) + "px";
+        const mx = Math.max(-drag.starts[0][0], dx / zoom), my = Math.max(-drag.starts[0][1], dy / zoom);
+        drag.moving.forEach((m, i) => { m.style.left = drag.starts[i][0] + mx + "px"; m.style.top = drag.starts[i][1] + my + "px"; });
+        aim(drag, dropTarget(drag, e.clientX, e.clientY));
       }
     });
     const end = e => {
       if (!drag || drag.n !== n) return;
       const d = drag; drag = null;
       n.classList.remove("dragging");
-      if (!d.moved) return;
+      d.moving.forEach(m => m.classList.remove("lifted"));
+      clearTimeout(d.timer);
+      const armed = d.armed;
+      clearAim(d);
+      if (!d.moved) { if (d.st && n.classList.contains("behind")) flip(d.st, c); return; }      // 點露出的邊：翻到前面看
+      if (!d.cols && armed && dropTarget(d, e.clientX, e.clientY) === armed) return setCard(c.id, { after: armed.dataset.card });
+      if (!d.cols && d.st && c !== d.st.root) { toast(`${c.id} 還接在 ${c.after} 後面：要拆開按卡上的「拆開」；要改接別張，拖到那張上停一下再放開`); return draw(); }
       if (d.cols) {
         const hit = colAt(e.clientX, e.clientY);
         n.style.transform = "";
         stage.querySelectorAll(".plan-col.over").forEach(col => col.classList.remove("over"));
         if (hit) dropCols(c, from, hit, e.clientY);
-      } else { fit(); setCard(c.id, { pos: { x: n.offsetLeft, y: n.offsetTop } }); }
+      } else {
+        fit();
+        const base = d.st ? d.st.els[0] : n;          // 整疊的位置記在底那張（拖的是翻到後面的底，也是記最前面那張的位置）
+        setCard((d.st ? d.st.root : c).id, { pos: { x: base.offsetLeft, y: base.offsetTop } });
+      }
     };
     n.addEventListener("pointerup", end);
     n.addEventListener("pointercancel", end);

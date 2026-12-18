@@ -165,7 +165,7 @@ def make_handler(core, remote=False):
             if m and method == "POST":
                 card, sub, row, row_sub = m.groups()
                 if sub is None:
-                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos", "rank", "rank_room"))
+                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos", "rank", "rank_room", "after"))
                 if sub == "delete" and row is None:
                     return core.plan_remove(actor, card)
                 if sub == "rows" and row is None:
