@@ -25,9 +25,12 @@ class StripTest(unittest.TestCase):
         os.utime(self.path, (old, old))
         self.p = mock.patch.object(cr, "STATE_DIR", self.state)
         self.p.start()
+        self.env = mock.patch.dict(os.environ, {"ROOMS_CLEAR_SESSION_OWNER": "1"})   # 刪除預設關，這組測試明確打開
+        self.env.start()
 
     def tearDown(self):
         self.p.stop()
+        self.env.stop()
 
     def test_idle_closed_conversation_loses_only_owner_lines_and_keeps_its_time(self):
         before = os.stat(self.path).st_mtime_ns
@@ -186,3 +189,75 @@ class RemoteControlMemoryTest(unittest.TestCase):
             os.remove(os.path.join(tmp, "state", cr.RC_FILE))
             self.assertTrue(cr.had_remote_control("s-rc"))
             self.assertFalse(cr.had_remote_control("s-plain"))
+
+
+def _account(folder, acc, org):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, ".claude.json"), "w") as fh:
+        json.dump({"oauthAccount": {"accountUuid": acc, "organizationUuid": org}}, fh)
+
+
+class ClaimTest(unittest.TestCase):
+    """換帳號接回：不刪帳號紀錄，開視窗前改寫成這次要開的帳號。"""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.main = os.path.join(self.tmp, ".claude")
+        self.second = os.path.join(self.tmp, ".claude-two")
+        _account(self.tmp, "main-acc", "main-org")            # 預設的 ~/.claude 把設定放在家目錄
+        os.makedirs(self.main)
+        _account(self.second, "two-acc", "two-org")
+        self.path = os.path.join(self.tmp, "s1.jsonl")
+        with open(self.path, "w") as fh:
+            fh.write(TALK + OWNER.replace("aaaa", "two-acc") + TALK + BRIDGE.replace("aaaa", "two-acc") + TALK)
+        old = time.time() - 3600
+        os.utime(self.path, (old, old))
+        self.env = mock.patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        os.environ.pop("ROOMS_ACCOUNT_SWITCH", None)
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_reads_each_folders_account(self):
+        self.assertEqual(cr.account_of(self.main), ("main-acc", "main-org"))
+        self.assertEqual(cr.account_of(self.second), ("two-acc", "two-org"))
+
+    def test_every_owner_line_becomes_the_opening_account_and_nothing_is_removed(self):
+        self.assertEqual(cr.claim(self.path, self.main, [self.main, self.second]), 2)
+        lines = open(self.path).read().splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(json.loads(lines[1])["accountUuid"], "main-acc")
+        self.assertEqual(json.loads(lines[3])["ownerAccountUuid"], "main-acc")
+        self.assertEqual(json.loads(lines[3])["bridgeSessionId"], "cse_1")
+        self.assertEqual(lines[0], TALK.strip())
+        self.assertLess(os.path.getmtime(self.path), time.time() - 3000)        # 不改修改時間
+
+    def test_one_account_leaves_records_alone_unless_forced(self):
+        self.assertEqual(cr.claim(self.path, self.main, [self.main]), 0)
+        self.assertIn("two-acc", open(self.path).read())
+        with mock.patch.dict(os.environ, {"ROOMS_ACCOUNT_SWITCH": "1"}):
+            self.assertEqual(cr.claim(self.path, self.main, [self.main]), 2)
+        with mock.patch.dict(os.environ, {"ROOMS_ACCOUNT_SWITCH": "0"}):
+            self.assertEqual(cr.claim(self.path, self.second, [self.main, self.second]), 0)
+
+
+class RepairTest(unittest.TestCase):
+    def test_puts_lines_back_and_drops_the_blank_remote_control_link(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "s1.jsonl")
+        with open(path, "w") as fh:
+            fh.write(TALK + OWNER + TALK + BRIDGE + TALK)
+        old = time.time() - 3600
+        os.utime(path, (old, old))
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")), \
+                mock.patch.dict(os.environ, {"ROOMS_CLEAR_SESSION_OWNER": "1"}):
+            self.assertEqual(cr.strip_file(path, lambda s: False), 2)
+            # 清空後接回：Claude Code 寫下「手機不顯示舊訊息」，並開了一個新的 RC 連線 cse_2
+            note = '{"type":"system","subtype":"informational","content":"Remote Control doesn\u2019t show this conversation\u2019s earlier messages on your other devices"}\n'
+            with open(path, "a") as fh:
+                fh.write(note + BRIDGE.replace("cse_1", "cse_2") + TALK)
+            self.assertEqual(cr.repair(path), (2, 1))
+        text = open(path).read()
+        self.assertIn("session-owner", text)
+        self.assertIn("cse_1", text)
+        self.assertNotIn("cse_2", text)

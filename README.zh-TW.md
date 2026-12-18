@@ -95,7 +95,7 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 
 #### 轉送程式順便處理的 Claude Code 紀錄
 
-- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。對話檔在本機，換帳號是你自己的選擇，所以轉送程式在對話沒有程式開著、閒置 10 秒後，把這兩種紀錄拿掉，對話內容一行都不動、修改時間照舊。拿掉的行連同行號存在 `~/.local/state/agent-rooms/owner-strip/`（7 天），`rooms.claude_records.restore` 可以照原位插回去。要保留這道檢查（例如其中一個帳號是公司的）就設 `ROOMS_CLEAR_SESSION_OWNER=0`。
+- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。房間幫你開視窗接回時，會先把這些紀錄裡的帳號改成這次要開的帳號，一行都不刪：電腦上不擋，Remote Control 也照樣看得到接回之前的紀錄。只在這台有兩個以上的 Claude 帳號時才做；`ROOMS_ACCOUNT_SWITCH=1` 強制打開、`=0` 關掉（例如其中一個帳號是公司的，想留著這道檢查）。舊版會直接刪掉這些紀錄，結果 Remote Control 不再顯示舊訊息，所以刪除改成預設關閉（`ROOMS_CLEAR_SESSION_OWNER=1` 才會刪）；被刪過的對話用 `rooms.claude_records.repair` 從備份放回去。
 - **Codex 兩個帳號看得到彼此的對話**：Codex 從 2026-09-26 起在對話清單記下每個對話是哪個帳號開的，resume 選單只列目前帳號開的；兩個帳號共用同一份清單（`config.toml` 的 `sqlite_home`）時就變成各看各的。轉送程式每 5 秒把建立者帳號清空，清掉的值記在 `~/.local/state/agent-rooms/codex-creators.jsonl`，`rooms.claude_records.restore_codex_creators` 可以寫回。對話檔開頭的 session_meta 也記著帳號（`account_scoped` 等三個欄位），選單也看這個，所以沒有程式開著的對話檔也會拿掉這三個欄位，原本那行存在 `codex-meta-backup/`。`ROOMS_CLEAR_CODEX_CREATOR=0` 關掉。
 - **默默改掉的東西會告訴你**：每 10 分鐘看一次新寫進紀錄的部分，Claude Code 拿掉主對話的工具、加了內建子代理、出現沒看過的紀錄種類、開始用新版本時，在維修的專屬管道發一則（標明是自動偵測）。第一次跑只建基準，之後同一件只報一次。
 

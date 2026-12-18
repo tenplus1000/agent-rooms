@@ -759,6 +759,14 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     prompt=None：只接回對話、不送任何話（使用者在房間頁面按「開視窗」，要自己接著打）。"""
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
+    # 換帳號接回：先把紀錄裡的帳號改成這次要開的帳號，電腦上不擋、Remote Control 的舊紀錄也照樣看得到
+    from rooms import claude_records
+    found = claude_transcript_path(session)
+    if found:
+        try:
+            claude_records.claim(found[0], home or CLAUDE_HOME, claude_homes())
+        except OSError as error:
+            log(session, "改寫帳號紀錄失敗", error)
     script = os.path.join(state, f"reopen-{session}.sh")
     args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
         + (["--remote-control"] if had_remote_control(session) else []) + ([prompt] if prompt else [])

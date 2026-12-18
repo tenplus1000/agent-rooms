@@ -4,7 +4,7 @@
    的還有 bridge-session。之後用另一個帳號 resume，它讀到這些就擋下來，只給「離開／換登入／複製一份」。
    對話檔在本機、兩個帳號共用同一個 projects 資料夾，換帳號是使用者自己的選擇，所以對話沒人開著、閒置一陣子之後
    就把這兩種紀錄拿掉，下次用哪個帳號開都能接著用。拿掉的行連同行號存起來（保留 7 天），要還原照行號插回去。
-   ROOMS_CLEAR_SESSION_OWNER=0 關掉（例如其中一個帳號是公司的，想留著這道檢查）。
+   預設關閉（ROOMS_CLEAR_SESSION_OWNER=1 才刪）：刪掉後 Remote Control 不再顯示接回之前的紀錄，改用下面的 claim 在接回前改寫帳號。
 
 2. 默默改掉的東西（回報）：工具被拿掉（deferred_tools_delta 的 removedNames）、內建子代理加進來
    （agent_listing_delta 的 builtInTypes）、紀錄裡出現沒看過的紀錄種類、新的版本號。第一次掃當基準不回報，
@@ -32,7 +32,7 @@ VERSION = re.compile(rb'"version":\s*"(\d+\.\d+\.\d+)"')
 
 
 def enabled():
-    return os.environ.get("ROOMS_CLEAR_SESSION_OWNER", "1").strip().lower() not in ("0", "off", "false", "no")
+    return os.environ.get("ROOMS_CLEAR_SESSION_OWNER", "0").strip().lower() in ("1", "on", "true", "yes")
 
 
 def files(homes):
@@ -109,6 +109,114 @@ def strip_file(path, is_open, now=None):
         except OSError:
             pass
         return None
+
+
+# ── 1b. 換帳號接回：開視窗前把帳號紀錄改成這次要用的帳號 ─────────────────
+# 刪掉帳號紀錄雖然不再擋，但 Claude Code 也證明不了舊訊息屬於誰：之後開 Remote Control 會新開一個連線，
+# 手機上不顯示接回之前的紀錄。改成在接回前，把每一行的帳號欄位都寫成這次要開的帳號，一行都不刪，
+# 它看到的就是同一個帳號從頭用到尾，電腦上不擋、手機上紀錄也在（2026-12-18 拿補助主持實測過）。
+OWNER_FIELDS = (("accountUuid", "organizationUuid"), ("ownerAccountUuid", "ownerOrganizationUuid"))
+BLANK_RC_NOTE = "earlier messages on your other devices"
+
+
+def account_of(home):
+    """這個帳號資料夾登入的是哪個帳號：(accountUuid, organizationUuid)；讀不到回 None。
+    用 CLAUDE_CONFIG_DIR 的帳號，設定在那個資料夾裡的 .claude.json；預設的 ~/.claude 放在家目錄的 ~/.claude.json。"""
+    home = home.rstrip("/")
+    places = [os.path.join(home, ".claude.json")]
+    if os.path.basename(home) == ".claude":
+        places.append(os.path.join(os.path.dirname(home), ".claude.json"))
+    for path in places:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                acct = json.load(fh).get("oauthAccount") or {}
+        except (OSError, ValueError):
+            continue
+        if acct.get("accountUuid"):
+            return acct["accountUuid"], acct.get("organizationUuid") or ""
+    return None
+
+
+def switch_enabled(homes):
+    """ROOMS_ACCOUNT_SWITCH=1／0 強制開關；沒設就看這台有沒有兩個以上的 Claude 帳號（只有一個時用不到，也就不動紀錄）。"""
+    forced = os.environ.get("ROOMS_ACCOUNT_SWITCH", "").strip().lower()
+    if forced in ("1", "on", "true", "yes"):
+        return True
+    if forced in ("0", "off", "false", "no"):
+        return False
+    return len({a[0] for a in (account_of(h) for h in homes) if a}) >= 2
+
+
+def claim(path, home, homes=None):
+    """把這個對話檔裡的帳號紀錄改成 home 登入的帳號。回改了幾行（沒開、讀不到帳號回 0）。不改修改時間。"""
+    if not switch_enabled(homes or [home]):
+        return 0
+    acct = account_of(home)
+    if not acct:
+        return 0
+    st = os.stat(path)
+    out, changed = [], 0
+    with open(path, "rb") as fh:
+        for line in fh:
+            if line.startswith(STRIP_PREFIXES):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    out.append(line)
+                    continue
+                before = dict(row)
+                for acc_key, org_key in OWNER_FIELDS:
+                    if acc_key in row:
+                        row[acc_key] = acct[0]
+                    if org_key in row:
+                        row[org_key] = acct[1]
+                if row != before:
+                    line = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                    changed += 1
+            out.append(line)
+    if changed:
+        tmp = path + ".claim.tmp"
+        with open(tmp, "wb") as fh:
+            fh.writelines(out)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.replace(tmp, path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return changed
+
+
+def repair(path):
+    """修回之前被刪過帳號紀錄的對話：照時間倒著放回備份的那幾行，再拿掉「被清空之後才新開的」RC 連線
+    （它開的時候證明不了舊訊息屬於誰，手機上一直是空的；拿掉後接回會用回清空前的那個連線）。回 (放回幾行, 拿掉幾行)。"""
+    name = os.path.basename(path)
+    backups = sorted(glob.glob(os.path.join(STATE_DIR, "owner-strip", name + ".*.removed.json")), reverse=True)
+    put = 0
+    for b in backups:
+        with open(b, encoding="utf-8") as fh:
+            put += len(json.load(fh)["removed"])
+        restore(b)
+        os.replace(b, b + ".restored")
+    st = os.stat(path)
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    note = next((i for i, l in enumerate(lines) if BLANK_RC_NOTE in l and '"informational"' in l), None)
+    if note is None:
+        return put, 0
+    first = {}
+    for i, l in enumerate(lines):
+        if l.startswith('{"type":"bridge-session"'):
+            try:
+                first.setdefault(json.loads(l)["bridgeSessionId"], i)
+            except (ValueError, KeyError):
+                pass
+    blank = {b for b, i in first.items() if i > note}
+    keep = [l for l in lines if not (l.startswith('{"type":"bridge-session"') and json.loads(l).get("bridgeSessionId") in blank)]
+    if len(keep) != len(lines):
+        tmp = path + ".repair.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.writelines(keep)
+        os.replace(tmp, path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return put, len(lines) - len(keep)
 
 
 # bridge-session 行也是「開過 Remote Control」的唯一痕跡：轉送程式重開視窗時照它決定要不要帶
