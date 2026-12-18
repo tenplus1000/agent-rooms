@@ -4,7 +4,7 @@
    的還有 bridge-session。之後用另一個帳號 resume，它讀到這些就擋下來，只給「離開／換登入／複製一份」。
    對話檔在本機、兩個帳號共用同一個 projects 資料夾，換帳號是使用者自己的選擇，所以對話沒人開著、閒置一陣子之後
    就把這兩種紀錄拿掉，下次用哪個帳號開都能接著用。拿掉的行連同行號存起來（保留 7 天），要還原照行號插回去。
-   預設關閉（ROOMS_CLEAR_SESSION_OWNER=1 才刪）：刪掉後 Remote Control 不再顯示接回之前的紀錄，改用下面的 claim 在接回前改寫帳號。
+   預設關閉（ROOMS_CLEAR_SESSION_OWNER=1 才刪）：刪掉後 Remote Control 不再顯示接回之前的紀錄，改用下面的 prepare／claim 在接回前原地改寫帳號。
 
 2. 默默改掉的東西（回報）：工具被拿掉（deferred_tools_delta 的 removedNames）、內建子代理加進來
    （agent_listing_delta 的 builtInTypes）、紀錄裡出現沒看過的紀錄種類、新的版本號。第一次掃當基準不回報，
@@ -147,41 +147,173 @@ def switch_enabled(homes):
     return len({a[0] for a in (account_of(h) for h in homes) if a}) >= 2
 
 
+# ── 1c. 一次讀過對話檔：帳號欄位在哪、最後是哪個帳號、Remote Control 最後是開是關 ─────────────
+# 對話檔可以到幾百 MB，整份讀進來再寫回會塞滿檔案快取、把記憶體切碎（小記憶體的 WSL 會因此連不進去）。
+# 帳號 UUID 改前改後一樣長，所以只要找出那幾個欄位的位元組位置，原地覆蓋就好：逐塊讀、不留快取，
+# 寫的時候只動那幾個位置，其他位元組、檔案長度、修改時間都不變。
+SCAN_CHUNK = 1 << 20
+LINE_LIMIT = 65536        # 帳號紀錄、RC 狀態紀錄都是短行；比這長的行（貼圖、工具輸出）不用看，也不留在記憶體
+FIELD = re.compile(rb'"(accountUuid|organizationUuid|ownerAccountUuid|ownerOrganizationUuid)":\s*"([^"\\]*)"')
+CREDENTIAL_ORG = re.compile(rb'"type":\s*"credential_org"\s*,\s*"organizationUuid":\s*"([^"\\]*)"')
+RC_ON = "/remote-control is active"
+RC_OFF = "Remote Control disconnected."
+
+
+def _drop_cache(fd):
+    """讀完（寫完）請系統不要留這個檔的快取；沒有 posix_fadvise 的系統（macOS）略過。"""
+    advise = getattr(os, "posix_fadvise", None)
+    if advise is None:
+        return
+    try:
+        advise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except (OSError, AttributeError):
+        pass
+
+
+def _rc_state(line):
+    """這一行是 RC 狀態紀錄就回 True（開）／False（關），不是回 None。用 JSON 認種類，對話內容裡引用到同樣的字不算。"""
+    if b"bridge_status" not in line and b"Remote Control disconnected" not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or row.get("type") != "system":
+        return None
+    content = row.get("content")
+    content = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    if row.get("subtype") == "bridge_status" and RC_ON in content:
+        return True
+    if row.get("subtype") == "local_command" and RC_OFF in content:
+        return False
+    return None
+
+
+def scan(path):
+    """逐塊讀過一次對話檔。回 dict：
+    fields：[(行開頭位置, [(欄位名, 值的位元組位置, 原本的值 bytes), …])]，session-owner／bridge-session 每行一筆；
+    owner：最後一個 session-owner 的 accountUuid（沒有回 None）；
+    remote_control：最後一筆 RC 狀態（開著 True；關掉或從來沒有 False）。WSL 當掉時最後一筆會留在開著。"""
+    out = {"fields": [], "owner": None, "remote_control": False}
+
+    def handle(start, line):
+        if line.startswith(STRIP_PREFIXES):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                return
+            found = [(m.group(1).decode(), start + m.start(2), m.group(2)) for m in FIELD.finditer(line)]
+            if found:
+                out["fields"].append((start, found))
+            if row.get("type") == "session-owner" and row.get("accountUuid"):
+                out["owner"] = row["accountUuid"]
+            return
+        if b'"credential_org"' in line:
+            # 每次登入用的組織也記在對話裡（attachment 的 credential_org）。混著別的帳號的組織時，
+            # 開新的 Remote Control 連線不會同步之前的訊息，所以也要改成這次的帳號（實測過）。
+            try:
+                att = json.loads(line).get("attachment") or {}
+            except ValueError:
+                att = {}
+            if att.get("type") == "credential_org":
+                m = CREDENTIAL_ORG.search(line)
+                if m:
+                    out["fields"].append((start, [("organizationUuid", start + m.start(1), m.group(1))]))
+            return
+        state = _rc_state(line)
+        if state is not None:
+            out["remote_control"] = state
+
+    with open(path, "rb") as fh:
+        pos, line_start, buf, skipping = 0, 0, bytearray(), False
+        while True:
+            chunk = fh.read(SCAN_CHUNK)
+            if not chunk:
+                break
+            i = 0
+            while True:
+                j = chunk.find(b"\n", i)
+                end = len(chunk) if j < 0 else j + 1
+                if not skipping:
+                    if len(buf) + end - i > LINE_LIMIT:
+                        skipping = True
+                        buf.clear()
+                    else:
+                        buf += chunk[i:end]
+                if j < 0:
+                    break
+                if not skipping:
+                    handle(line_start, bytes(buf))
+                buf.clear()
+                skipping = False
+                line_start = pos + j + 1
+                i = j + 1
+            pos += len(chunk)
+        if buf and not skipping:
+            handle(line_start, bytes(buf))            # 最後一行沒有換行（還在寫）：解得開才算
+        _drop_cache(fh.fileno())
+    return out
+
+
+def rewrite(path, info, acct):
+    """照 scan 的結果把帳號欄位原地覆蓋成 acct=(accountUuid, organizationUuid)。回 (改了幾行, [跳過的行開頭位置])。
+    新舊值長度不同（不該發生）或檔案在那個位置已經不是原本的值，整行跳過不寫。不改修改時間。"""
+    want = {"accountUuid": acct[0], "ownerAccountUuid": acct[0],
+            "organizationUuid": acct[1], "ownerOrganizationUuid": acct[1]}
+    plan, skipped = [], []
+    for start, found in info["fields"]:
+        writes = [(at, old, want[key].encode("utf-8")) for key, at, old in found if want[key].encode("utf-8") != old]
+        if not writes:
+            continue
+        if any(len(new) != len(old) for _, old, new in writes):
+            skipped.append(start)
+            continue
+        plan.append((start, writes))
+    if not plan:
+        return 0, skipped
+    st = os.stat(path)
+    changed = 0
+    fd = os.open(path, os.O_RDWR)
+    try:
+        for start, writes in plan:
+            if any(os.pread(fd, len(old), at) != old for at, old, _ in writes):
+                skipped.append(start)
+                continue
+            for at, _, new in writes:
+                os.pwrite(fd, new, at)
+            changed += 1
+        _drop_cache(fd)
+    finally:
+        os.close(fd)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))       # 不改修改時間：resume 清單的順序照舊
+    return changed, skipped
+
+
+def prepare(path, home, homes=None, log=print):
+    """開這個對話之前：讀一次檔，決定要不要帶 --remote-control，再把帳號紀錄改成 home 登入的帳號。
+    回 {"changed": 改了幾行, "skipped": 跳過的行, "remote_control": 要不要帶, "same_account": 是不是同帳號}。
+    RC 規則：要開的帳號跟最後一個 session-owner 一樣（或沒有任何 session-owner、或讀不到要開的帳號）算同帳號，
+    照最後一筆 RC 狀態；換帳號不帶（Claude Code 換帳號接上 RC 的行為沒把握，讓使用者自己開）。
+    判斷用的是改寫之前讀到的帳號。"""
+    info = scan(path)
+    acct = account_of(home)
+    same = info["owner"] is None or acct is None or info["owner"] == acct[0]
+    result = {"changed": 0, "skipped": [], "remote_control": bool(same and info["remote_control"]), "same_account": same}
+    if acct and switch_enabled(homes or [home]):
+        result["changed"], result["skipped"] = rewrite(path, info, acct)
+        if result["skipped"]:
+            log("帳號紀錄長度對不上、沒改", os.path.basename(path), "位置", result["skipped"])
+    return result
+
+
 def claim(path, home, homes=None):
-    """把這個對話檔裡的帳號紀錄改成 home 登入的帳號。回改了幾行（沒開、讀不到帳號回 0）。不改修改時間。"""
+    """把這個對話檔裡的帳號紀錄改成 home 登入的帳號（原地覆蓋）。回改了幾行（沒開、讀不到帳號回 0）。不改修改時間。"""
     if not switch_enabled(homes or [home]):
         return 0
     acct = account_of(home)
     if not acct:
         return 0
-    st = os.stat(path)
-    out, changed = [], 0
-    with open(path, "rb") as fh:
-        for line in fh:
-            if line.startswith(STRIP_PREFIXES):
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    out.append(line)
-                    continue
-                before = dict(row)
-                for acc_key, org_key in OWNER_FIELDS:
-                    if acc_key in row:
-                        row[acc_key] = acct[0]
-                    if org_key in row:
-                        row[org_key] = acct[1]
-                if row != before:
-                    line = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-                    changed += 1
-            out.append(line)
-    if changed:
-        tmp = path + ".claim.tmp"
-        with open(tmp, "wb") as fh:
-            fh.writelines(out)
-        os.chmod(tmp, st.st_mode & 0o7777)
-        os.replace(tmp, path)
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    return changed
+    return rewrite(path, scan(path), acct)[0]
 
 
 def repair(path):

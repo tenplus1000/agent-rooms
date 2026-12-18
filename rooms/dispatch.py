@@ -752,6 +752,56 @@ def had_remote_control(session):
     return False
 
 
+def prepare_resume(path, home, session=""):
+    """接回 Claude 對話之前（房間開視窗、room pick 都走這裡）：讀一次紀錄檔，把帳號紀錄原地改成 home 的帳號，
+    並照「同帳號看最後的 RC 狀態、換帳號不帶」決定要不要 --remote-control。讀寫失敗當作不帶、不改。"""
+    from rooms import claude_records
+    try:
+        return claude_records.prepare(path, home, claude_homes(), log=lambda *a: log(session, *a))
+    except OSError as error:
+        log(session, "改寫帳號紀錄失敗", error)
+        return {"changed": 0, "skipped": [], "remote_control": False, "same_account": True}
+
+
+def window_accounts(kind):
+    """開視窗時可以選的帳號：[{"name", "home"}]，第一個是預設的。名字照額度欄（rooms/quota.py）的叫法。
+    兩個資料夾其實是同一個資料夾或登入同一個帳號的只列一次；可選的不到兩個就回空清單（畫面上不出現選單）。"""
+    try:
+        from rooms import quota
+        named = {os.path.realpath(os.path.expanduser(r.get("home", ""))): r["name"]
+                 for r in quota.accounts() if r.get("kind") == kind and r.get("name")}
+    except Exception:
+        named = {}
+    if kind == "claude":
+        from rooms import claude_records
+        by_path = {p: n for n, p in CLAUDE_NAMES.items()}
+        homes = claude_homes()
+    elif kind == "codex":
+        by_path, homes = NAMES, ACCOUNTS
+    else:
+        return []
+    rows, seen = [], set()
+    for home in homes:
+        real = os.path.realpath(home)
+        key = real
+        if kind == "claude":
+            acct = claude_records.account_of(home)
+            if not acct:
+                continue                      # 沒登入的資料夾開不了
+            key = acct[0]
+        if real in seen or key in seen:
+            continue
+        seen.update((real, key))
+        rows.append({"name": named.get(real) or by_path.get(home, "").lstrip(".") or os.path.basename(home).lstrip("."),
+                     "home": home})
+    return rows if len(rows) >= 2 else []
+
+
+def account_home(kind, name):
+    """照帳號名字找帳號資料夾（只認 window_accounts 列出來的，不收外來路徑）；找不到回 None。"""
+    return next((r["home"] for r in window_accounts(kind) if r["name"] == name), None)
+
+
 REOPEN_PROMPT = f"{REOPEN_MARK}你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
 
 
@@ -761,16 +811,11 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     # 換帳號接回：先把紀錄裡的帳號改成這次要開的帳號，電腦上不擋、Remote Control 的舊紀錄也照樣看得到
-    from rooms import claude_records
     found = claude_transcript_path(session)
-    if found:
-        try:
-            claude_records.claim(found[0], home or CLAUDE_HOME, claude_homes())
-        except OSError as error:
-            log(session, "改寫帳號紀錄失敗", error)
+    remote = prepare_resume(found[0], home or CLAUDE_HOME, session)["remote_control"] if found else False
     script = os.path.join(state, f"reopen-{session}.sh")
     args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
-        + (["--remote-control"] if had_remote_control(session) else []) + ([prompt] if prompt else [])
+        + (["--remote-control"] if remote else []) + ([prompt] if prompt else [])
     with open(script, "w", encoding="utf-8") as fh:
         # shell 的引號用 shlex：json.dumps 會把中文資料夾寫成 \uXXXX，bash 看不懂，cd 失敗就退回家目錄
         fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"

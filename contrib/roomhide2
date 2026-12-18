@@ -1,0 +1,4 @@
+#!/bin/sh
+# 範例：用第二個 Claude 帳號從終端機挑對話接回，見 README 的 room pick。
+# 帳號名字照房間額度欄的叫法；不一樣就改 ROOMHIDE_ACCOUNT。room 不在 PATH 上就設 ROOM=<repo>/bin/room。
+exec "${ROOM:-room}" pick --account "${ROOMHIDE_ACCOUNT:-claude2}" "$@"

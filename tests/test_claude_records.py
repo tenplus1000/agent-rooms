@@ -203,12 +203,12 @@ class ClaimTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.main = os.path.join(self.tmp, ".claude")
         self.second = os.path.join(self.tmp, ".claude-two")
-        _account(self.tmp, "main-acc", "main-org")            # 預設的 ~/.claude 把設定放在家目錄
+        _account(self.tmp, "acc-main", "org-main")            # 預設的 ~/.claude 把設定放在家目錄
         os.makedirs(self.main)
-        _account(self.second, "two-acc", "two-org")
+        _account(self.second, "acc-twoo", "org-twoo")
         self.path = os.path.join(self.tmp, "s1.jsonl")
         with open(self.path, "w") as fh:
-            fh.write(TALK + OWNER.replace("aaaa", "two-acc") + TALK + BRIDGE.replace("aaaa", "two-acc") + TALK)
+            fh.write(TALK + OWNER.replace("aaaa", "acc-twoo") + TALK + BRIDGE.replace("aaaa", "acc-twoo") + TALK)
         old = time.time() - 3600
         os.utime(self.path, (old, old))
         self.env = mock.patch.dict(os.environ, {}, clear=False)
@@ -219,22 +219,22 @@ class ClaimTest(unittest.TestCase):
         self.env.stop()
 
     def test_reads_each_folders_account(self):
-        self.assertEqual(cr.account_of(self.main), ("main-acc", "main-org"))
-        self.assertEqual(cr.account_of(self.second), ("two-acc", "two-org"))
+        self.assertEqual(cr.account_of(self.main), ("acc-main", "org-main"))
+        self.assertEqual(cr.account_of(self.second), ("acc-twoo", "org-twoo"))
 
     def test_every_owner_line_becomes_the_opening_account_and_nothing_is_removed(self):
         self.assertEqual(cr.claim(self.path, self.main, [self.main, self.second]), 2)
         lines = open(self.path).read().splitlines()
         self.assertEqual(len(lines), 5)
-        self.assertEqual(json.loads(lines[1])["accountUuid"], "main-acc")
-        self.assertEqual(json.loads(lines[3])["ownerAccountUuid"], "main-acc")
+        self.assertEqual(json.loads(lines[1])["accountUuid"], "acc-main")
+        self.assertEqual(json.loads(lines[3])["ownerAccountUuid"], "acc-main")
         self.assertEqual(json.loads(lines[3])["bridgeSessionId"], "cse_1")
         self.assertEqual(lines[0], TALK.strip())
         self.assertLess(os.path.getmtime(self.path), time.time() - 3000)        # 不改修改時間
 
     def test_one_account_leaves_records_alone_unless_forced(self):
         self.assertEqual(cr.claim(self.path, self.main, [self.main]), 0)
-        self.assertIn("two-acc", open(self.path).read())
+        self.assertIn("acc-twoo", open(self.path).read())
         with mock.patch.dict(os.environ, {"ROOMS_ACCOUNT_SWITCH": "1"}):
             self.assertEqual(cr.claim(self.path, self.main, [self.main]), 2)
         with mock.patch.dict(os.environ, {"ROOMS_ACCOUNT_SWITCH": "0"}):
@@ -299,3 +299,151 @@ class RestoreKeepsTimeTest(unittest.TestCase):
             self.assertEqual(cr.repair(path), (1, 0))
         self.assertIn("session-owner", open(path).read())
         self.assertAlmostEqual(os.path.getmtime(path), old, delta=1)      # resume 清單照修改時間排，不能變成剛剛
+
+
+A1, O1 = "11111111-1111-4111-8111-111111111111", "aaaaaaaa-1111-4111-8111-111111111111"
+A2, O2 = "22222222-2222-4222-8222-222222222222", "bbbbbbbb-2222-4222-8222-222222222222"
+C = lambda r: json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def owner(acc, org):
+    return C({"type": "session-owner", "accountUuid": acc, "organizationUuid": org, "sessionId": "s1"})
+
+
+def bridge(acc, org):
+    return C({"type": "bridge-session", "sessionId": "s1", "bridgeSessionId": "cse_1", "ownerAccountUuid": acc,
+              "ownerOrganizationUuid": org})
+
+
+RC_ON = C({"parentUuid": "p", "type": "system", "subtype": "bridge_status", "content": "/remote-control is active · code.claude.com/x"})
+RC_OFF = C({"parentUuid": "p", "type": "system", "subtype": "local_command",
+            "content": "<local-command-stdout>Remote Control disconnected.</local-command-stdout>"})
+QUOTE = C({"type": "user", "message": {"role": "user", "content": "我打了 Remote Control disconnected. 跟 bridge_status 這些字"}})
+
+
+class InPlaceTest(unittest.TestCase):
+    """帳號改寫原地覆蓋：只動帳號欄位那幾個位元組，長度、修改時間、檔案本身（inode）都不變。"""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.main = os.path.join(self.tmp, ".claude")
+        self.second = os.path.join(self.tmp, ".claude-two")
+        _account(self.tmp, A1, O1)
+        os.makedirs(self.main)
+        _account(self.second, A2, O2)
+        self.homes = [self.main, self.second]
+        self.path = os.path.join(self.tmp, "s1.jsonl")
+        os.environ.pop("ROOMS_ACCOUNT_SWITCH", None)
+
+    def write(self, *lines):
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("".join(lines))
+        old = time.time() - 3600
+        os.utime(self.path, (old, old))
+        return open(self.path, "rb").read()
+
+    def test_only_the_uuid_bytes_change(self):
+        big = C({"type": "user", "message": {"content": "x" * 200000}})          # 長行：不留在記憶體、也不會被當成帳號紀錄
+        before = self.write(TALK, owner(A2, O2), big, TALK, bridge(A2, O2), TALK)
+        st = os.stat(self.path)
+        with mock.patch.object(cr, "SCAN_CHUNK", 4096):                              # 欄位跨過讀取的分塊邊界也找得到
+            self.assertEqual(cr.claim(self.path, self.main, self.homes), 2)
+        after = open(self.path, "rb").read()
+        self.assertEqual(len(after), len(before))
+        diff = [i for i in range(len(before)) if before[i] != after[i]]
+        allowed = set()
+        for old, new in ((A2, A1), (O2, O1)):
+            start = 0
+            while (start := before.find(old.encode(), start)) >= 0:
+                allowed.update(range(start, start + len(old)))
+                start += 1
+        self.assertTrue(diff and set(diff) <= allowed)
+        self.assertEqual(after, before.replace(A2.encode(), A1.encode()).replace(O2.encode(), O1.encode()))
+        now = os.stat(self.path)
+        self.assertEqual((now.st_ino, now.st_mtime_ns), (st.st_ino, st.st_mtime_ns))   # 同一個檔、修改時間不變
+
+    def test_quoted_owner_text_in_a_message_is_not_touched(self):
+        quoted = C({"type": "user", "message": {"content": owner(A2, O2)}})
+        before = self.write(quoted, owner(A2, O2))
+        self.assertEqual(cr.claim(self.path, self.main, self.homes), 1)
+        self.assertEqual(open(self.path, "rb").read().splitlines()[0], before.splitlines()[0])
+
+    def test_length_mismatch_skips_the_line_and_reports_it(self):
+        self.write(owner("short-acc", O2), bridge(A2, O2))
+        info = cr.scan(self.path)
+        changed, skipped = cr.rewrite(self.path, info, (A1, O1))
+        self.assertEqual((changed, skipped), (1, [0]))
+        text = open(self.path).read()
+        self.assertIn("short-acc", text)
+        self.assertIn(O2, text.splitlines()[0])                                     # 跳過的那行整行不動
+        self.assertIn(A1, text.splitlines()[1])
+
+    def test_scan_reads_last_owner_and_last_rc_state(self):
+        self.write(owner(A1, O1), RC_ON, TALK, owner(A2, O2), RC_OFF, QUOTE)
+        info = cr.scan(self.path)
+        self.assertEqual(info["owner"], A2)
+        self.assertFalse(info["remote_control"])                                     # 引用到同樣字的使用者訊息不算
+        self.assertEqual(len(info["fields"]), 2)
+
+    @unittest.skipUnless(hasattr(os, "POSIX_FADV_DONTNEED"), "這個系統沒有 posix_fadvise")
+    def test_scan_drops_the_file_cache_where_it_can(self):
+        self.write(owner(A1, O1))
+        with mock.patch.object(os, "posix_fadvise") as advise:
+            cr.scan(self.path)
+        self.assertEqual(advise.call_args[0][1:], (0, 0, os.POSIX_FADV_DONTNEED))
+
+    def test_without_fadvise_scan_still_works(self):
+        # macOS 沒有 posix_fadvise：略過，照樣讀
+        self.write(owner(A1, O1), RC_ON)
+        with mock.patch.object(os, "posix_fadvise", None, create=True):
+            self.assertTrue(cr.scan(self.path)["remote_control"])
+
+
+class RemoteControlRuleTest(InPlaceTest):
+    """開視窗帶不帶 --remote-control：同帳號照最後的 RC 狀態，換帳號不帶，沒有帳號紀錄算同帳號。"""
+    def rc(self, home):
+        return cr.prepare(self.path, home, self.homes, log=lambda *a: None)
+
+    def test_same_account_rc_was_on(self):
+        self.write(owner(A1, O1), RC_ON, TALK)
+        got = self.rc(self.main)
+        self.assertTrue(got["remote_control"] and got["same_account"])
+
+    def test_same_account_rc_was_turned_off(self):
+        self.write(owner(A1, O1), RC_ON, TALK, RC_OFF, TALK)
+        self.assertFalse(self.rc(self.main)["remote_control"])
+
+    def test_crash_leaves_rc_active_and_it_comes_back(self):
+        self.write(owner(A1, O1), RC_ON, TALK, RC_OFF, RC_ON, TALK)                 # 重開 RC 後當掉：最後一筆是開著
+        self.assertTrue(self.rc(self.main)["remote_control"])
+
+    def test_switching_account_never_adds_rc_and_rewrites_after_deciding(self):
+        self.write(owner(A2, O2), bridge(A2, O2), RC_ON, TALK)
+        got = self.rc(self.main)
+        self.assertEqual((got["remote_control"], got["same_account"], got["changed"]), (False, False, 2))
+        self.assertNotIn(A2, open(self.path).read())
+        self.assertTrue(self.rc(self.main)["remote_control"])                         # 改完之後再開就是同帳號了
+
+    def test_no_owner_record_counts_as_same_account(self):
+        self.write(TALK, RC_ON)
+        self.assertTrue(self.rc(self.second)["remote_control"])
+        self.write(TALK)
+        self.assertFalse(self.rc(self.second)["remote_control"])                     # 從沒開過 RC
+
+
+class CredentialOrgTest(unittest.TestCase):
+    """對話裡記著每次登入用的組織；混著別的帳號的組織時，新開的 RC 連線不同步舊訊息，所以也要改。"""
+    def test_login_organisation_is_rewritten_too(self):
+        tmp = tempfile.mkdtemp()
+        main = os.path.join(tmp, ".claude")
+        os.makedirs(main)
+        _account(tmp, "acc-main", "org-main")
+        path = os.path.join(tmp, "s1.jsonl")
+        org = '{"parentUuid":null,"attachment":{"type":"credential_org","organizationUuid":"org-twoo"},"type":"attachment"}\n'
+        quoted = '{"type":"user","message":{"content":"\\"type\\":\\"credential_org\\",\\"organizationUuid\\":\\"org-twoo\\""}}\n'
+        with open(path, "w") as fh:
+            fh.write(TALK + org + quoted + TALK)
+        with mock.patch.dict(os.environ, {"ROOMS_ACCOUNT_SWITCH": "1"}):
+            cr.claim(path, main, [main])
+        lines = open(path).read().splitlines()
+        self.assertEqual(json.loads(lines[1])["attachment"]["organizationUuid"], "org-main")
+        self.assertIn("org-twoo", lines[2])                 # 對話內容裡引用到的同樣文字不動

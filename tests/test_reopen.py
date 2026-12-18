@@ -126,11 +126,12 @@ class ReopenTest(unittest.TestCase):
         self.assertIn(f"export CLAUDE_CONFIG_DIR={shlex.quote(str(other))}", script)
 
     def test_window_that_had_remote_control_reopens_with_it(self):
-        # Claude Code 2.1.339 起接回不再自己接上 RC：開過的要帶 --remote-control，沒開過的不帶
+        # Claude Code 2.1.339 起接回不再自己接上 RC：同帳號接回時照最後的 RC 狀態，開著的要帶 --remote-control
         import tempfile
         compact = lambda r: json.dumps(r, separators=(",", ":"))      # Claude Code 寫紀錄不留空白
         (self.home / "projects" / "-work" / "s-6.jsonl").write_text("\n".join(map(compact, [
-            {"type": "user", "cwd": "/srv/d"}, {"type": "bridge-session", "bridgeSessionId": "cse_x"}])))
+            {"type": "user", "cwd": "/srv/d"}, {"type": "bridge-session", "bridgeSessionId": "cse_x"},
+            {"type": "system", "subtype": "bridge_status", "content": "/remote-control is active · x"}])))
         # 只是聊天內容提到這個字，不算開過
         (self.home / "projects" / "-work" / "s-7.jsonl").write_text("\n".join(map(compact, [
             {"type": "user", "cwd": "/srv/d", "message": {"content": '{"type":"bridge-session"}'}}])))

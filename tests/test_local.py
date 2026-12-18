@@ -164,3 +164,54 @@ class OpenClaudeScriptTest(unittest.TestCase):
             script = open(os.path.join(d, ".local/state/agent-rooms/reopen-s9.sh")).read()
         self.assertTrue(script.rstrip().endswith("--resume s9"), script)
         self.assertIn("cd '/home/x/教學 實踐' || cd ~", script)      # 中文、空白的資料夾照原樣，不寫成 \\uXXXX
+
+
+class OpenWindowAccountTest(unittest.TestCase):
+    """「開視窗」旁的帳號選單：選了就照那個帳號開，沒選照原本的帳號；只認列出來的帳號名字。"""
+
+    def setUp(self):
+        from rooms import dispatch
+        self.dispatch = dispatch
+        rows = {"claude": [{"name": "claude", "home": "/h/.claude"}, {"name": "claude2", "home": "/h/.claude-2"}],
+                "codex": [{"name": "codex", "home": "/h/.codex"}, {"name": "codex-b", "home": "/h/.codex-b"}]}
+        self.p = mock.patch.object(dispatch, "window_accounts", side_effect=lambda kind: rows.get(kind, []))
+        self.p.start()
+        self.addCleanup(self.p.stop)
+
+    def test_claude_opens_on_the_chosen_account(self):
+        d = self.dispatch
+        with mock.patch.object(d, "claude_running", return_value=False), mock.patch.object(d, "window_alive", return_value=False), \
+                mock.patch.object(d, "claude_transcript", return_value=("/t.jsonl", "/work", "auto", "/h/.claude")), \
+                mock.patch.object(d, "open_claude", return_value=None) as opened:
+            self.assertTrue(local.open_window("s1", "claude2")["opened"])
+            opened.assert_called_once_with("s1", "s1", "/work", "auto", "/h/.claude-2", prompt=None)
+            with self.assertRaises(ValueError):
+                local.open_window("s1", "/etc")
+
+    def test_codex_opens_on_the_chosen_account(self):
+        d = self.dispatch
+        from rooms import windows
+        with mock.patch.object(d, "claude_transcript", return_value=None), \
+                mock.patch.object(d, "codex_target", return_value=("/h/.codex", "/w")), \
+                mock.patch.object(d, "window_open", return_value=False), mock.patch.object(windows, "codex_open", return_value=set()), \
+                mock.patch.object(d, "open_codex", return_value=None) as opened:
+            local.open_window("th", "codex-b")
+            local.open_window("th")
+        self.assertEqual([c.args[2] for c in opened.call_args_list], ["/h/.codex-b", "/h/.codex"])
+
+    def test_caps_lists_each_kind_separately(self):
+        with mock.patch.object(self.dispatch, "refresh_accounts"):
+            self.assertEqual(local.window_accounts(), {"claude": ["claude", "claude2"], "codex": ["codex", "codex-b"]})
+
+    def test_account_goes_through_the_http_endpoint(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), local.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/local/open", method="POST",
+                                     data=b'{"session":"s1","account":"claude2"}',
+                                     headers={"X-Rooms-Local": "1", "Origin": "http://localhost:8775"})
+        with mock.patch.object(local, "ORIGINS", {"http://localhost:8775"}), \
+                mock.patch.object(local, "open_window", return_value={"opened": True}) as opened:
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.load(r), {"opened": True})
+        opened.assert_called_once_with("s1", "claude2")

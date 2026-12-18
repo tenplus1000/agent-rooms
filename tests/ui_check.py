@@ -12,11 +12,17 @@ from cli_bridge import WS  # noqa: E402
 
 PORT = 8795
 FAKE_LOCAL = """
-import json
+import json, os
 from rooms import local
 waiting = [{"id": "s1", "title": "這個對話改掛到「甲」？", "reason": "連續 3 個", "evidence": []},
            {"id": "s2", "title": "這個對話改掛到「乙」？", "reason": "連續 3 個", "evidence": []}]
-local.caps = lambda: {"acc": True, "jl": True}
+local.caps = lambda: {"acc": True, "jl": True, "window_accounts": {"claude": ["claude", "claude2"], "codex": ["codex"]}}
+OPENED = os.environ["OPENED_FILE"]               # 「開視窗」送來的對話與帳號寫進這個檔，測試讀它
+def open_window(session, account=""):
+    json.dump({"session": session, "account": account}, open(OPENED, "w", encoding="utf-8"))
+    return {"opened": True}
+local.open_window = open_window
+local.window_state = lambda session: {"background": False, "pending": False}
 local.badges = lambda sids: {s: (len(waiting) if s == "a1" else 0) for s in sids}
 local.session_view = lambda sid: {"acc": {"status": "active", "objective": "我要整理標註", "success_criteria": "全部對過",
     "project": "/p", "parked": [], "history": [{"status": "achieved", "objective": "我要開房", "note": "開好了"}]},
@@ -739,6 +745,7 @@ try:
 
     # 本機小幫手（acc、判斷層的建議）：假的小幫手，a1 有兩則等決定
     loose_file = os.path.join(data, "loose.json")
+    opened_file = os.path.join(data, "opened.json")
     # key 總開關：真的 keyswitch，暫存資料夾、假 key
     keys_dir = tempfile.mkdtemp(); scan_tree = tempfile.mkdtemp()
     KA, KB = "sk-or-v1-" + "a" * 61 + "aaa", "sk-or-v1-" + "b" * 61 + "bbb"
@@ -749,7 +756,7 @@ try:
         {"id": "raw", "project": "判官甲", "path": raw, "mode": "raw", "note": "每一發重讀"},
         {"id": "env", "project": "主站乙", "host": "", "path": far, "var": "P", "backup_var": "Q"}]}))
     open(scan_tree + "/new.env", "w").write(f"X={KB}\n")
-    fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir),
+    fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir, OPENED_FILE=opened_file),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):                                 # 假的小幫手是另一支程式：等它真的開始收連線，頁面重載才找得到它
         try:
@@ -846,6 +853,28 @@ try:
     check("掃描列出名單外的地方", "new.env" in (js("document.querySelector('.keyp').innerText") or ""))
     shot("key名單外")
     key("Escape"); settle(0.4)
+    # 「開視窗」旁的帳號選單：小幫手說這種對話有兩個以上帳號才出現小箭頭，選了就帶帳號送出
+    js("S.local.open = true")
+    click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
+    check("Claude 有兩個帳號：開視窗旁有小箭頭", js("!!document.querySelector('.pop .openacct .acctarrow')"))
+    js("document.querySelector('.pop .acctarrow').click()"); settle(0.4)
+    check("箭頭選單列出帳號", js("[...document.querySelectorAll('.acctmenu button')].map(b => b.textContent).join(',')") == "claude,claude2")
+    shot("開視窗帳號選單")
+    js("[...document.querySelectorAll('.acctmenu button')].find(b => b.textContent === 'claude2').click()"); settle(1)
+    got = json.load(open(opened_file, encoding="utf-8")) if os.path.exists(opened_file) else {}
+    check("選了帳號就帶 account 送出", got == {"session": "a1", "account": "claude2"})
+    check("選完選單收起來", js("!document.querySelector('.acctmenu') && !document.querySelector('.pop')"))
+    os.remove(opened_file)
+    click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
+    js("[...document.querySelectorAll('.pop button')].find(b => b.textContent === '開視窗').click()"); settle(1)
+    got = json.load(open(opened_file, encoding="utf-8")) if os.path.exists(opened_file) else {}
+    check("直接按開視窗不帶帳號（照預設）", got.get("session") == "a1" and not got.get("account"))
+    check("Codex 只有一個帳號：沒有小箭頭", js("(() => { const b = openBtn({ session: 'zz-codex', kind: 'codex', name: 'c' }); return b.tagName === 'BUTTON' && !b.querySelector('.acctarrow'); })()"))
+    js("S.local.window_accounts = { claude: ['claude'], codex: [] }")
+    click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
+    check("Claude 只有一個帳號：沒有小箭頭", js("!document.querySelector('.pop .acctarrow') && [...document.querySelectorAll('.pop button')].some(b => b.textContent === '開視窗')"))
+    key("Escape"); settle(0.4)
+    js("S.local.open = false")
     fake.terminate()
     # 「?」：如何使用（導覽）
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)

@@ -72,7 +72,19 @@ def jl(*args):
 
 
 def caps():
-    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True, "window_batch": True}
+    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True, "window_batch": True,
+            "window_accounts": window_accounts()}
+
+
+def window_accounts():
+    """「開視窗」旁邊的帳號選單：{"claude": [名字…], "codex": [名字…]}。Claude、Codex 分開算，
+    某一種可選的不到兩個就是空清單，頁面上那種對話就不出現小箭頭。"""
+    from rooms import dispatch
+    try:
+        dispatch.refresh_accounts()
+        return {kind: [r["name"] for r in dispatch.window_accounts(kind)] for kind in ("claude", "codex")}
+    except Exception:
+        return {"claude": [], "codex": []}
 
 
 def windows_explorer():
@@ -120,8 +132,9 @@ def open_folder(room_id):
     return {"opened": True, "path": str(path)}
 
 
-def open_window(session):
-    """開新視窗接回這個 Claude 對話，跟轉送程式叫醒關掉的視窗走同一條路，只是不送任何話。"""
+def open_window(session, account=""):
+    """開新視窗接回這個 Claude 對話，跟轉送程式叫醒關掉的視窗走同一條路，只是不送任何話。
+    account：使用者在「開視窗」旁的選單挑的帳號名字（只認 dispatch.window_accounts 列的）；沒給就用原本的帳號。"""
     from rooms import dispatch
     if not session:
         raise ValueError("沒有指定對話")
@@ -130,16 +143,26 @@ def open_window(session):
         codex = dispatch.codex_target(session)
         if not codex:
             return {"opened": False, "why": "這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）"}
+        home = codex[0]
+        if account:
+            home = dispatch.account_home("codex", account)
+            if not home:
+                raise ValueError(f"沒有這個 Codex 帳號：{account}")
         from rooms import windows
         if dispatch.window_open(session) or session in windows.codex_open(dispatch.ACCOUNTS):
             return {"opened": False, "why": "這個對話已經有視窗開著了"}
-        why = dispatch.open_codex(session, session[:8], codex[0], codex[1])
+        why = dispatch.open_codex(session, session[:8], home, codex[1])
         return {"opened": not why, "why": why, "cwd": codex[1]}
+    home = found[3]
+    if account:
+        home = dispatch.account_home("claude", account)
+        if not home:
+            raise ValueError(f"沒有這個 Claude 帳號：{account}")
     if dispatch.claude_running(session):
         return {"opened": False, "background": True, "why": "正在背景跑一輪，做完才能開視窗（按「做完自動開」）"}
     if dispatch.window_alive(session):
         return {"opened": False, "why": "這個對話已經有視窗開著了"}
-    why = dispatch.open_claude(session, session[:8], found[1], found[2], found[3], prompt=None)
+    why = dispatch.open_claude(session, session[:8], found[1], found[2], home, prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
 
 
@@ -490,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
             if urlparse(self.path).path == "/local/windows":
                 return self._send(window_states(data.get("sessions")))
             if urlparse(self.path).path == "/local/open":
-                return self._send(open_window(data.get("session", "")))
+                return self._send(open_window(data.get("session", ""), data.get("account") or ""))
             if urlparse(self.path).path == "/local/open_after":
                 return self._send(open_after(data.get("session", "")))
             if urlparse(self.path).path == "/local/tools/start":

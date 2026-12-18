@@ -977,6 +977,9 @@ def main(argv=None):
     s = sub.add_parser("hook", help="給 Claude／Codex 的 hook 用：stdin 讀 hook 的 JSON，有房間訊息就注入")
     sub.add_parser("overview")
     sub.add_parser("quota", help="這台機器上每個帳號現在的 5 小時／7 天額度、在跑幾個成員（開成員前先看）")
+    s = sub.add_parser("pick", help="在這個終端機挑一個這台的 Claude 對話接回（房間畫面上找不到的也行），像 claude --resume")
+    s.add_argument("--account", default="", help="用哪個 Claude 帳號開（額度欄的名字）；沒給就用預設帳號")
+    s.add_argument("--all", dest="every", action="store_true", help="列出全部資料夾的對話（預設只列目前資料夾的）")
     sub.add_parser("local", help="本機小幫手：房間畫面接 acc、判斷層的建議（綁 127.0.0.1，見 rooms/local.py）")
 
     t = sub.add_parser("task").add_subparsers(dest="action", required=True)
@@ -1002,6 +1005,9 @@ def main(argv=None):
     if a.cmd == "local":
         from rooms import local
         return local.serve()
+    if a.cmd == "pick":
+        from rooms import pick
+        sys.exit(pick.main(a.account, a.every))
     if a.cmd == "quota":
         from rooms import quota
         for row in accounts_now(force=True):
