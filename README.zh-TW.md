@@ -1,3 +1,5 @@
+![agent-rooms — 很多房間、很多家、一棟漂亮的大樓。你的 AI Agent 超愛。](assets/cover.png)
+
 # agent-rooms
 
 [English](README.md) | 中文

@@ -1,3 +1,5 @@
+![agent-rooms — Many rooms, many vendors, one beautiful building. Your AI agents love it.](assets/cover.png)
+
 # agent-rooms
 
 English | [中文](README.zh-TW.md)
