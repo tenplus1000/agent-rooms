@@ -333,6 +333,17 @@ def tool_status():
     return {t["id"]: _alive(t["url"]) for t in core_tools()}
 
 
+def _own_scope(tool_id):
+    """systemd 底下（Linux／WSL）：工具放進自己的 scope。小幫手是 systemd 使用者服務時，它開的程式預設跟它同一個 cgroup，
+    服務一重啟（例如更新程式後）整組會被殺掉，從頁面開的工具就跟著停了；換到自己的 scope 就不受小幫手重啟影響。
+    沒有 systemd（macOS、沒開 systemd 的 WSL）就照原本直接開。"""
+    if sys.platform != "linux" or not shutil.which("systemd-run") or not os.path.isdir("/run/systemd/system") \
+            or not os.environ.get("XDG_RUNTIME_DIR"):
+        return []
+    unit = f"rooms-tool-{tool_id}-{int(time.time())}"
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}"]
+
+
 def start_tool(tool_id):
     """照核心登記的啟動指令，在 repo 資料夾裡背景跑起來（關掉頁面也不會停）；輸出寫進記錄檔。"""
     tool = _tool(tool_id)
@@ -343,7 +354,7 @@ def start_tool(tool_id):
     logs = Path(os.path.expanduser("~/.local/state/agent-rooms/tools"))
     logs.mkdir(parents=True, exist_ok=True)
     out = open(logs / f"{tool_id}.log", "ab")
-    subprocess.Popen(["bash", "-lc", tool["start"]], cwd=os.path.expanduser(tool.get("repo") or "~"),
+    subprocess.Popen(_own_scope(tool_id) + ["bash", "-lc", tool["start"]], cwd=os.path.expanduser(tool.get("repo") or "~"),
                      stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
     return {"id": tool_id, "started": True, "log": str(logs / f"{tool_id}.log")}
 

@@ -6,6 +6,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
+from tests.platforms import covers, simulate
+
 from rooms import local
 
 
@@ -233,3 +235,32 @@ class OpenWindowAccountTest(unittest.TestCase):
             with urllib.request.urlopen(req) as r:
                 self.assertEqual(json.load(r), {"opened": True})
         opened.assert_called_once_with("s1", "claude2")
+
+
+
+class OwnScopeTest(unittest.TestCase):
+    """從頁面開的工具：有 systemd 的 Linux／WSL 放進自己的 scope（小幫手重啟不連帶殺掉），macOS 直接開。"""
+
+    def systemd(self):
+        from rooms import local
+        return [mock.patch.object(local.shutil, "which", return_value="/usr/bin/systemd-run"),
+                mock.patch.object(local.os.path, "isdir", return_value=True),
+                mock.patch.dict(local.os.environ, {"XDG_RUNTIME_DIR": "/run/user/1000"})]
+
+    @covers("rooms.local._own_scope", os="darwin")
+    def test_macos_opens_directly(self):
+        from rooms import local
+        with simulate("darwin"):
+            self.assertEqual(local._own_scope("K1"), [])
+
+    @covers("rooms.local._own_scope", os=("wsl", "linux"))
+    def test_linux_and_wsl_use_their_own_scope(self):
+        from rooms import local
+        for system in ("wsl", "linux"):
+            patches = self.systemd()
+            with simulate(system), patches[0], patches[1], patches[2]:
+                got = local._own_scope("K1")
+            self.assertEqual(got[:5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"], system)
+            self.assertTrue(got[5].startswith("--unit=rooms-tool-K1-"), system)
+            with simulate(system), mock.patch.object(local.shutil, "which", return_value=None):
+                self.assertEqual(local._own_scope("K1"), [], system)      # 沒有 systemd 就照舊直接開
