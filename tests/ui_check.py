@@ -984,9 +984,12 @@ try:
     drag(a, (a[0] + 260, a[1] + 140)); settle(1)
     pos = next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p1)["pos"]
     check("拖動卡片存位置", pos and abs(pos["x"] - 290) < 6 and abs(pos["y"] - 170) < 6)
-    js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').click()"); settle(1)
-    check("點狀態換下一個狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p1)["status"] == "doing")
-    check("畫面跟著換狀態", js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').textContent") == "進行中")
+    js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').click()"); settle(0.5)
+    check("點狀態展開五種狀態的選單、目前的打勾", js("[...document.querySelectorAll('[data-statusmenu] [data-pickstatus]')].map(b => b.dataset.pickstatus).join()") == "todo,doing,blocked,ready,done"
+          and js("document.querySelector('[data-statusmenu] .pm-item.on').dataset.pickstatus") == "todo")
+    js("document.querySelector('[data-statusmenu] [data-pickstatus=\"doing\"]').click()"); settle(1)
+    check("選了就換成那個狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p1)["status"] == "doing" and not js("!!document.querySelector('[data-statusmenu]')"))
+    check("畫面跟著換狀態", js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').textContent") == "進行中 ▾")
     # 優先序＝房內排名：那間房只有一張卡就固定 #1、不給選；多一張才是按鈕，點了選第幾，其他卡往後讓；列上沒有優先序
     check("單卡的房：排名只顯示 #1、不是按鈕", js(f"(() => {{ const n = document.querySelector('[data-cardrank=\"{p2}:{rd}\"]'); return !!n && n.tagName === 'SPAN' && n.textContent === '{rd} #1'; }})()"))
     check("沒房的卡排在全域", js(f"(() => {{ const n = document.querySelector('[data-cardrank=\"{p3}:_\"]'); return !!n && n.textContent === '全域 #1'; }})()"))
@@ -1005,9 +1008,10 @@ try:
     check("畫面跟著換名次", js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').textContent") == f"{rd} #2 ▾"
           and js(f"document.querySelector('[data-cardrank=\"{p7}:{rd}\"]').classList.contains('top')"))
     # 點列的狀態換下一個
-    js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').click()"); settle(1)
-    check("點列的狀態換下一個（卡住→可以結案）", card_of(p1)["rows"][1]["status"] == "ready"
-          and js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').textContent") == "可以結案")
+    js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').click()"); settle(0.5)
+    js("document.querySelector('[data-statusmenu] [data-pickstatus=\"ready\"]').click()"); settle(1)
+    check("點列的狀態選「可以結案」", card_of(p1)["rows"][1]["status"] == "ready"
+          and js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').textContent") == "可以結案 ▾")
     # 點房間標籤：選單列出現有的房（含名字），點一下加入、再點一下移除，存回卡片
     click(*center(f'[data-cardrooms="{p3}"]')); settle(0.6)
     check("點「還沒有房間」跳出房間選單", js("(() => { const m = document.querySelector('[data-planmenu]'); return !!m && m.innerText.includes('專案甲') && m.innerText.includes('專案丁'); })()"))

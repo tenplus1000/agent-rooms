@@ -2407,7 +2407,6 @@ function boardView(host) {
   }
   const setCard = (id, body) => send(`/api/plan/${id}`, body);
   const setRow = (id, n, body) => send(`/api/plan/${id}/rows/${n}`, body);
-  function nextStatus(st) { return PLAN_ST[(PLAN_ST.indexOf(st) + 1) % PLAN_ST.length]; }
   const roomName = id => ((rooms.find(x => x.room_id === id) || {}).name || "");
   const groupSize = g => plan.cards.filter(c => planGroups(c).includes(g)).length;
   const rankOf = (c, g) => (c.rank || {})[g] || Infinity;
@@ -2453,8 +2452,8 @@ function boardView(host) {
     setCard(c.id, { after: "", pos: { x: right + 24, y: base.offsetTop } });
   }
   function cardEl(c, focus) {
-    const chip = tap("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下換下一個狀態",
-      text: PLAN_LABEL[c.status] || c.status }, () => setCard(c.id, { status: nextStatus(c.status) }));
+    const chip = tap("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下選狀態",
+      text: (PLAN_LABEL[c.status] || c.status) + " ▾" }, (e, b) => statusMenu(b, c.id, 0));
     const folded = isFolded(c.id);
     const fold = tap("button", { class: "pfold", "data-cardfold": c.id, title: folded ? "展開" : "收合成一行", text: folded ? "▶" : "▼" }, () => toggleFold(c.id));
     const peek = el("div", { class: "ppeek", "data-cardpeek": c.id, title: "點一下翻到前面看", text: `${c.id} ${c.title}${c.after ? `・等 ${c.after}` : ""}` });
@@ -2474,8 +2473,8 @@ function boardView(host) {
             tap("button", { class: "ptag" + (r.room ? "" : " none"), "data-rowroom": key, title: "點一下改這一列是哪間房的事",
               text: r.room ? `${r.room} ${roomName(r.room)}` : "沒標房間" }, (e, b) => roomMenu(b, c.id, n)),
             tap("button", { class: "pgo", "data-rowstart": key, title: "開始做這一列：送到它的房間", text: "▶ 開始做" }, () => start(c.id, n)))),
-        tap("button", { class: "plabel st-" + r.status, "data-rowstatus": key, title: "點一下換下一個狀態",
-          text: PLAN_LABEL[r.status] || r.status }, () => setRow(c.id, n, { status: nextStatus(r.status) })));
+        tap("button", { class: "plabel st-" + r.status, "data-rowstatus": key, title: "點一下選狀態",
+          text: (PLAN_LABEL[r.status] || r.status) + " ▾" }, (e, b) => statusMenu(b, c.id, n)));
     });
     const last = (c.sent || []).slice(-1)[0];
     const tags = (c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + roomName(r) }))
@@ -2824,6 +2823,16 @@ function boardView(host) {
       menu.box.replaceChildren(el("div", { class: "pm-head", text: `${id} 在 ${g === PLAN_GLOBAL ? "全域（沒有房間的卡）" : g + " " + roomName(g)}排第幾` }),
         ...Array.from({ length: size }, (_, i) => menuItem(cur === i + 1, `第 ${i + 1} 優先`, { "data-pickrank": String(i + 1) },
           () => { closeMenu(); if (cur !== i + 1) setCard(id, { rank: i + 1, rank_room: g }); })));
+    });
+  }
+  // 狀態：點一下展開五種讓人直接選（不用一個一個輪）；n 是列號，0 是整張卡
+  function statusMenu(anchor, id, n) {
+    popMenu(anchor, { "data-statusmenu": n ? `${id}:${n}` : id }, () => {
+      const c = plan.cards.find(x => x.id === id), r = n ? (c && c.rows[n - 1]) : c;
+      if (!r) return closeMenu();
+      menu.box.replaceChildren(el("div", { class: "pm-head", text: n ? `${id} 第 ${n} 列的狀態` : `${id} 的狀態` }),
+        ...PLAN_ST.map(st => menuItem(r.status === st, PLAN_LABEL[st], { "data-pickstatus": st },
+          () => { closeMenu(); if (r.status !== st) (n ? setRow(id, n, { status: st }) : setCard(id, { status: st })); })));
     });
   }
   function groupMenu(anchor) {
