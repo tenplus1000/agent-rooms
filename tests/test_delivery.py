@@ -327,6 +327,7 @@ class WakeTest(unittest.TestCase):
         m = self.keeper()
         desk = self.core.desk(USER, m)
         self.assertEqual(self.core.desk(USER, m)["room_id"], desk["room_id"])   # 同一間
+        self.assertEqual(desk["owner"], m)                                      # 主持是那個全域角色本人
         event = self.core.post(USER, desk["room_id"], "幫我看一下 R1")
         self.assertEqual(event["wake"], [m])
         self.assertEqual(self.core.post(m, desk["room_id"], "看完了")["wake"], [])  # 它回話不用叫誰
@@ -341,6 +342,7 @@ class WakeTest(unittest.TestCase):
         self.core.set_global(USER, "s-new", "maintainer", "維修")
         self.assertEqual(self.core.overview()["agents"][[a["session"] for a in self.core.overview()["agents"]].index(m)]["name"], "修房")  # 舊的讓出名字
         self.assertEqual(self.core.desk(USER, "s-new")["room_id"], desk["room_id"])   # 還是同一間
+        self.assertEqual(self.core.desk(USER, "s-new")["owner"], "s-new")             # 主持跟著換人
         self.assertEqual(self.core.post(USER, desk["room_id"], "在嗎")["wake"], ["s-new"])
 
     def test_old_desk_is_adopted_when_the_server_starts(self):

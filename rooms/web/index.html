@@ -786,7 +786,11 @@ function drawDeskFloat() {
   const old = $("deskFloat");
   const g = S.mode && globals().find(x => x.sid === S.mode);
   const desk = g && S.ov.rooms.find(r => r.desk === g.sid);
-  if (!desk) { if (old) old.remove(); S.floatAt = null; return; }
+  if (!desk) {
+    if (old) old.remove();
+    if (S.floatPush) { S.view.x -= S.floatPush; S.floatPush = 0; applyView(); }   // 收起：推開的地圖推回來
+    S.floatAt = null; return;
+  }
   const chip = document.querySelector(`#outside [data-global="${g.sid}"]`);
   const color = chip ? getComputedStyle(chip).borderTopColor : "#f0b72f";
   const fresh = !S.floatAt || S.floatAt.room !== desk.room_id;
@@ -820,7 +824,7 @@ function floatSpot(chip) {
   const bar = $("roombar").getBoundingClientRect();     // 按鈕底下留給職位的泡泡（它在這之後才畫）
   if (bar.width) avoid.push({ left: bar.left, right: bar.left + 260, top: bar.top, bottom: bar.bottom + 60 });
   const c = chip ? chip.getBoundingClientRect() : { left: stage.left, bottom: stage.top };
-  for (const k of [1, 0.85, 0.7, 0.55]) {
+  for (const k of [1, 0.85, 0.7, 0.55, 0.45]) {
     const w = FLOAT.w * k, h = FLOAT.h * k;
     const hit = (x, y) => avoid.some(b => x < b.right + gap && x + w > b.left - gap && y < b.bottom + gap && y + h > b.top - gap);
     let best = null;
@@ -832,8 +836,14 @@ function floatSpot(chip) {
       }
     if (best) return [best.x, best.y, k];
   }
-  // 畫面擠滿了：放在職位鈕底下那排按鈕的下面（拖得走）
-  return [Math.max(gap, Math.min(c.left, innerWidth - FLOAT.w - gap)), Math.max(stage.top, bar.bottom) + gap, 1];
+  // 畫面擠滿了：不疊在別的房間上，把地圖往右推開，在左邊騰出一塊放它；收起時推回來
+  const k = 0.55, w = FLOAT.w * k, h = FLOAT.h * k;
+  const x = stage.left + gap, y = Math.max(stage.top, bar.bottom) + gap;
+  const band = [...document.querySelectorAll("#svg [data-room]")].map(n => n.getBoundingClientRect())
+    .filter(b => b.width && b.top < y + h + gap && b.bottom > y - gap);
+  const push = band.length ? Math.max(0, x + w + gap - Math.min(...band.map(b => b.left))) : 0;
+  if (push) { S.view.x += push; S.floatPush = (S.floatPush || 0) + push; applyView(); }
+  return [x, y, k];
 }
 function dragFloat(e, box, kind) {
   e.preventDefault(); e.stopPropagation();

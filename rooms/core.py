@@ -663,7 +663,7 @@ class Core:
         return released
 
     def _adopt_desks(self):
-        """專屬管道跟著角色走：持有人已經不是全域角色的那間，交給現在同一種角色的人。
+        """專屬管道跟著角色走：持有人已經不是全域角色的那間，交給現在同一種角色的人；主持也是那個角色本人。
 
         換人當維修時，使用者照樣在同一間跟「維修」講話，不會多開一間。
         舊資料沒記 desk_kind 的，一律當成維修的（只有維修換過人）。
@@ -674,12 +674,15 @@ class Core:
         changed = False
         for room in self.state["rooms"].values():
             old = room.get("desk")
+            if old and old in found and room.get("owner") != old:
+                room["owner"] = old                 # 專屬管道的主持是那個角色本人（舊資料是使用者）
+                changed = True
             if not old or old in found:
                 continue
             kind = room.get("desk_kind", "maintainer")
             new = holders.get(kind)
             if new and new not in has:
-                room["desk"], room["desk_kind"] = new, kind
+                room["desk"], room["desk_kind"], room["owner"] = new, kind, new
                 has.add(new)
                 changed = True
         if changed:
@@ -704,7 +707,7 @@ class Core:
                 return room_id, False
         room_id = self._free_room_id()
         self.state["rooms"][room_id] = {"room_id": room_id, "name": f"{self.name_of(session)} 的專屬管道",
-                                        "owner": USER, "created_at": _now(), "whiteboard": "", "desk": session,
+                                        "owner": session, "created_at": _now(), "whiteboard": "", "desk": session,
                                         "desk_kind": self._globals()[session]["kind"]}
         self.events[room_id] = []
         self._emit(room_id, "room_created", actor, name=self.state["rooms"][room_id]["name"])
@@ -1465,7 +1468,8 @@ class Core:
                         room["paused"] = False
                         self._release_held(room_id, actor)
                 if not mentions and not everyone and host:
-                    wake.append(host)                # 使用者沒點名就是對負責人說（他暫時在別間也叫得到）
+                    if host not in wake:             # 專屬管道的負責人就是那個全域角色，上面已經叫了
+                        wake.append(host)            # 使用者沒點名就是對負責人說（他暫時在別間也叫得到）
                 elif not mentions and not everyone and not desk:
                     # 負責人不在房裡（例如使用者自己開的房）：判官判過就照判官，叫不到就叫房裡還在線上的人
                     if judged and judged.get("probs") is not None:
