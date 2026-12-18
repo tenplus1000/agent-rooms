@@ -208,6 +208,20 @@ def wait_load(cap=8):
     settle(2)
 
 
+def roombar_clear():
+    """職位選單那排按鈕：每顆的中心點和左緣，最上面的元素都要是按鈕本身；整排範圍內也不能疊著別的看得見的東西
+    （藏在按鈕縫隙、後面露出一截的也算）。底下的地圖不算。"""
+    return js("""(() => { const bar = document.getElementById('roombar'), bs = [...bar.querySelectorAll('button')];
+        if (!bs.length) return false;
+        const top = bs.every(b => { const r = b.getBoundingClientRect(), y = r.top + r.height / 2;
+            return [r.left + r.width / 2, r.left + 2].every(x => { const t = document.elementFromPoint(x, y); return t && b.contains(t); }); });
+        const r = bar.getBoundingClientRect(), skip = new Set([document.documentElement, document.body, ...['stage', 'world', 'svg', 'overlay'].map(i => document.getElementById(i))]);
+        let clean = true;
+        for (let x = r.left + 1; x < r.right; x += 4) for (let y = r.top + 1; y < r.bottom; y += 4)
+            for (const n of document.elementsFromPoint(x, y))
+                if (!skip.has(n) && !bar.contains(n) && !n.closest('#svg')) clean = false;
+        return top && clean; })()""")
+
 results = []
 
 
@@ -334,10 +348,49 @@ try:
     call("POST", f"/api/rooms/{desk['room_id']}/post", text="先做專案甲", **{"as": "r"})
     key("Escape"); sync()
     check("總管回話時六角形旁冒泡泡", "先做專案甲" in (js("[...document.querySelectorAll('.bubble')].map(b => b.innerText).join('|')") or ""))
+    check("常駐模式：泡泡不壓在職位選單的按鈕上", roombar_clear())
     shot("常駐模式")
     key("Escape"); settle(0.5)
     click(*center('#outside [data-global="r"]')); settle(0.8)
     check("再點一次離開模式", "沒選房間" in js("document.getElementById('targetName').textContent"))
+    # 點職位鈕：專屬管道浮出成虛線框的房（職位鈕的顏色），裡面畫成員、點成員有選單；再點一次收起
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
+    call("POST", "/api/register", session="d1", kind="claude", name="助手丙")
+    call("POST", "/api/move", session="d1", room_id=desk["room_id"])
+    sync()
+    check("沒點職位鈕時專屬管道不浮出", not js("!!document.getElementById('deskFloat')"))
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    check("有未讀時職位選單的按鈕上沒有壓著別的東西（泡泡移到按鈕底下）",
+          roombar_clear() and js("!!document.querySelector('.bubble.fixed')"))
+    check("點職位鈕浮出專屬管道", js("!!document.querySelector('#deskFloat[data-desk-float=\"resident\"] [data-desk-room]')"))
+    check("浮出的房是虛線框、顏色跟職位鈕一樣", js("""(() => { const chip = document.querySelector('#outside [data-global="r"]');
+        const ps = [...document.querySelectorAll('#deskFloat polygon')];
+        return ps.length > 0 && ps.every(p => p.getAttribute('stroke-dasharray') && p.getAttribute('stroke') === getComputedStyle(chip).borderTopColor); })()"""))
+    check("浮出的房照一般房顯示房名和負責人", all(t in (js("document.querySelector('#deskFloat').textContent") or "") for t in ("專屬管道", desk["room_id"], js("OWNER()"))))
+    check("浮出的房裡看得到成員", js("!!document.querySelector('#deskFloat [data-desk-room] .dot[data-session=\"d1\"]')"))
+    check("浮出的房不蓋住職位鈕、底下按鈕和其他房間", js("""(() => { const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
+        const over = n => { const b = n.getBoundingClientRect(); return b.width && f.left < b.right && f.right > b.left && f.top < b.bottom && f.bottom > b.top; };
+        return [...document.querySelectorAll('#svg [data-room], #outside .gchip, #roombar')].filter(over).length; })()""") == 0)
+    check("專屬管道還是不畫在地圖上", js("document.querySelectorAll('#svg [data-room]').length") == 2)
+    shot("常駐浮出專屬管道")
+    click(*center('#deskFloat .dot[data-session="d1"] circle')); settle(0.6)
+    check("點浮出房裡的成員有選單", "助手丙" in (js("document.querySelector('.pop .name') && document.querySelector('.pop .name').textContent") or "")
+          and all(t in (js("[...document.querySelectorAll('.pop .acts button')].map(b => b.textContent).join('|')") or "") for t in ("改名", "標下線")))
+    shot("浮出房的成員選單")
+    key("Escape"); settle(0.4)
+    lab = center('#deskFloat .room-label'); x0 = js("S.floatAt.x")
+    drag(lab, (lab[0] - 60, lab[1] + 30))
+    check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 + 60) < 2 and js("!!store.get('deskFloat:resident', null)")
+          and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
+    js("store.set('deskFloat:resident', null)")
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    check("再點職位鈕收起浮出的房", not js("!!document.getElementById('deskFloat')"))
+    ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    check("系統設減少動態時浮出不播動畫", js("getComputedStyle(document.getElementById('deskFloat')).animationName") == "none")
+    ws.cdp("Emulation.setEmulatedMedia", features=[])
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    call("POST", "/api/move", session="d1", room_id=None)
     # @ 別房的人：記在對方的房
     js("document.getElementById('input').focus()"); type_text("@工人A 那份怎麼樣"); key("Enter"); settle(1.5)
     check("@ 別房的人記在對方房（專案乙）", any("〔從" in (e.get("text") or "") and "@工人A 那份怎麼樣" in e.get("text", "")
@@ -424,6 +477,7 @@ try:
         js("document.querySelector('.dialog .row button:last-child').click()"); settle(1.5)
     js("Object.keys(S.wins).forEach(closeWin); S.mode = null; render()"); settle(0.3)
     click(*center('#outside [data-global="m"]')); settle(0.6)
+    check("維修職位選單的按鈕上沒有壓著別的東西", roombar_clear())
     check("維修鈕有看對話、改職位、改名、卸任", all(t in bar_buttons() for t in ("看對話", "改職位", "改名", "卸任")))
     shot("職位-有人當點開")
     press("卸任")

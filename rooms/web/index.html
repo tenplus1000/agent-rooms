@@ -58,6 +58,14 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .namesw.on b { background: var(--accent); }
 .namesw.on b::after { left: 12px; background: #fff; }
 .bubble.fixed { position: fixed; z-index: 21; }
+/* 浮出來的專屬管道：框外的空白讓滑鼠穿過去，底下的地圖照樣能拖 */
+.deskfloat { position: fixed; z-index: 16; pointer-events: none; }
+.deskfloat svg { display: block; overflow: visible; }
+.deskfloat svg > g { pointer-events: visiblePainted; }
+@media (prefers-reduced-motion: no-preference) {
+  .deskfloat.enter { animation: desk-in .18s ease-out; }
+  @keyframes desk-in { from { opacity: 0; transform: translateY(-8px); } }
+}
 .tchip { border: 1px solid var(--line); color: var(--dim); border-radius: 14px; padding: 2px 12px; cursor: pointer; white-space: nowrap; }
 .tchip:hover { color: var(--text); }
 .tidy-pop { width: min(370px, calc(100vw - 16px)); }
@@ -658,34 +666,37 @@ function render() {
   rooms().map((r, i) => [r, roomPos(r, i)]).sort((a, b) => a[1][1] - b[1][1] || a[1][0] - b[1][0])
     .forEach(([r, pos]) => drawRoom(svg, overlay, r, pos));
   drawOutside(); drawTools();
-  updateTarget(); placeRoombar();
+  updateTarget(); placeRoombar(); drawDeskFloat();
   for (const id of Object.keys(S.wins)) if (!S.ov.rooms.find(r => r.room_id === id)) closeWin(id);
 }
-function drawRoom(svg, overlay, r, [px, py]) {
-  const sel = S.sel === r.room_id || S.multi.has(r.room_id);
-  const g = el("g", { transform: `translate(${px},${py})`, "data-room": r.room_id });
-  const line = sel ? "var(--cube-sel)" : "var(--cube-line)";
+// look：浮出來的專屬管道（見 drawDeskFloat）用職位鈕的顏色畫虛線框，拖頂面或房名是搬浮窗，不是搬地圖上的房
+function drawRoom(svg, overlay, r, [px, py], look) {
+  const sel = !look && (S.sel === r.room_id || S.multi.has(r.room_id));
+  const g = el("g", { transform: `translate(${px},${py})`, [look ? "data-desk-room" : "data-room"]: r.room_id });
+  const line = look ? look.color : sel ? "var(--cube-sel)" : "var(--cube-line)";
+  const dash = look ? "6 4" : null;
+  const grab = e => look ? look.grab(e) : startRoomDrag(e, r);
   // 後面的牆和地板（淡）
-  g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,D,0],[0,D,0]]), fill: "rgba(108,182,255,0.05)", stroke: line, "stroke-width": 1 }));
-  g.append(el("polygon", { points: pts([[0,0,0],[0,D,0],[0,D,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35 }));
-  g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,0,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35 }));
+  g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,D,0],[0,D,0]]), fill: "rgba(108,182,255,0.05)", stroke: line, "stroke-width": 1, "stroke-dasharray": dash }));
+  g.append(el("polygon", { points: pts([[0,0,0],[0,D,0],[0,D,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
+  g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,0,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
   // 負責人的位置（地板前方）
   const seat = [W * 0.78, D * 0.78];
   const [sx, sy] = iso(seat[0], seat[1], 0);
   const seated = r.members.some(m => m.session === r.owner);
   g.append(el("ellipse", { cx: sx, cy: sy, rx: 24, ry: 13, fill: seated ? "rgba(240,183,47,0.04)" : "rgba(240,183,47,0.08)",
-    stroke: seated ? "none" : "var(--warn)", "stroke-dasharray": "3 3", "data-seat": r.room_id }));
+    stroke: seated ? "none" : "var(--warn)", "stroke-dasharray": "3 3", "data-seat": look ? null : r.room_id }));   // 專屬管道的負責人固定是使用者：不收拖上來的點
   // 負責人暫時去了別間：★ 空著，寫他在哪（叫他的訊息照樣送得到）
   const away = !seated && r.owner !== S.ov.user.id ? agentBy(r.owner) : null;
   if (!seated) g.append(el("text", { x: sx, y: sy + 4, class: "room-sub", "text-anchor": "middle", fill: "var(--warn)", "pointer-events": "none",
     text: away ? `★ ${r.owner_name}（${away.room_id ? "在 " + away.room_id : "房外"}）` : "★ " + OWNER() }));
   // 前面兩面牆（透明）
-  g.append(el("polygon", { points: pts([[0,D,0],[W,D,0],[W,D,H],[0,D,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none" }));
-  g.append(el("polygon", { points: pts([[W,0,0],[W,D,0],[W,D,H],[W,0,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none" }));
+  g.append(el("polygon", { points: pts([[0,D,0],[W,D,0],[W,D,H],[0,D,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none", "stroke-dasharray": dash }));
+  g.append(el("polygon", { points: pts([[W,0,0],[W,D,0],[W,D,H],[W,0,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none", "stroke-dasharray": dash }));
   // 頂面：點它選房間
-  const top = el("polygon", { points: pts([[0,0,H],[W,0,H],[W,D,H],[0,D,H]]), fill: sel ? "rgba(108,182,255,0.16)" : "rgba(108,182,255,0.06)",
-    stroke: line, "stroke-width": sel ? 2 : 1, style: "cursor:pointer" });
-  top.addEventListener("pointerdown", e => startRoomDrag(e, r));
+  const top = el("polygon", { points: pts([[0,0,H],[W,0,H],[W,D,H],[0,D,H]]), fill: look ? look.color : sel ? "rgba(108,182,255,0.16)" : "rgba(108,182,255,0.06)",
+    "fill-opacity": look ? 0.1 : null, stroke: line, "stroke-width": sel || look ? 2 : 1, "stroke-dasharray": dash, style: look ? "cursor:move" : "cursor:pointer" });
+  top.addEventListener("pointerdown", grab);
   g.append(top);
   // 成員的點
   const others = r.members.filter(m => m.session !== r.owner && !m.off);
@@ -714,7 +725,7 @@ function drawRoom(svg, overlay, r, [px, py]) {
   const [lx, ly] = iso(0, 0, H);
   const flags = [r.paused ? "暫停中" : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
   const label = el("text", { x: lx, y: ly - 26, class: "room-label", "text-anchor": "middle", text: `${r.name}` });
-  label.addEventListener("pointerdown", e => startRoomDrag(e, r));
+  label.addEventListener("pointerdown", grab);
   g.append(label);
   g.append(el("text", { x: lx, y: ly - 11, class: "room-sub", "text-anchor": "middle",
     text: `${r.room_id}・${OWNER()} ${r.owner_name}${flags ? "・" + flags : ""}`, fill: r.paused ? "var(--warn)" : null }));
@@ -737,7 +748,7 @@ function drawRoom(svg, overlay, r, [px, py]) {
   if (linked.length) g.append(el("text", { x: lx, y: ly + 4, class: "room-sub", "text-anchor": "middle", fill: "var(--cube-sel)",
     "data-linked": r.room_id, text: `共用白板：${linked.join("、")}` }));
   svg.append(g);
-  drawBubble(overlay, r, px + lx, py + ly - 50);
+  if (overlay) drawBubble(overlay, r, px + lx, py + ly - 50);
 }
 function drawDot(g, m, [x, y], room, isOwner, small) {
   const [state] = stateOf(m);
@@ -763,6 +774,71 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
   }
   dot.addEventListener("pointerdown", e => startDotDrag(e, m, room));
   g.append(dot);
+}
+// 全域職位的專屬管道不畫在地圖上；點職位鈕（進入跟它講話的模式）時浮出一間虛線框的房，顏色跟那顆鈕一樣，
+// 裡面照一般房間畫成員，點成員是同一個選單。再點一次職位鈕（離開模式）就收起：沿用職位鈕本來的開關，不多一顆鈕。
+// 浮在畫面上、不跟地圖縮放：打開時找不蓋到房間、職位鈕、底下那排按鈕和視窗的空處，原尺寸放不下就縮小一點再找；
+// 拖頂面或房名可以搬（這台瀏覽器記著）。
+const FLOAT = { w: 290, h: 330, x: 15, y: 56 };
+function drawDeskFloat() {
+  const old = $("deskFloat");
+  const g = S.mode && globals().find(x => x.sid === S.mode);
+  const desk = g && S.ov.rooms.find(r => r.desk === g.sid);
+  if (!desk) { if (old) old.remove(); S.floatAt = null; return; }
+  const chip = document.querySelector(`#outside [data-global="${g.sid}"]`);
+  const color = chip ? getComputedStyle(chip).borderTopColor : "#f0b72f";
+  const fresh = !S.floatAt || S.floatAt.room !== desk.room_id;
+  const box = el("div", { id: "deskFloat", class: "deskfloat" + (fresh ? " enter" : ""), "data-desk-float": g.kind });
+  if (fresh) {
+    const kept = store.get("deskFloat:" + g.kind, null);
+    const [x, y, k] = kept && kept[0] >= 0 && kept[1] >= 0 && kept[0] + 80 < innerWidth && kept[1] + 80 < innerHeight
+      ? [kept[0], kept[1], kept[2] || 1] : floatSpot(chip);
+    S.floatAt = { room: desk.room_id, x, y, k };
+  }
+  const svg = el("svg", { width: FLOAT.w * S.floatAt.k, height: FLOAT.h * S.floatAt.k, viewBox: `0 0 ${FLOAT.w} ${FLOAT.h}` });
+  drawRoom(svg, null, desk, [FLOAT.x, FLOAT.y], { color, grab: e => dragFloat(e, box, g.kind) });
+  box.append(svg);
+  box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
+  if (old) old.replaceWith(box); else document.body.append(box);
+}
+function floatSpot(chip) {
+  const stage = $("stage").getBoundingClientRect(), gap = 8;
+  const avoid = [...document.querySelectorAll("#svg [data-room], #roombar, #tooldock > *, #quota > *, #toolpane, .win, .bubble, #outside .gchip")]
+    .map(n => n.getBoundingClientRect()).filter(b => b.width && b.height);
+  const bar = $("roombar").getBoundingClientRect();     // 按鈕底下留給職位的泡泡（它在這之後才畫）
+  if (bar.width) avoid.push({ left: bar.left, right: bar.left + 260, top: bar.top, bottom: bar.bottom + 60 });
+  const c = chip ? chip.getBoundingClientRect() : { left: stage.left, bottom: stage.top };
+  for (const k of [1, 0.85, 0.7, 0.55]) {
+    const w = FLOAT.w * k, h = FLOAT.h * k;
+    const hit = (x, y) => avoid.some(b => x < b.right + gap && x + w > b.left - gap && y < b.bottom + gap && y + h > b.top - gap);
+    let best = null;
+    for (let y = stage.top + gap; y + h <= stage.bottom - gap; y += 16)
+      for (let x = stage.left + gap; x + w <= stage.right - gap; x += 16) {
+        if (hit(x, y)) continue;
+        const d = Math.hypot(x - c.left, y - c.bottom);            // 空處裡離職位鈕最近的
+        if (!best || d < best.d) best = { x, y, d };
+      }
+    if (best) return [best.x, best.y, k];
+  }
+  // 畫面擠滿了：放在職位鈕底下那排按鈕的下面（拖得走）
+  return [Math.max(gap, Math.min(c.left, innerWidth - FLOAT.w - gap)), Math.max(stage.top, bar.bottom) + gap, 1];
+}
+function dragFloat(e, box, kind) {
+  e.preventDefault(); e.stopPropagation();
+  const sx = e.clientX, sy = e.clientY, x0 = S.floatAt.x, y0 = S.floatAt.y;
+  S.dragging = true;
+  const move = ev => {
+    S.floatAt.x = Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80));
+    S.floatAt.y = Math.max(0, Math.min(y0 + ev.clientY - sy, innerHeight - 80));
+    box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    S.dragging = false;
+    if (S.floatAt.x !== x0 || S.floatAt.y !== y0) store.set("deskFloat:" + kind, [S.floatAt.x, S.floatAt.y, S.floatAt.k]);
+    if (S.dirty) render();
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
 // 上方欄的短名：中日韓字算 2、其他算 1，留到 10（中文約 5 個字、英文約 10 個字母），切掉的加「…」；完整名字在滑鼠提示裡
 // 成員是哪家、用哪個帳號：轉送程式回報了帳號就寫帳號名（例如 work-2），沒有才寫平台或 Claude／Codex
@@ -796,7 +872,10 @@ function drawOutside() {
       n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null);
     chip.addEventListener("click", () => { S.mode = S.mode === key ? null : key; if (S.mode) S.sel = null; render(); });
     box.append(chip);
-    if (desk) requestAnimationFrame(() => { const b = chip.getBoundingClientRect(); drawBubble(document.body, desk, b.left + 60, b.bottom + 52, true); });
+    // 泡泡放在職位鈕底下；點開這顆鈕時那裡是職位選單那排按鈕，泡泡改放到按鈕底下，不壓在一起
+    if (desk) requestAnimationFrame(() => { const b = chip.getBoundingClientRect(), bar = $("roombar");
+      const below = S.mode === key && bar.style.display !== "none" ? Math.max(b.bottom, bar.getBoundingClientRect().bottom) : b.bottom;
+      drawBubble(document.body, desk, b.left + 60, below + (below === b.bottom ? 52 : 62), true); });   // 泡泡的數字徽章往上凸，跟按鈕再隔開一點
   }
   const loose = agents().filter(a => !a.room_id && !(S.ov.globals || {})[a.session] && !a.off && !a.shelved);
   const offN = offline().length;
@@ -1818,8 +1897,8 @@ function startDotDrag(e, m, room) {
     ghost.remove();
     const hit = document.elementsFromPoint(ev.clientX, ev.clientY);
     const seat = hit.find(n => n.getAttribute && n.getAttribute("data-seat"));
-    const cube = hit.map(n => n.closest && n.closest("[data-room]")).find(Boolean);
-    const target = seat ? seat.getAttribute("data-seat") : cube ? cube.getAttribute("data-room") : null;
+    const cube = hit.map(n => n.closest && n.closest("[data-room], [data-desk-room]")).find(Boolean);   // 浮出來的專屬管道也算一間
+    const target = seat ? seat.getAttribute("data-seat") : cube ? cube.getAttribute("data-room") || cube.getAttribute("data-desk-room") : null;
     const from = room ? room.room_id : null;
     const wasOwner = room && room.owner === m.session;
     // 移房跟換負責人分開：拖到別間只是移房（負責人身分留著，叫他的訊息照樣送到）；
@@ -2929,7 +3008,7 @@ const TOUR_TOPICS = [
     { sel: "#top [data-role]", side: "bottom", title: "維修與常駐：兩個職位鈕",
       text: "上面這排一直有兩顆職位鈕。<b>維修</b>專門改房間工具本身，房間壞了、訊息送不到時叫醒它；<b>常駐</b>掌握全局、幫你派房，不改程式。兩個都不用待在任何房間，每間房都看得到。鈕上大字是現在擔任的對話名字，小字是職位；虛線、大字寫「未指定」就是還沒有人當。" },
     { sel: "#roombar", demo: { role: "maintainer" }, title: "點開職位鈕",
-      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
+      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」。點開時它的專屬管道會浮出成一間虛線框的房，裡面看得到它開的成員，再點一次職位鈕收起。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
     { sel: ".dialog", demo: { role: "maintainer", panel: "rolePick" }, title: "指定：選一個對話",
       text: "按「指定」會打開這張清單（導覽只是給你看，不會真的指定）。清單是這台電腦上的 Claude Code 和 Codex 對話：想用新的，就在終端機輸入 claude 或 codex，或打開 Claude 桌面版，隨便打一句話送出，它就會出現在這裡。點一個、按「下一步」，再確認一次就指定好了，不用打任何指令。" },
     { sel: "#top [data-role]", side: "bottom", title: "卸任與換人",
