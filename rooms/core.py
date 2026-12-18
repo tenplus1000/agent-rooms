@@ -2763,6 +2763,9 @@ class Core:
                             break
                 view["recent"] = [{"seq": e["seq"], "at": e["at"], "from": e["from_name"], "type": e["type"],
                                    "text": (e.get("text") or e.get("detail") or "")[:120]} for e in reversed(posts)]
+                if actor and not self._can_see(actor, rid):
+                    # 知識邊界：一般成員（包括從遠端入口來的）只拿得到別房的名字、成員、位置這類畫面要的資訊，看不到裡面講了什麼
+                    view["recent"], view["whiteboard"] = [], ""
                 view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)

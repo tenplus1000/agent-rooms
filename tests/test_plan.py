@@ -475,3 +475,15 @@ class McpTools(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverviewBoundary(Base):
+    def test_member_sees_only_own_rooms_content(self):
+        self.core.post(USER, self.r2, "別房的秘密")
+        self.core.post(USER, self.r1, "自己房的事")
+        view = {r["room_id"]: r for r in self.core.overview("m1")["rooms"]}
+        self.assertEqual(view[self.r2]["recent"], [])                       # 別房：看不到講了什麼
+        self.assertEqual(view[self.r2]["whiteboard"], "")
+        self.assertIn("自己房的事", json.dumps(view[self.r1]["recent"], ensure_ascii=False))
+        full = {r["room_id"]: r for r in self.core.overview(USER)["rooms"]}   # 使用者照舊全部
+        self.assertIn("別房的秘密", json.dumps(full[self.r2]["recent"], ensure_ascii=False))
