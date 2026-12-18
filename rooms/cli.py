@@ -10,6 +10,7 @@
 import argparse
 import datetime
 import json
+import re
 import os
 import sys
 import time
@@ -445,13 +446,16 @@ def global_hook(session, event_name, full, overview):
                      if desk else f"你的專屬管道還沒開（{USER_NAME} 第一次不選房間跟你講話時會自動開）；開成員前先問 {USER_NAME} 放哪間，不另開房。")
         parts.append(rules.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, name=me["name"], call=call_of(session, g, overview), session=session,
                                   room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
-        parts.append(summary_of(overview))
-        if calendar_text(overview):
-            parts.append(calendar_text(overview))
+    # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
+    # 重要的排前面：規則 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
+    if lines:
+        parts.append(calls_text(lines, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts) - 1500))
+    if full:
         if desk and tools_text(overview, [desk]):
             parts.append(tools_text(overview, [desk]))
-    if lines:
-        parts.append("找你的訊息：\n" + "\n".join(lines))
+        if calendar_text(overview):
+            parts.append(calendar_text(overview))
+        parts.append(summary_of(overview, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts)))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                              "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
     _ack_shown(session, got)
@@ -482,10 +486,30 @@ def calendar_text(overview):
     return f"{USER_NAME} 的行程（今天 {today.isoformat()}；看全部、新增、刪除用 `room cal`）：\n" + "\n".join(rows)
 
 
-def summary_of(overview):
-    """每間房一段：負責人、成員狀態、暫停／亮燈、最後幾則。沒人在的房間收成一行。"""
+CONTEXT_BUDGET = 9500        # Claude Code 一段 hook 內容的上限是 10,000 字元，留一點餘裕
+RECENT_HOURS = 24
+
+
+def calls_text(lines, budget):
+    """找你的訊息：放得下就全放；放不下就放前面的，最後寫明還有幾則、在哪幾間房（用 room read 看），不默默丟掉。"""
+    head, kept = "找你的訊息：", []
+    budget = max(budget, 2000)
+    for i, line in enumerate(lines):
+        if len(head) + sum(len(x) + 1 for x in kept) + len(line) > budget:
+            rest = lines[i:]
+            rooms = sorted({m.group(1) for x in rest for m in [re.search(r"（(R\d+)）", x)] if m})
+            kept.append(f"……還有 {len(rest)} 則沒放進來（{'、'.join(rooms) or '各房'}），用 `room read --room <房號>` 看")
+            break
+        kept.append(line)
+    return head + "\n" + "\n".join(kept)
+
+
+def summary_of(overview, budget=CONTEXT_BUDGET):
+    """每間房一行：房號、房名、負責人、成員狀態、暫停／亮燈；24 小時內有動靜的附最後一則（80 字）。
+    沒人在的房間收成一行。超過 budget 就從最久沒動靜的房開始拿掉那一則，還不夠就截斷並寫明。"""
     agents = {a["session"]: a for a in overview["agents"]}
-    active, idle = [], []
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=RECENT_HOURS)).isoformat()
+    rows, idle = [], []
     for r in overview["rooms"]:
         if not r["members"] and not r.get("lit"):
             idle.append(f"{r['room_id']} {r['name']}")
@@ -493,19 +517,30 @@ def summary_of(overview):
         flags = [f for f, on in (("暫停中", r.get("paused")), (f"亮燈 {r.get('lit')}", r.get("lit"))) if on]
         people = []
         for m in r["members"]:
-            state = "下線" if m.get("off") else ("勿擾" if m.get("dnd") else "")
+            if m.get("off"):                       # 下線的只算人數，名字不列（房間現況要的是現在誰在）
+                continue
+            state = "勿擾" if m.get("dnd") else ""
             fail = agents.get(m["session"], {}).get("delivery") or {}
             if fail.get("action") in FAILED:
                 state = (state + "，" if state else "") + f"送不到（{fail['action']}）"
             people.append(m["name"] + (f"（{state}）" if state else ""))
-        lines = [f"■ {r['room_id']} {r['name']}｜{OWNER_LABEL} {r['owner_name']}"
-                 + (f"｜{'、'.join(flags)}" if flags else "") + f"｜成員：{'、'.join(people) or '（沒人）'}"]
-        for e in r.get("recent", []):
-            lines.append(f"  #{e['seq']} {local_time(e['at'])} {e['from']}：{e['text'][:100]}")
-        active.append("\n".join(lines))
-    text = "各房間現況：\n" + "\n".join(active)
-    if idle:
-        text += "\n（沒人在的房間：" + "、".join(idle) + "）"
+        gone = sum(1 for m in r["members"] if m.get("off"))
+        line = (f"■ {r['room_id']} {r['name']}｜{OWNER_LABEL} {r['owner_name']}" + (f"｜{'、'.join(flags)}" if flags else "")
+                + f"｜在線：{'、'.join(people) or '（沒人）'}" + (f"（另 {gone} 人下線）" if gone else ""))
+        last = (r.get("recent") or [None])[-1]
+        tail = (f"\n  #{last['seq']} {local_time(last['at'])} {last['from']}：{' '.join(last['text'].split())[:80]}"
+                if last and last.get("at", "") >= since else "")
+        rows.append([last["at"] if last else "", line, tail])
+    def render():
+        text = "各房間現況（每間最後一則；看更多用 `room read --room <房號>`）：\n" + "\n".join(l + t for _, l, t in rows)
+        return text + ("\n（沒人在的房間：" + "、".join(idle) + "）" if idle else "")
+    for row in sorted(rows, key=lambda x: x[0]):        # 太長：從最久沒動靜的房開始拿掉最後一則
+        if len(render()) <= budget:
+            break
+        row[2] = ""
+    text = render()
+    if len(text) > budget:
+        text = text[:max(0, budget - 40)].rsplit("\n", 1)[0] + "\n……（放不下，其餘用 `room rooms` 看）"
     return text
 
 

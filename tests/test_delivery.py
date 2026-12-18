@@ -600,6 +600,9 @@ class HookTest(LiveServer):
         self.assertIn("各房間現況", context)
         self.assertIn(f"{OWNER_LABEL} 主持", context)
         self.assertIn("@維修 送不到", context)
+        # Claude Code 一段 hook 內容超過 10,000 字元就只放前 2,000：整份要放得下、找你的訊息排在房間現況前面
+        self.assertLess(len(context), 10000)
+        self.assertLess(context.index("@維修 送不到"), context.index("各房間現況"))
         self.assertIsNone(self.run_hook("s-m", "PostToolUse"))           # 沒人再找它就不插話
         self.core.post("s-cx", self.room, "@維修 還是不行")
         self.assertIn("還是不行", self.run_hook("s-m", "PostToolUse"))
