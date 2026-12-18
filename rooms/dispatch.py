@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -1474,11 +1475,26 @@ def hint_loop():
         time.sleep(HINT_EVERY)
 
 
+def local_service_installed():
+    """這台有沒有啟用 rooms-local 的 systemd 使用者服務（Linux／WSL 才有；macOS 沒有 systemctl，回 False）。"""
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        out = subprocess.run(["systemctl", "--user", "is-enabled", "rooms-local"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.stdout.strip() == "enabled"
+
+
 def start_local_helper():
     """順便把本機小幫手（rooms/local.py，網頁的「開視窗」等按鈕靠它）開起來，使用者不用另外跑 `room local`。
     那個埠已經有人在聽（另外跑著的小幫手、systemd 服務）就不開；ROOMS_LOCAL_PORT=0 關掉。"""
     from rooms import local
     if not local.PORT:
+        return
+    if local_service_installed():
+        # 有 systemd 服務就交給它（它自己重啟、不跟著轉送程式斷）；這裡再開一個，誰先搶到埠另一個就一直起不來
+        log("本機小幫手交給 systemd 的 rooms-local 服務，不另外開")
         return
     import socket
     with socket.socket() as probe:

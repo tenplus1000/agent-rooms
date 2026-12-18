@@ -319,3 +319,28 @@ class OpenFilesTest(unittest.TestCase):
                 self.assertEqual(run.call_args[0][0][0], "lsof")
             with mock.patch.object(procs.subprocess, "run", side_effect=OSError):
                 self.assertIsNone(procs.open_files())                    # 沒有 lsof：不確定，不動檔案
+
+
+class LocalHelperOwnerTest(unittest.TestCase):
+    """本機小幫手只留一個來源：有 systemd 服務就交給它，轉送程式不再另外開（不然搶埠、另一個一直重啟失敗）。"""
+    @covers("rooms.dispatch.local_service_installed", os=("wsl", "linux"))
+    def test_enabled_service_means_the_dispatcher_leaves_it(self):
+        from rooms import dispatch
+        for system in ("wsl", "linux"):
+            with simulate(system), mock.patch.object(dispatch.shutil, "which", return_value="/usr/bin/systemctl"), \
+                    mock.patch.object(dispatch.subprocess, "run", return_value=mock.Mock(stdout="enabled\n")):
+                self.assertTrue(dispatch.local_service_installed())
+            with simulate(system), mock.patch.object(dispatch.shutil, "which", return_value="/usr/bin/systemctl"), \
+                    mock.patch.object(dispatch.subprocess, "run", return_value=mock.Mock(stdout="disabled\n")):
+                self.assertFalse(dispatch.local_service_installed())
+
+    @covers("rooms.dispatch.local_service_installed", os="darwin")
+    def test_macos_has_no_service_so_the_dispatcher_starts_it(self):
+        from rooms import dispatch
+        with simulate("darwin"), mock.patch.object(dispatch.shutil, "which", return_value=None):
+            self.assertFalse(dispatch.local_service_installed())
+        started = []
+        with simulate("darwin"), mock.patch.object(dispatch, "local_service_installed", return_value=False), \
+                mock.patch("rooms.local.PORT", 0):
+            dispatch.start_local_helper()                        # 埠設 0 等於關掉：不開、不出錯
+        self.assertEqual(started, [])

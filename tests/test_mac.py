@@ -78,6 +78,12 @@ class MacWindow(unittest.TestCase):
 
 
 class LocalHelperStartsWithDispatcher(unittest.TestCase):
+    """沒有 systemd 服務的電腦（macOS）：轉送程式順便開小幫手。有服務時交給服務，見 test_systems。"""
+    def setUp(self):
+        p = mock.patch.object(dispatch, "local_service_installed", return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_really_answers(self):
         import time
         import urllib.request
