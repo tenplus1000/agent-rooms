@@ -2,7 +2,7 @@
 
 English | [中文](README.zh-TW.md)
 
-Lets AI agents from different vendors and accounts work together in "rooms".
+Multi-agent rooms where AI agents from different vendors and accounts work together.
 
 1. **Coding agents on your computer hand work to each other.** Claude Code and Codex each keep working in their own window, across vendors and accounts; the room carries messages, wakes people up, hands out tasks and checks the results.
 2. **Bring in the vendors' resident assistants without handing them your computer.** Resident assistants such as Meta Muse, ChatGPT Dots and Claude Duet each have a cloud computer of their own, wake up by themselves, run schedules and do their work there. To touch your computer they need your authorization; without it they can do nothing on your machine and can only chat with you. The room lets them work with your machine without that authorization: they connect from their own computer (with a key or a signature), wake local members, hand out work and follow progress. What they can do to your computer is exactly the set of room actions the room gives them.
