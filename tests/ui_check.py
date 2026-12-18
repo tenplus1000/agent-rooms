@@ -956,9 +956,10 @@ try:
     p2 = call("POST", "/api/plan", title="季報", rooms=[rd])["id"]
     call("POST", f"/api/plan/{p2}/rows", text="整理數字", status="doing", room=rd)
     p3 = call("POST", "/api/plan", title="還沒有房間的事")["id"]
-    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardZoom', '1')")
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardGroup', JSON.stringify('status')); localStorage.setItem('rooms.boardZoom', '1')")
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("看板畫出三張卡", js("document.querySelectorAll('.plan-stage [data-card]').length") == 3)
+    card_of = lambda cid: next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == cid)
     check("有 pos 的卡照位置擺", js(f"(() => {{ const n = document.querySelector('[data-card=\"{p1}\"]'); return n.offsetLeft === 30 && n.offsetTop === 30; }})()"))
     check("沒有 pos 的新卡排在空的地方（不重疊）", js("""(() => { const r = [...document.querySelectorAll('.plan-stage [data-card]')].map(n => n.getBoundingClientRect());
         return r.every((a, i) => r.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)); })()"""))
@@ -973,16 +974,24 @@ try:
     js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').click()"); settle(1)
     check("點狀態換下一個狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p1)["status"] == "doing")
     check("畫面跟著換狀態", js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').textContent") == "進行中")
-    card_of = lambda cid: next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == cid)
-    # 優先序：卡和列都點一下換下一個（未定→高→中→低→未定），畫面看得出來
-    js(f"document.querySelector('[data-cardpri=\"{p2}\"]').click()"); settle(1)
-    check("點卡的優先序換成高", card_of(p2).get("priority") == "high")
-    check("高優先的卡有標示", js(f"""(() => {{ const n = document.querySelector('[data-card="{p2}"]'), c = n.querySelector('[data-cardpri]');
-        return n.classList.contains('pri-high') && c.textContent === '高' && getComputedStyle(c).color !== getComputedStyle(n.querySelector('.ptitle')).color; }})()"""))
-    js(f"document.querySelector('[data-cardpri=\"{p2}\"]').click()"); settle(1)
-    check("再點一下換成中", card_of(p2).get("priority") == "mid")
-    js(f"document.querySelector('[data-rowpri=\"{p1}:1\"]').click()"); settle(1)
-    check("點列的優先序", card_of(p1)["rows"][0].get("priority") == "high" and js(f"document.querySelector('[data-rowpri=\"{p1}:1\"]').textContent") == "高")
+    # 優先序＝房內排名：那間房只有一張卡就固定 #1、不給選；多一張才是按鈕，點了選第幾，其他卡往後讓；列上沒有優先序
+    check("單卡的房：排名只顯示 #1、不是按鈕", js(f"(() => {{ const n = document.querySelector('[data-cardrank=\"{p2}:{rd}\"]'); return !!n && n.tagName === 'SPAN' && n.textContent === '{rd} #1'; }})()"))
+    check("沒房的卡排在全域", js(f"(() => {{ const n = document.querySelector('[data-cardrank=\"{p3}:_\"]'); return !!n && n.textContent === '全域 #1'; }})()"))
+    js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').click()"); settle(0.4)
+    check("點單卡的排名不跳選單", not js("!!document.querySelector('[data-rankmenu]')"))
+    check("列上沒有優先序", not js("!!document.querySelector('[data-rowpri], [data-cardpri], .ppri')"))
+    p7 = call("POST", "/api/plan", title="也在丁", rooms=[rd])["id"]
+    until(f"!!document.querySelector('button[data-cardrank=\"{p7}:{rd}\"]')")
+    check("新卡進房排最後", card_of(p7)["rank"] == {rd: 2} and js(f"document.querySelector('[data-cardrank=\"{p7}:{rd}\"]').textContent") == f"{rd} #2 ▾")
+    check("同房多一張後，原本那張也變成能選", js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').tagName") == "BUTTON")
+    click(*center(f'[data-cardrank="{p7}:{rd}"]')); settle(0.5)
+    check("點排名跳出 1..N 的選單（N＝那間房的卡數）", js("[...document.querySelectorAll('[data-rankmenu] [data-pickrank]')].map(b => b.dataset.pickrank).join()") == "1,2"
+          and js("document.querySelector('[data-rankmenu] .pm-item.on').dataset.pickrank") == "2")
+    shot("個人：看板排名選單")
+    js("document.querySelector('[data-rankmenu] [data-pickrank=\"1\"]').click()"); settle(1)
+    check("選了第 1：插隊，同房的往後讓", card_of(p7)["rank"] == {rd: 1} and card_of(p2)["rank"] == {rd: 2} and not js("!!document.querySelector('[data-rankmenu]')"))
+    check("畫面跟著換名次", js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').textContent") == f"{rd} #2 ▾"
+          and js(f"document.querySelector('[data-cardrank=\"{p7}:{rd}\"]').classList.contains('top')"))
     # 點列的狀態換下一個
     js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').click()"); settle(1)
     check("點列的狀態換下一個（卡住→可以結案）", card_of(p1)["rows"][1]["status"] == "ready"
@@ -1003,13 +1012,13 @@ try:
     click(*center(f'[data-rowroom="{p1}:3"]')); settle(0.6)
     js(f"document.querySelector('[data-planmenu] [data-pickroom=\"{rd}\"]').click()"); settle(1)
     check("點列的房間標籤改房（選了就關）", card_of(p1)["rows"][2].get("room") == rd and not js("!!document.querySelector('[data-planmenu]')"))
-    shot("個人：看板優先序與房間")
+    shot("個人：看板排名與房間")
     # 縮放：按鈕、滾輪、重設；比例記在這台瀏覽器；放大後拖卡，存的位置是縮放前的座標
     js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)
     check("按＋放大到 120%", js("document.querySelector('[data-zoomlevel]').textContent") == "120%"
           and "scale(1.2)" in (js("document.querySelector('.plan-world').style.transform") or ""))
     check("縮放比例記在瀏覽器", js("localStorage.getItem('rooms.boardZoom')") == "1.2")
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 0; s.scrollTop = 0"); settle(0.3)
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 * 1.2 - 12; s.scrollTop = 1500 * 1.2 - 12"); settle(0.3)   # 捲到卡片那邊（四周留白 1500）
     before = js(f"(() => {{ const n = document.querySelector('[data-card=\"{p2}\"]'), b = n.getBoundingClientRect(); return [n.offsetLeft, n.offsetTop, b.left, b.top]; }})()")
     a = center(f'[data-card="{p2}"] .ptitle')
     drag(a, (a[0] + 120, a[1] + 60)); settle(1)
@@ -1025,6 +1034,14 @@ try:
     drag((sb[0], sb[1]), (sb[0] - 70, sb[1] - 40)); settle(0.5)
     sa = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
     check("拖空白處移動整張看板", not hit_card and sa[0] - sb[2] > 50 and sa[1] - sb[3] > 25)
+    # 100% 時也要拖得動（四周有留白），而且往左上也拖得動
+    js("document.querySelector('[data-zoom=\"reset\"]') && document.querySelector('[data-zoom=\"reset\"]').click()"); settle(0.4)
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)   # 卡片在左上角的位置（開啟時的樣子）
+    s0 = js("(() => { const s = document.querySelector('.plan-stage'), b = s.getBoundingClientRect(); return [b.right - 30, b.bottom - 30, s.scrollLeft, s.scrollTop]; })()")
+    drag((s0[0], s0[1]), (s0[0] + 90, s0[1] + 70)); settle(0.5)
+    s1 = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
+    check("100% 時拖空白處也能往左上移", s0[2] - s1[0] > 60 and s0[3] - s1[1] > 40)
+    js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)          # 回到 120%，後面的檢查照舊
     js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5)
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("關掉再開，縮放比例還在", js("document.querySelector('[data-zoomlevel]').textContent") == "120%")
@@ -1038,21 +1055,65 @@ try:
     check("滾輪往下縮小", js(probe)[2] < w1[2])
     js("document.querySelector('[data-zoom=\"reset\"]').click()"); settle(0.4)
     check("重設回 100%", js("document.querySelector('[data-zoomlevel]').textContent") == "100%" and js("localStorage.getItem('rooms.boardZoom')") == "1")
-    p4 = call("POST", "/api/plan", title="低優先的事", priority="low")["id"]
-    p5 = call("POST", "/api/plan", title="急件", priority="high")["id"]
+    p4 = call("POST", "/api/plan", title="沒房的事")["id"]
+    p5 = call("POST", "/api/plan", title="又一件沒房的事")["id"]
     until(f"!!document.querySelector('[data-card=\"{p5}\"]')")
-    js("document.querySelector('[data-boardmode]').click()"); settle(0.8)
+    # 分類：一顆按鈕、三種分法（狀態、房間、優先），選了就切成分欄、記在這台瀏覽器
+    check("畫布上是「分類」按鈕", js("document.querySelector('[data-boardgroup]').textContent") == "分類 ▾" and not js("!!document.querySelector('[data-boardmode]')"))
+    click(*center("[data-boardgroup]")); settle(0.5)
+    check("分類選單有三種：狀態、房間、優先", js("[...document.querySelectorAll('[data-groupmenu] [data-pickgroup]')].map(b => b.textContent.trim()).join()") == "狀態,房間,優先")
+    shot("個人：看板分類選單")
+    js("document.querySelector('[data-groupmenu] [data-pickgroup=\"status\"]').click()"); settle(0.8)
     check("分欄沒有縮放按鈕", not js("!!document.querySelector('[data-zoom]')"))
     check("依狀態分欄：五欄", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == "還沒開始,進行中,卡住,可以結案,已結案")
+    check("按鈕寫現在的分法、旁邊有換成畫布", js("document.querySelector('[data-boardgroup]').textContent") == "分類：狀態 ▾" and js("document.querySelector('[data-boardmode]').textContent") == "換成畫布")
     check("分欄裡卡片在自己狀態那欄", js(f"!!document.querySelector('[data-col=\"doing\"] [data-card=\"{p1}\"]')") and js(f"!!document.querySelector('[data-col=\"todo\"] [data-card=\"{p3}\"]')"))
-    check("分欄每欄照優先序排（高、中、低、未定）", js("[...document.querySelectorAll('[data-col=\"todo\"] [data-card]')].map(n => n.dataset.card).join()") == ",".join((p5, p2, p4, p3)))
+    cards = call("GET", "/api/plan")["cards"]
+    want = [c["id"] for c in sorted((c for c in cards if c["status"] == "todo"), key=lambda c: (min(c["rank"].values()), int(c["id"][1:])))]
+    check("狀態欄內照卡的最好名次排", js("[...document.querySelectorAll('[data-col=\"todo\"] [data-card]')].map(n => n.dataset.card).join()") == ",".join(want))
     target = js("(() => { const b = document.querySelector('[data-col=\"blocked\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + 60]; })()")
     drag(center(f'[data-card="{p3}"] .ptitle'), target); settle(1)
-    check("分欄拖到別欄就改狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p3)["status"] == "blocked")
+    check("分欄拖到別欄就改狀態", card_of(p3)["status"] == "blocked")
     check("分欄畫面跟著換欄", js(f"!!document.querySelector('[data-col=\"blocked\"] [data-card=\"{p3}\"]')"))
     check("分欄也沒有可以改文字的地方", js("document.querySelectorAll('.plan-stage input, .plan-stage textarea, .plan-stage select, .plan-stage [contenteditable]').length") == 0)
     shot("個人：看板分欄")
+    # 照房間分：每間房一欄、最後一欄沒有房間；欄內照該房排名；連兩間房的卡兩欄都有
+    click(*center("[data-boardgroup]")); settle(0.4)
+    js("document.querySelector('[data-groupmenu] [data-pickgroup=\"room\"]').click()"); settle(0.8)
+    heads = js("[...document.querySelectorAll('.plan-col')].map(c => c.dataset.col).join()").split(",")
+    check("照房間分：有卡的房各一欄、最後是沒有房間", r1 in heads and rd in heads and heads[-1] == "_"
+          and js("[...document.querySelectorAll('.plan-col .pcolh b')].pop().textContent") == "沒有房間" and js("store.get('boardGroup')") == "room")
+    col_ids = lambda col: js(f"[...document.querySelectorAll('[data-col=\"{col}\"] [data-card]')].map(n => n.dataset.card).join()")
+    by_rank = lambda g: ",".join(c["id"] for c in sorted((c for c in call("GET", "/api/plan")["cards"] if g in c["rank"]), key=lambda c: c["rank"][g]))
+    check("房間欄內照該房排名排", col_ids(rd) == by_rank(rd) and col_ids(r1) == by_rank(r1) and col_ids("_") == f"{p4},{p5}")
+    check("連兩間房的卡兩欄都有，標出看的是哪一間", js(f"!!document.querySelector('[data-col=\"{r1}\"] [data-card=\"{p3}\"] [data-cardrank=\"{p3}:{r1}\"].focus')")
+          and js(f"!!document.querySelector('[data-col=\"{rd}\"] [data-card=\"{p3}\"] [data-cardrank=\"{p3}:{rd}\"].focus')"))
+    shot("個人：看板照房間分")
+    top = js(f"(() => {{ const b = document.querySelector('[data-col=\"_\"] [data-card=\"{p4}\"]').getBoundingClientRect(); return [b.left + 40, b.top + 4]; }})()")
+    drag(center(f'[data-col="_"] [data-card="{p5}"] .ptitle'), top); settle(1)
+    check("同一欄拖到上面：名次往前", card_of(p5)["rank"] == {"_": 1} and col_ids("_") == f"{p5},{p4}")
+    top = js(f"(() => {{ const b = document.querySelector('[data-col=\"{r1}\"] [data-card]').getBoundingClientRect(); return [b.left + 40, b.top + 4]; }})()")
+    drag(center(f'[data-col="_"] [data-card="{p4}"] .ptitle'), top); settle(1)
+    check("拖到別間房那欄：換房、排在放下的位置", card_of(p4)["rooms"] == [r1] and card_of(p4)["rank"] == {r1: 1} and col_ids("_") == p5)
+    # 照優先分：第 1 優先一欄、第 2 一欄……；欄內照房號；拖到別欄改它在那間房的名次
+    click(*center("[data-boardgroup]")); settle(0.4)
+    js("document.querySelector('[data-groupmenu] [data-pickgroup=\"rank\"]').click()"); settle(0.8)
+    cards = call("GET", "/api/plan")["cards"]
+    most = max(n for c in cards for n in c["rank"].values())
+    check("照優先分：第 1 到第 N 優先各一欄", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == ",".join(f"第 {i} 優先" for i in range(1, most + 1)))
+    placed = all(js(f"!!document.querySelector('[data-col=\"{n}\"] [data-card=\"{c['id']}\"][data-group=\"{g}\"]')") for c in cards for g, n in c["rank"].items())
+    check("每張卡在它每間房的名次那欄都有，卡上標是哪間房的", placed)
+    check("同一欄照房號排、全域最後", js("[...document.querySelectorAll('[data-col=\"1\"] [data-card]')].map(n => n.dataset.group).pop()") == "_")
+    shot("個人：看板照優先分")
+    js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5)
+    js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
+    check("分法記在這台瀏覽器：關掉再開還是照優先分", js("document.querySelector('[data-boardgroup]').textContent") == "分類：優先 ▾" and js("!!document.querySelector('.plan-cols.by-rank')"))
+    target = js("(() => { const b = document.querySelector('[data-col=\"2\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.bottom - 20]; })()")
+    drag(center(f'[data-col="1"] [data-card="{p7}"][data-group="{rd}"] .ptitle'), target); settle(1)
+    check("拖到第 2 優先那欄：它在那間房改成第 2、原本第 2 的往前", card_of(p7)["rank"] == {rd: 2} and card_of(p2)["rank"] == {rd: 1})
     js("document.querySelector('[data-boardmode]').click()"); settle(0.8)
+    check("換成畫布：回到可以縮放的畫布，卡上標「房號 #名次」", js("!!document.querySelector('[data-zoom]')")
+          and js(f"document.querySelector('[data-cardrank=\"{p2}:{rd}\"]').textContent") == f"{rd} #1 ▾")
     # 開始做：確認窗寫清楚送去哪、內容是什麼；送出後房裡多一則使用者的訊息，還沒開始的改成進行中
     posts = lambda rid: [e for e in call("GET", f"/api/rooms/{rid}/history", before=10**9, limit=10**6) if e["type"] == "post"]
     ok_btn = "[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '%s').pop().click()"

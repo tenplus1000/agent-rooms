@@ -107,7 +107,7 @@ class BoardRights(Base):
                      lambda: self.core.plan_row_remove("m1", card["id"], 1),                     # 刪列只限使用者、全域角色
                      lambda: self.core.plan_row_set("m1", card["id"], 2, {"status": "done"}),     # 別房的列
                      lambda: self.core.plan_row_set("m1", card["id"], 1, {"room": self.r2}),
-                     lambda: self.core.plan_row_set("m1", card["id"], 1, {"priority": "high"}),
+                     lambda: self.core.plan_set("m1", card["id"], rank=1, rank_room=self.r1),     # 排名只限使用者、全域角色
                      lambda: self.core.plan_row_set("m1", other["id"], 1, {"status": "done"})):  # 看不到的卡
             with self.assertRaises(RoomError) as hit:
                 call()
@@ -160,45 +160,110 @@ class BoardRights(Base):
             self.core.plan_row_set(USER, card["id"], 5, {"status": "done"})
 
 
-class Priority(Base):
-    def test_card_and_row_priority_set_and_clear(self):
-        card = self.core.plan_add(USER, "急件", priority="high")
-        self.assertEqual(card["priority"], "high")
-        self.assertNotIn("priority", self.core.plan_add(USER, "還沒排"))
-        self.assertEqual(self.core.plan_set(USER, card["id"], priority="low")["priority"], "low")
-        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], priority="none"))
-        self.assertEqual(self.core.plan_set(USER, card["id"], priority="mid")["priority"], "mid")
-        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], priority=""))
-        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], title="只改標題"))     # 沒帶就不動
-        with self.assertRaises(RoomError):
-            self.core.plan_set(USER, card["id"], priority="urgent")
-        with self.assertRaises(RoomError):
-            self.core.plan_add(USER, "x", priority="3")
-        rows = self.core.plan_row_add(USER, card["id"], {"text": "一", "priority": "high"})["rows"]
-        self.assertEqual(rows[0]["priority"], "high")
-        rows = self.core.plan_row_set(USER, card["id"], 1, {"priority": "none"})["rows"]
-        self.assertNotIn("priority", rows[0])
-        self.assertEqual(self.core.plan(USER)["priorities"], core_mod.PLAN_PRIORITIES)
+class Rank(Base):
+    """優先序＝房內排名：卡在它連的每間房各排第幾（1 最優先），沒連房的卡另成全域一組。"""
 
-    def test_member_cannot_change_row_priority(self):
-        card = self.card("甲", [self.r1], [{"text": "甲的", "room": self.r1}])
+    def ranks(self, group):
+        """這一組照名次排的卡號。"""
+        cards = [c for c in self.core.plan(USER)["cards"] if group in (c.get("rank") or {})]
+        got = sorted(cards, key=lambda c: c["rank"][group])
+        self.assertEqual([c["rank"][group] for c in got], list(range(1, len(got) + 1)))     # 不重複、從 1 連續
+        return [c["id"] for c in got]
+
+    def test_new_cards_go_last_in_each_room_and_global(self):
+        self.card("甲一", [self.r1])
+        self.card("甲乙", [self.r1, self.r2])
+        self.card("沒房", [])
+        self.card("又沒房", [])
+        self.assertEqual(self.ranks(self.r1), ["P1", "P2"])
+        self.assertEqual(self.ranks(self.r2), ["P2"])
+        self.assertEqual(self.ranks("_"), ["P3", "P4"])
+        self.assertEqual(self.core.plan(USER)["cards"][1]["rank"], {self.r1: 2, self.r2: 1})
+
+    def test_jumping_the_queue_pushes_the_rest_back(self):
+        for t in "一二三四":
+            self.card(t, [self.r1])
+        self.core.plan_set(USER, "P4", rank=1)                       # 只連一間房：可以不寫房號
+        self.assertEqual(self.ranks(self.r1), ["P4", "P1", "P2", "P3"])
+        self.core.plan_set(USER, "P4", rank=3, rank_room=self.r1)
+        self.assertEqual(self.ranks(self.r1), ["P1", "P2", "P4", "P3"])
+        self.core.plan_set(USER, "P1", rank=99, rank_room=self.r1)     # 超過就排最後
+        self.assertEqual(self.ranks(self.r1), ["P2", "P4", "P3", "P1"])
+        again = Core(pathlib.Path(self.tmp.name))                      # 重開還在
+        self.assertEqual([c["rank"] for c in again.plan(USER)["cards"]], [{self.r1: 4}, {self.r1: 1}, {self.r1: 3}, {self.r1: 2}])
+
+    def test_rank_is_per_room(self):
+        self.card("甲", [self.r1])
+        self.card("兩房", [self.r1, self.r2])
+        self.card("乙", [self.r2])
+        self.core.plan_set(USER, "P2", rank=2, rank_room=self.r2)
+        self.assertEqual(self.ranks(self.r2), ["P3", "P2"])
+        self.assertEqual(self.ranks(self.r1), ["P1", "P2"])             # 別間房不受影響
         with self.assertRaises(RoomError) as hit:
-            self.core.plan_row_set("m1", card["id"], 1, {"priority": "high"})
-        self.assertEqual(hit.exception.status, 403)
+            self.core.plan_set(USER, "P2", rank=1)                     # 連好幾間：要指定哪一間
+        self.assertIn("要指定", str(hit.exception))
         with self.assertRaises(RoomError):
-            self.core.plan_set("m1", card["id"], priority="high")
+            self.core.plan_set(USER, "P1", rank=1, rank_room=self.r2)  # 不在那間房
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, "P1", rank=0)
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, "P1", rank="第一")
 
-    def test_summaries_carry_priority(self):
-        self.card("急的", [self.r1], [{"text": "甲要做的", "room": self.r1, "priority": "high"}])
-        self.core.plan_set(USER, "P1", priority="high")
-        self.card("沒排的", [self.r1])
+    def test_leaving_a_room_closes_the_gap_and_joining_goes_last(self):
+        for t in "一二三":
+            self.card(t, [self.r1])
+        self.card("乙一", [self.r2])
+        self.core.plan_set(USER, "P1", rooms=[self.r2])               # 從甲房移到乙房
+        self.assertEqual(self.ranks(self.r1), ["P2", "P3"])            # 甲房後面的往前補
+        self.assertEqual(self.ranks(self.r2), ["P4", "P1"])            # 乙房排最後
+        self.core.plan_set(USER, "P2", rooms=[])                       # 拿掉房間：進全域那組
+        self.assertEqual(self.ranks(self.r1), ["P3"])
+        self.assertEqual(self.ranks("_"), ["P2"])
+        self.core.plan_set(USER, "P2", rank=1, rank_room="_")          # 全域寫 _
+        self.core.plan_remove(USER, "P4")
+        self.assertEqual(self.ranks(self.r2), ["P1"])                  # 刪卡也補位
+
+    def test_old_high_mid_low_becomes_rank(self):
+        plan = self.core.state["plan"] = {"keeper": "resident", "seq": 5, "cards": {}}
+        for n, (pri, rooms) in enumerate([("low", [self.r1]), (None, [self.r1]), ("high", [self.r1, self.r2]), ("mid", []), ("high", [])], 1):
+            plan["cards"][f"P{n}"] = {"id": f"P{n}", "title": str(n), "status": "todo", "rooms": rooms, "pos": None,
+                                       "rows": [{"text": "列", "status": "todo", "priority": "high"}], **({"priority": pri} if pri else {})}
+        self.assertEqual(self.ranks(self.r1), ["P3", "P1", "P2"])         # 高、低、未定
+        self.assertEqual(self.ranks(self.r2), ["P3"])
+        self.assertEqual(self.ranks("_"), ["P5", "P4"])
+        cards = self.core.plan(USER)["cards"]
+        self.assertFalse(any("priority" in c for c in cards))
+        self.assertFalse(any("priority" in r for c in cards for r in c["rows"]))
+
+    def test_rows_have_no_priority_and_old_param_is_refused_over_http(self):
+        card = self.card("甲", [self.r1], [{"text": "一", "priority": "high"}])
+        self.assertNotIn("priority", card["rows"][0])
+        self.assertNotIn("priority", core_mod.PLAN_ROW_FIELDS)
+
+    def test_member_cannot_rank(self):
+        card = self.card("甲", [self.r1])
+        self.card("甲二", [self.r1])
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_set("m1", card["id"], rank=2)
+        self.assertEqual(hit.exception.status, 403)
+        self.core.plan_set("maint", card["id"], rank=2)                 # 全域角色可以
+        self.assertEqual(self.ranks(self.r1), ["P2", "P1"])
+
+    def test_summaries_carry_room_rank(self):
+        self.card("急的", [self.r1], [{"text": "甲要做的", "room": self.r1}])
+        self.card("兩房", [self.r1, self.r2])
+        self.card("沒房", [])
+        self.core.plan_set(USER, "P2", rank=1, rank_room=self.r1)
         keeper = cli.keeper_plan_text(self.core.plan("maint"))
-        self.assertIn(f"P1 急的｜還沒開始｜優先序 高｜{self.r1}", keeper)
-        self.assertIn(f"P2 沒排的｜還沒開始｜{self.r1}", keeper)         # 未定不寫
-        member = cli.room_plan_text(self.core.plan("m1"), self.r1)
-        self.assertIn("P1 急的（還沒開始・優先序 高）", member)
-        self.assertIn("甲要做的（" + self.r1 + "・優先序 高）", member)
-        self.assertIn("P2 沒排的（還沒開始）", member)
+        self.assertIn(f"P1 急的｜還沒開始｜{self.r1} 第 2 優先｜{self.r1}", keeper)
+        self.assertIn(f"P2 兩房｜還沒開始｜{self.r1} 第 1 優先、{self.r2} 第 1 優先｜", keeper)
+        self.assertIn("P3 沒房｜還沒開始｜全域 第 1 優先｜還沒有房間", keeper)
+        member = cli.room_plan_text(self.core.plan("m2"), self.r2)
+        self.assertIn(f"P2 兩房（還沒開始・{self.r2} 第 1 優先）", member)     # 成員只看到自己房的名次
+        self.assertNotIn(f"{self.r1} 第", member)
+        self.assertIn(f"甲要做的（{self.r1}）", cli.room_plan_text(self.core.plan("m1"), self.r1))
+        self.core.set_owner(USER, self.r1, "m1")
+        self.assertIn(f"（{self.r1} 第 2 優先）", self.core.plan_start(USER, "P1", dry=True)["text"].splitlines()[0])
 
 
 class OpenCount(Base):
@@ -516,7 +581,7 @@ class HookText(Base):
         self.card("看得到的卡", [self.r1], [{"text": "一"}, {"text": "二"}])
         text = self.run_hook("maint")
         self.assertIn("看板摘要", text)
-        self.assertIn("P1 看得到的卡｜還沒開始｜" + self.r1 + "｜2 列", text)
+        self.assertIn("P1 看得到的卡｜還沒開始｜" + self.r1 + " 第 1 優先｜" + self.r1 + "｜2 列", text)
         self.assertLess(text.index("看板摘要"), text.index("各房間現況"))
         self.assertNotIn("看板摘要", self.run_hook("resi"))
         self.core.set_plan_keeper(USER, "resident")
@@ -606,8 +671,13 @@ class HttpAndCli(Base):
         self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows/1/delete", **{"as": USER})[0], 200)
         self.assertEqual(self.req("POST", f"/api/plan/{cid}/delete", **{"as": USER})[0], 200)
         self.assertEqual(self.req("GET", "/api/plan")[0], 403)                 # 沒帶身分
-        cid = self.req("POST", "/api/plan", **{"as": USER, "title": "送出去", "rooms": [self.r1], "priority": "high"})[1]["result"]["id"]
-        self.assertEqual(self.req("POST", f"/api/plan/{cid}", **{"as": USER, "priority": "low"})[1]["result"]["priority"], "low")
+        cid = self.req("POST", "/api/plan", **{"as": USER, "title": "送出去", "rooms": [self.r1]})[1]["result"]["id"]
+        other = self.req("POST", "/api/plan", **{"as": USER, "title": "也在甲", "rooms": [self.r1]})[1]["result"]["id"]
+        self.assertEqual(self.req("POST", f"/api/plan/{other}", **{"as": USER, "rank": 1, "rank_room": self.r1})[1]["result"]["rank"], {self.r1: 1})
+        self.assertEqual(self.req("POST", f"/api/plan/{other}", **{"as": "m1", "rank": 2})[0], 403)
+        status, got = self.req("POST", f"/api/plan/{cid}", **{"as": USER, "priority": "low"})          # 舊參數：講清楚改成什麼
+        self.assertEqual(status, 400)
+        self.assertIn("rank", got["error"])
         self.assertEqual(self.req("POST", "/api/plan/start", **{"as": "maint", "id": cid})[0], 403)
         status, got = self.req("POST", "/api/plan/start", **{"as": USER, "id": cid, "dry": True})
         self.assertEqual((status, got["result"]["targets"][0]["room"]), (200, self.r1))
@@ -618,7 +688,7 @@ class HttpAndCli(Base):
     def test_cli_commands(self):
         code, out = self.room("plan", "add", "網站改版", "--room", self.r1, "--room", self.r2, "--status", "doing", "--user")
         self.assertEqual(code, 0, out)
-        self.assertIn("P1 網站改版［進行中］", out)
+        self.assertIn(f"P1 網站改版［進行中・{self.r1} 第 1 優先、{self.r2} 第 1 優先］", out)
         code, out = self.room("plan", "row", "P1", "add", "-", "--room", self.r1, "--note", "要 $13.10", "--user",
                               stdin="寫 `README` 的 $HOME 段落\n")
         self.assertEqual(code, 0, out)
@@ -626,8 +696,8 @@ class HttpAndCli(Base):
         code, out = self.room("plan", "row", "P1", "set", "1", "--status", "blocked", "--note", "等審稿", "--session", "m1")
         self.assertEqual(code, 0, out)
         self.assertIn("[卡住]", out)
-        code, out = self.room("plan", "row", "P1", "set", "1", "--priority", "high", "--session", "m1")
-        self.assertNotEqual(code, 0)                           # 優先序由使用者或全域角色改
+        code, out = self.room("plan", "row", "P1", "set", "1", "--room", self.r2, "--session", "m1")
+        self.assertNotEqual(code, 0)                           # 列的房間由使用者或全域角色改
         code, out = self.room("plan", "--session", "m2")
         self.assertIn("P1 網站改版", out)
         self.assertIn("寫 `README`", out)                      # 乙房成員看得到卡上全部的列（卡含乙房）
@@ -635,15 +705,20 @@ class HttpAndCli(Base):
         self.assertIn("房間：還沒有", out)
         code, out = self.room("plan", "--session", "m2")
         self.assertIn("沒有跟你房間有關的卡", out)
-        code, out = self.room("plan", "set", "P1", "--title", "新標題", "--room", self.r2, "--priority", "high", "--user")
-        self.assertIn("P1 新標題［進行中・優先序 高］", out)
-        code, out = self.room("plan", "row", "P1", "set", "1", "--priority", "mid", "--user")
-        self.assertIn("優先序 中", out)
-        self.assertNotEqual(self.room("plan", "row", "P1", "set", "1", "--priority", "high", "--session", "m1")[0], 0)
-        code, out = self.room("plan", "row", "P1", "add", "第二列", "--priority", "low", "--user")
-        self.assertIn("優先序 低", out)
-        code, out = self.room("plan", "set", "P1", "--priority", "none", "--user")
-        self.assertIn("P1 新標題［進行中］", out)
+        self.assertEqual(self.room("plan", "add", "乙的事", "--room", self.r2, "--user")[0], 0)     # P2：乙房第 1
+        code, out = self.room("plan", "set", "P1", "--title", "新標題", "--room", self.r2, "--user")
+        self.assertIn(f"P1 新標題［進行中・{self.r2} 第 2 優先］", out)                  # 進乙房排最後
+        code, out = self.room("plan", "set", "P1", "--rank", self.r2, "1", "--user")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{self.r2} 第 1 優先", out)
+        code, out = self.room("plan", "set", "P1", "--rank", "2", "--user")             # 只連一間房：只寫數字
+        self.assertIn(f"{self.r2} 第 2 優先", out)
+        self.assertNotEqual(self.room("plan", "set", "P1", "--rank", "1", "--session", "m2")[0], 0)   # 成員不能排
+        self.assertNotEqual(self.room("plan", "set", "P1", "--priority", "high", "--user")[0], 0)     # 舊參數沒了
+        self.assertNotEqual(self.room("plan", "row", "P1", "add", "x", "--priority", "low", "--user")[0], 0)
+        code, out = self.room("plan", "row", "P1", "add", "第二列", "--user")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.room("plan", "rm", "P2", "--user")[0], 0)
         self.assertEqual(self.room("plan", "row", "P1", "rm", "2", "--user")[0], 0)
         self.assertEqual(self.room("plan", "row", "P1", "rm", "1", "--user")[0], 0)
         self.assertNotEqual(self.room("plan", "keeper", "resident", "--session", "maint")[0], 0)

@@ -98,10 +98,12 @@ SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的�
 HEARTBEAT_SAVE = 30
 # 看板卡片與每一列的狀態（畫面上用中文）
 PLAN_STATUSES = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
-PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note", "priority")
-# 優先序只分三級加「未定」（不存）：看板是給人一眼看出先做哪個，數字排名要一直重排、也比不出差別；
-# 三級夠排先後，agent 跟使用者也不必爭第 3 名還是第 4 名
-PLAN_PRIORITIES = {"high": "高", "mid": "中", "low": "低"}
+PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note")
+# 優先序＝房內排名：卡在它連的每一間房裡各有一個名次（1 最優先），沒連房的卡另成一組「全域」排名。
+# 同一組的名次不重複、從 1 連續排；卡進房排最後，離開房間時後面的往前補。存在 card["rank"] = {房號或 "_": 名次}
+PLAN_GLOBAL = "_"
+PLAN_GLOBAL_NAME = "全域"
+_OLD_PRIORITY = {"high": 0, "mid": 1, "low": 2}          # 舊版高中低：轉成排名時用來決定先後
 PLAN_SENT_KEEP = 20          # 卡上留最近幾筆「已送出」
 PLAN_LOG_KEEP = 200          # 看板編輯紀錄：每張卡留最近幾筆
 PLAN_TITLE_MAX, PLAN_TEXT_MAX, PLAN_NOTE_MAX = 200, 1000, 1000
@@ -2476,7 +2478,47 @@ class Core:
         plan.setdefault("keeper", "resident")
         plan.setdefault("seq", 0)
         plan.setdefault("cards", {})
+        if not plan.get("ranked"):
+            self._plan_migrate_priority(plan)
         return plan
+
+    @staticmethod
+    def _plan_groups(card):
+        """這張卡排在哪幾組：連的每一間房；沒連房就是全域那一組。"""
+        return list(card.get("rooms") or ()) or [PLAN_GLOBAL]
+
+    def _plan_group_cards(self, plan, group):
+        """這一組的卡，照現在的名次排（沒有名次的排最後，同名次照卡號）。"""
+        cards = [c for c in plan["cards"].values() if group in self._plan_groups(c)]
+        return sorted(cards, key=lambda c: ((c.get("rank") or {}).get(group, float("inf")), int(c["id"][1:])))
+
+    def _plan_rerank(self, plan, place=None, key=None):
+        """把每一組重新排成 1..N（不重複、連續）。place＝(卡, 組, 名次)：先把那張卡插到那個名次，其他卡往後讓。
+        key＝自訂先後（舊資料轉換用）；沒給就照現在的名次。"""
+        groups = {g for c in plan["cards"].values() for g in self._plan_groups(c)}
+        order = {}
+        for g in groups:
+            line = [c for c in plan["cards"].values() if g in self._plan_groups(c)]
+            line.sort(key=(lambda c: key(c, g)) if key else
+                      (lambda c: ((c.get("rank") or {}).get(g, float("inf")), int(c["id"][1:]))))
+            order[g] = line
+        if place:
+            card, group, n = place
+            line = [c for c in order[group] if c is not card]
+            line.insert(max(0, min(n - 1, len(line))), card)
+            order[group] = line
+        at = {g: {c["id"]: i for i, c in enumerate(line, 1)} for g, line in order.items()}
+        for c in plan["cards"].values():
+            c["rank"] = {g: at[g][c["id"]] for g in self._plan_groups(c)}      # 照卡上房間的順序存
+
+    def _plan_migrate_priority(self, plan):
+        """舊資料的高／中／低轉成房內排名：每一組照 高→中→低→未定、同級照卡號排成 1..N；列上的優先序拿掉（列的順序就是順序）。"""
+        old = {c["id"]: _OLD_PRIORITY.get(c.pop("priority", None), 3) for c in plan["cards"].values()}
+        for c in plan["cards"].values():
+            for r in c.get("rows") or ():
+                r.pop("priority", None)
+        self._plan_rerank(plan, key=lambda c, g: ((c.get("rank") or {}).get(g, float("inf")), old[c["id"]], int(c["id"][1:])))
+        plan["ranked"] = True
 
     def _my_rooms(self, actor):
         """一般成員算「自己的房」：此刻所在的那間，加上他負責的（負責人暫時去別間，那間的事照樣是他的）。"""
@@ -2503,15 +2545,29 @@ class Core:
             raise RoomError(f"狀態只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_STATUSES.items())}")
         return status
 
+    def _plan_rank_group(self, card, group):
+        """排名要改哪一組：沒寫時，卡只連一間房（或沒連房）就是那一組；連好幾間要指定房號。全域寫 _ 或 global。"""
+        groups = self._plan_groups(card)
+        group = str(group or "").strip()
+        if not group:
+            if len(groups) > 1:
+                raise RoomError(f"{card['id']} 連了好幾間房（{'、'.join(groups)}），要指定改哪一間房裡的排名")
+            return groups[0]
+        group = PLAN_GLOBAL if group.lower() in (PLAN_GLOBAL, "global", PLAN_GLOBAL_NAME) else group.upper()
+        if group not in groups:
+            where = "沒有連房間，排名在全域那一組（寫 _）" if groups == [PLAN_GLOBAL] else f"連的是：{'、'.join(groups)}"
+            raise RoomError(f"{card['id']} 不在 {group} 這一組（{where}）")
+        return group
+
     @staticmethod
-    def _plan_priority(priority):
-        """回存的值：high／mid／low，或 None＝未定（空字串、none 都是拿掉）。"""
-        priority = str(priority or "").strip().lower()
-        if priority in ("", "none"):
-            return None
-        if priority not in PLAN_PRIORITIES:
-            raise RoomError(f"優先序只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_PRIORITIES.items())}，或 none（未定）")
-        return priority
+    def _plan_rank_number(rank):
+        try:
+            n = int(rank)
+        except (TypeError, ValueError):
+            raise RoomError("排名要是數字（1 最優先）")
+        if n < 1:
+            raise RoomError("排名從 1 起（1 最優先）")
+        return n
 
     def _plan_card(self, card_id):
         card = self._plan()["cards"].get(str(card_id or "").strip().upper())
@@ -2558,12 +2614,6 @@ class Core:
                 row["note"] = note
             else:
                 row.pop("note", None)
-        if "priority" in data:
-            priority = self._plan_priority(data["priority"])
-            if priority:
-                row["priority"] = priority
-            else:
-                row.pop("priority", None)
         row["by"] = self.name_of(actor)
         row["at"] = _now()
         return row
@@ -2577,26 +2627,24 @@ class Core:
             cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
                      if self._plan_visible(actor, c)]
             cards.sort(key=lambda c: int(c["id"][1:]))
-            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "priorities": PLAN_PRIORITIES,
+            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "global_group": PLAN_GLOBAL,
                     "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
 
-    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None, priority=None):
+    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None):
         title = str(title or "").strip()
         if not title:
             raise RoomError("卡片要有標題")
         with self.cond:
             self._plan_require_admin(actor, "新增看板的卡")
-            priority = self._plan_priority(priority)
             plan = self._plan()
             plan["seq"] += 1
             card = {"id": f"P{plan['seq']}", "title": title[:PLAN_TITLE_MAX], "status": self._plan_status(status or "todo"),
                     "rooms": self._plan_rooms(rooms), "pos": self._plan_pos(pos), "rows": [],
                     "created_at": _now()}
-            if priority:
-                card["priority"] = priority
             card["rows"] = [self._plan_row(r, actor) for r in rows or ()]
             self._plan_touch(actor, card)
             plan["cards"][card["id"]] = card
+            self._plan_rerank(plan)                 # 新卡在每一組都排最後
             self._commit()
             return dict(card)
 
@@ -2610,7 +2658,8 @@ class Core:
             raise RoomError("位置要寫成 {x, y}")
 
     def plan_set(self, actor, card_id, **fields):
-        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、priority（空字串／none＝未定）、pos（畫面上拖的位置）。"""
+        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）、
+        rank＋rank_room（在那一組排第幾，同組其他卡自動讓位；rank_room 沒寫時卡只在一組就是那組）。"""
         with self.cond:
             self._plan_require_admin(actor)
             card = self._plan_card(card_id)
@@ -2623,12 +2672,13 @@ class Core:
                 card["status"] = self._plan_status(fields["status"])
             if fields.get("rooms") is not None:
                 card["rooms"] = self._plan_rooms(fields["rooms"])
-            if fields.get("priority") is not None:
-                priority = self._plan_priority(fields["priority"])
-                if priority:
-                    card["priority"] = priority
-                else:
-                    card.pop("priority", None)
+                self._plan_rerank(self._plan())     # 進新房的排最後，離開的房後面往前補
+            if fields.get("rank") not in (None, ""):
+                n = self._plan_rank_number(fields["rank"])
+                group = self._plan_rank_group(card, fields.get("rank_room"))
+                self._plan_rerank(self._plan(), (card, group, n))
+            elif fields.get("rank_room"):
+                raise RoomError("寫了 rank_room 也要寫 rank（排第幾）")
             if "pos" in fields:
                 card["pos"] = self._plan_pos(fields["pos"])
                 if set(fields) == {"pos"}:
@@ -2643,6 +2693,7 @@ class Core:
             self._plan_require_admin(actor, "刪看板的卡")
             card = self._plan_card(card_id)
             self._plan()["cards"].pop(card["id"])
+            self._plan_rerank(self._plan())         # 後面的往前補
             self._commit()
             return card
 
@@ -2657,7 +2708,7 @@ class Core:
 
     def _plan_log(self, actor, card, action, index, before, after):
         """編輯留紀錄：誰、何時、哪一列、改前改後。只留最近 PLAN_LOG_KEEP 筆。"""
-        keep = ("text", "status", "room", "task", "note", "priority")
+        keep = PLAN_ROW_FIELDS
         entry = {"by": self.name_of(actor), "at": _now(), "action": action, "row": index + 1,
                  "before": {k: before.get(k) for k in keep if before and before.get(k) not in (None, "")} if before else None,
                  "after": {k: after.get(k) for k in keep if after.get(k) not in (None, "")}}
@@ -2669,7 +2720,7 @@ class Core:
             card = self._plan_card(card_id)
             self._plan_member_may_edit(actor, card)
             if not self._admin(actor):
-                data = {k: v for k, v in (data or {}).items() if k in ("text", "status", "room", "task", "note")}
+                data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
                 if data.get("room") and str(data["room"]).upper() not in self._my_rooms(actor):
                     raise RoomError("新增的列只能標你自己的房間，或不標", 403)
             row = self._plan_row(data, actor)
@@ -2699,7 +2750,7 @@ class Core:
                 self._plan_member_may_edit(actor, card, row)
                 extra = set(data) - {"text", "status", "note", "task"}
                 if extra:
-                    raise RoomError("成員能改這一列的文字、狀態、備註和任務（text、status、note、task），房間和優先序由使用者或全域角色改", 403)
+                    raise RoomError("成員能改這一列的文字、狀態、備註和任務（text、status、note、task），房間由使用者或全域角色改", 403)
             card["rows"][i] = self._plan_row(data, actor, row)
             if card["rows"][i] != row:
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
@@ -2728,28 +2779,32 @@ class Core:
     def _plan_start_text(self, card, i):
         """送進房裡的內容（不含開頭的 @）：哪張卡、要做整張還是哪一列，最後一行「看板 P#」。"""
         q = self._plan_quote
-        pri = lambda x: f"（優先序：{PLAN_PRIORITIES[x['priority']]}）" if x.get("priority") else ""
-        lines = [f"〔看板・開始做〕{card['id']}「{q(card['title'])}」{pri(card)}"]
+        lines = [f"〔看板・開始做〕{card['id']}「{q(card['title'])}」（{self.plan_rank_text(card)}）"]
         if i is None:
             open_rows = [(n, r) for n, r in enumerate(card.get("rows") or (), 1) if r.get("status") != "done"]
             if open_rows:
                 lines.append("要做的是整張卡，還沒結案的列：")
                 for n, r in open_rows:
-                    extra = "・".join(x for x in (r.get("room"), r.get("task"), PLAN_STATUSES.get(r.get("status")),
-                                                  PLAN_PRIORITIES.get(r.get("priority"))) if x)
+                    extra = "・".join(x for x in (r.get("room"), r.get("task"), PLAN_STATUSES.get(r.get("status"))) if x)
                     lines.append(f"{n}. {q(r['text'])}（{extra}）" + (f"— {q(r['note'])}" if r.get("note") else ""))
             else:
                 lines.append("要做的是整張卡（卡上沒有還沒結案的列）。")
             lines.append(f"看板 {card['id']}")
         else:
             row = card["rows"][i]
-            lines.append(f"要做的是第 {i + 1} 列{pri(row)}：{q(row['text'])}")
+            lines.append(f"要做的是第 {i + 1} 列：{q(row['text'])}")
             if row.get("note"):
                 lines.append(f"備註：{q(row['note'])}")
             if row.get("task"):
                 lines.append(f"對應的任務：{row['task']}")
             lines.append(f"看板 {card['id']} 第 {i + 1} 列")
         return "\n".join(lines)
+
+    @staticmethod
+    def plan_rank_text(card):
+        """「R2 第 1 優先、R5 第 3 優先」；沒連房是「全域第 2 優先」。"""
+        rank = card.get("rank") or {}
+        return "、".join(f"{PLAN_GLOBAL_NAME if g == PLAN_GLOBAL else g} 第 {n} 優先" for g, n in rank.items()) or "還沒排"
 
     def _plan_start_targets(self, card, i, room):
         """要送去的房：列有標房就是那間，不然是卡連的房；都沒有就是看板管理者的專屬管道。

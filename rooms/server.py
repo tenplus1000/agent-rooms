@@ -145,10 +145,13 @@ def make_handler(core, remote=False):
         def _plan(self, method, path, a, actor):
             """待辦：記事本、看板管理者、看板的卡與列。只傳有帶來的欄位，沒帶的就是不改。"""
             given = lambda *keys: {k: a[k] for k in keys if k in a}
+            if "priority" in a:
+                raise RoomError("優先序改成房內排名了：卡用 rank（排第幾，1 最優先）＋rank_room（哪間房；卡只在一組時可省），"
+                                "列沒有優先序（列的順序就是順序）")
             if path == "/api/plan":
                 if method == "POST":
                     return core.plan_add(actor, a.get("title", ""), a.get("rooms") or (), a.get("status") or "todo",
-                                         a.get("rows") or (), a.get("pos"), a.get("priority"))
+                                         a.get("rows") or (), a.get("pos"))
                 return core.plan(actor)
             if path == "/api/plan/notebook":
                 if method in ("POST", "PUT"):
@@ -162,15 +165,15 @@ def make_handler(core, remote=False):
             if m and method == "POST":
                 card, sub, row, row_sub = m.groups()
                 if sub is None:
-                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos", "priority"))
+                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos", "rank", "rank_room"))
                 if sub == "delete" and row is None:
                     return core.plan_remove(actor, card)
                 if sub == "rows" and row is None:
-                    return core.plan_row_add(actor, card, given("text", "status", "room", "task", "note", "priority"))
+                    return core.plan_row_add(actor, card, given("text", "status", "room", "task", "note"))
                 if sub == "rows" and row_sub == "delete":
                     return core.plan_row_remove(actor, card, row)
                 if sub == "rows":
-                    return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note", "priority"))
+                    return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note"))
             raise RoomError(f"沒有這個入口：{method} {path}", 404)
 
         def _route(self, method, path, a, actor):

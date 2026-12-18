@@ -246,14 +246,17 @@ def main():
         assert len(client.tool('room_plan_row_add', card_id=made['id'], text='一列', task=task_id)['rows']) == 1
         row = client.tool('room_plan_row_set', card_id=made['id'], index=1, text='改字', task='')['rows'][0]
         assert row['text'] == '改字' and 'task' not in row, row
-        # 優先序：全域角色在卡和列上都能設、能清掉；成員不能改列的優先序
-        assert client.tool('room_plan_add', title='有優先序', priority='high')['priority'] == 'high'
-        assert client.tool('room_plan_set', card_id=made['id'], priority='mid')['priority'] == 'mid'
-        assert 'priority' not in client.tool('room_plan_set', card_id=made['id'], priority='none')
-        assert client.tool('room_plan_row_set', card_id=made['id'], index=1, priority='low')['rows'][0]['priority'] == 'low'
-        assert client.tool('room_plan_row_add', card_id=made['id'], text='二', priority='high')['rows'][1]['priority'] == 'high'
-        assert '優先序只能是' in client.tool('room_plan_set', fail=True, card_id=made['id'], priority='urgent')
-        assert '房間和優先序由使用者或全域角色改' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, priority='high')
+        # 房內排名：沒連房的卡排在全域一組，新卡排最後；全域角色插隊後其他卡往後讓，成員不能排；舊的 priority 參數沒了
+        assert client.tool('room_plan_set', card_id=made['id'], title='常駐開的卡')['rank'] == {'_': 1}
+        second = client.tool('room_plan_add', title='也沒房')
+        assert second['rank'] == {'_': 2}
+        assert client.tool('room_plan_set', card_id=second['id'], rank=1)['rank'] == {'_': 1}
+        assert client.tool('room_plan_set', card_id=made['id'], rank=1, rank_room='_')['rank'] == {'_': 1}
+        assert '從 1 起' in client.tool('room_plan_set', fail=True, card_id=made['id'], rank=0)
+        assert '只有使用者和全域角色' in client.tool('room_plan_set', 'mcp-b', fail=True, card_id=card['id'], rank=1)
+        assert '未知參數' in client.tool('room_plan_set', fail=True, card_id=made['id'], priority='high')
+        assert '房間由使用者或全域角色改' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, room=room_id)
+        client.tool('room_plan_row_add', card_id=made['id'], text='二')
         client.tool('room_plan_rm', card_id=client.tool('room_plan')['cards'][-1]['id'])
         client.tool('room_plan_row_rm', card_id=made['id'], index=2)
         assert client.tool('room_plan_row_rm', card_id=made['id'], index=1)['rows'] == []
