@@ -39,6 +39,9 @@ SigError = sigauth.SigError
 LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
+# 分頁圖示：瀏覽器也會自己來要 /favicon.ico，一併給 SVG
+ICONS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/favicon.ico": ("favicon.svg", "image/svg+xml"),
+         "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png")}
 
 TASK_ACTIONS = {
     "claim": lambda c, a, t, b: c.claim(a, t),
@@ -171,6 +174,11 @@ def make_handler(core, remote=False):
             raise RoomError(f"沒有這個入口：{method} {path}", 404)
 
         def _route(self, method, path, a, actor):
+            if method == "GET" and path in ICONS:
+                name, kind = ICONS[path]
+                icon = INDEX_HTML.parent / name
+                if icon.exists():
+                    return icon.read_bytes(), kind
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():
                     return INDEX_HTML.read_bytes(), "text/html; charset=utf-8"
