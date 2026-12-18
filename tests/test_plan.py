@@ -102,16 +102,30 @@ class BoardRights(Base):
         for call in (lambda: self.core.plan_add("m1", "x"),
                      lambda: self.core.plan_set("m1", card["id"], status="done"),
                      lambda: self.core.plan_remove("m1", card["id"]),
-                     lambda: self.core.plan_row_add("m1", card["id"], {"text": "x"}),
-                     lambda: self.core.plan_row_remove("m1", card["id"], 1),
+                     lambda: self.core.plan_row_add("m1", other["id"], {"text": "x"}),           # 看不到的卡不能加列
+                     lambda: self.core.plan_row_add("m1", card["id"], {"text": "x", "room": self.r2}),  # 新列不能標別房
+                     lambda: self.core.plan_row_remove("m1", card["id"], 1),                     # 刪列只限使用者、全域角色
                      lambda: self.core.plan_row_set("m1", card["id"], 2, {"status": "done"}),     # 別房的列
-                     lambda: self.core.plan_row_set("m1", card["id"], 3, {"status": "done"}),     # 沒標房的列
-                     lambda: self.core.plan_row_set("m1", card["id"], 1, {"text": "改字"}),       # 自己房的列也不能改字
                      lambda: self.core.plan_row_set("m1", card["id"], 1, {"room": self.r2}),
+                     lambda: self.core.plan_row_set("m1", card["id"], 1, {"priority": "high"}),
                      lambda: self.core.plan_row_set("m1", other["id"], 1, {"status": "done"})):  # 看不到的卡
             with self.assertRaises(RoomError) as hit:
                 call()
             self.assertEqual(hit.exception.status, 403)
+
+    def test_assigned_room_adds_and_edits_rows_with_a_log(self):
+        card = self.card("派給甲", [self.r1], [{"text": "原本的", "room": self.r1}, {"text": "沒房的"}])
+        got = self.core.plan_row_add("m1", card["id"], {"text": "新加的", "status": "doing"})
+        self.assertEqual(got["rows"][-1]["text"], "新加的")
+        got = self.core.plan_row_set("m1", card["id"], 1, {"text": "改過的"})
+        got = self.core.plan_row_set("m1", card["id"], 2, {"status": "done", "note": "好了"})   # 沒標房的列也能改
+        self.assertEqual((got["rows"][0]["text"], got["rows"][1]["status"]), ("改過的", "done"))
+        log = [e for e in got["log"] if e["by"] == "m1"]
+        self.assertEqual([(e["action"], e["row"], e["by"]) for e in log], [("add", 3, "m1"), ("set", 1, "m1"), ("set", 2, "m1")])
+        self.assertEqual((log[1]["before"]["text"], log[1]["after"]["text"]), ("原本的", "改過的"))
+        self.assertIsNone(log[0]["before"])
+        self.core.plan_row_set("m1", card["id"], 1, {"text": "改過的"})                       # 沒變不記
+        self.assertEqual(len([e for e in self.core.plan("m1")["cards"][0]["log"] if e["by"] == "m1"]), 3)
 
     def test_member_reports_progress_on_own_rows(self):
         card = self.card("甲的", [self.r1], [{"text": "做 A", "room": self.r1}])
@@ -612,8 +626,8 @@ class HttpAndCli(Base):
         code, out = self.room("plan", "row", "P1", "set", "1", "--status", "blocked", "--note", "等審稿", "--session", "m1")
         self.assertEqual(code, 0, out)
         self.assertIn("[卡住]", out)
-        code, out = self.room("plan", "row", "P1", "set", "1", "--text", "偷改", "--session", "m1")
-        self.assertNotEqual(code, 0)
+        code, out = self.room("plan", "row", "P1", "set", "1", "--priority", "high", "--session", "m1")
+        self.assertNotEqual(code, 0)                           # 優先序由使用者或全域角色改
         code, out = self.room("plan", "--session", "m2")
         self.assertIn("P1 網站改版", out)
         self.assertIn("寫 `README`", out)                      # 乙房成員看得到卡上全部的列（卡含乙房）

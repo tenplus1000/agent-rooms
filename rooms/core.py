@@ -103,6 +103,7 @@ PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note", "priority")
 # 三級夠排先後，agent 跟使用者也不必爭第 3 名還是第 4 名
 PLAN_PRIORITIES = {"high": "高", "mid": "中", "low": "低"}
 PLAN_SENT_KEEP = 20          # 卡上留最近幾筆「已送出」
+PLAN_LOG_KEEP = 200          # 看板編輯紀錄：每張卡留最近幾筆
 PLAN_TITLE_MAX, PLAN_TEXT_MAX, PLAN_NOTE_MAX = 200, 1000, 1000
 NOTEBOOK_MAX = 200_000
 NOTEBOOK_SETTLE = 30.0       # 記事本存檔後停這麼多秒沒再改，才算改完一次、叫醒看板管理者
@@ -2645,11 +2646,35 @@ class Core:
             self._commit()
             return card
 
+    def _plan_member_may_edit(self, actor, card, row=None):
+        """已經派給某間房的卡，那間房的成員可以新增、編輯列（不能刪）；別房的列不能動。"""
+        if self._admin(actor):
+            return
+        if not self._plan_visible(actor, card):
+            raise RoomError("這張卡跟你的房間無關，看不到也改不了", 403)
+        if row is not None and row.get("room") and row["room"] not in self._my_rooms(actor):
+            raise RoomError("這一列標的是別的房間，只能改你房間的列或沒標房間的列", 403)
+
+    def _plan_log(self, actor, card, action, index, before, after):
+        """編輯留紀錄：誰、何時、哪一列、改前改後。只留最近 PLAN_LOG_KEEP 筆。"""
+        keep = ("text", "status", "room", "task", "note", "priority")
+        entry = {"by": self.name_of(actor), "at": _now(), "action": action, "row": index + 1,
+                 "before": {k: before.get(k) for k in keep if before and before.get(k) not in (None, "")} if before else None,
+                 "after": {k: after.get(k) for k in keep if after.get(k) not in (None, "")}}
+        card["log"] = ((card.get("log") or []) + [entry])[-PLAN_LOG_KEEP:]
+
     def plan_row_add(self, actor, card_id, data):
+        """新增一列：使用者、全域角色，或卡片派到的那間房的成員（列只能標自己的房或不標）。"""
         with self.cond:
-            self._plan_require_admin(actor)
             card = self._plan_card(card_id)
-            card["rows"].append(self._plan_row(data, actor))
+            self._plan_member_may_edit(actor, card)
+            if not self._admin(actor):
+                data = {k: v for k, v in (data or {}).items() if k in ("text", "status", "room", "task", "note")}
+                if data.get("room") and str(data["room"]).upper() not in self._my_rooms(actor):
+                    raise RoomError("新增的列只能標你自己的房間，或不標", 403)
+            row = self._plan_row(data, actor)
+            card["rows"].append(row)
+            self._plan_log(actor, card, "add", len(card["rows"]) - 1, None, row)
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)
@@ -2664,21 +2689,20 @@ class Core:
         return n - 1
 
     def plan_row_set(self, actor, card_id, index, data):
-        """改一列。一般成員只能改看得到的卡上、room 是自己房間那幾列的 status 和 note（回報進度）。"""
+        """改一列。卡片派到的那間房的成員能改自己房間的列或沒標房間的列（文字、狀態、備註、任務），每次都留紀錄。"""
         data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
         with self.cond:
             card = self._plan_card(card_id)
             i = self._plan_row_at(card, index)
             row = card["rows"][i]
             if not self._admin(actor):
-                if not self._plan_visible(actor, card):
-                    raise RoomError("這張卡跟你的房間無關，看不到也改不了", 403)
-                if row.get("room") not in self._my_rooms(actor):
-                    raise RoomError("只能改你房間那幾列（這一列沒有標你的房間）", 403)
-                extra = set(data) - {"status", "note"}
+                self._plan_member_may_edit(actor, card, row)
+                extra = set(data) - {"text", "status", "note", "task"}
                 if extra:
-                    raise RoomError("成員只能回報這一列的狀態和備註（status、note）", 403)
+                    raise RoomError("成員能改這一列的文字、狀態、備註和任務（text、status、note、task），房間和優先序由使用者或全域角色改", 403)
             card["rows"][i] = self._plan_row(data, actor, row)
+            if card["rows"][i] != row:
+                self._plan_log(actor, card, "set", i, row, card["rows"][i])
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)

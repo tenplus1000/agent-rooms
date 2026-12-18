@@ -217,7 +217,7 @@ def main():
         assert client.tool('task_drop', task_id=extra, reason='測試取消')['status'] == 'dropped'
         print('PASS who/read(since,limit)/whiteboard/threads(all)/close/moves/dnd/list/amend/park/revise/drop', flush=True)
 
-        # 看板：成員（mcp-a、mcp-b 都只是房裡成員）只能讀自己房的卡、回報自己房那幾列；卡和其他列由使用者改
+        # 看板：成員只能讀自己房的卡；派到自己房的卡可以加列、改自己房或沒標房的列，不能刪；卡本身由使用者改
         card = as_user('/api/plan', title='MCP 專案', rooms=[room_id])
         other_room = as_user('/api/rooms', name='別房')['room_id']
         as_user(f"/api/plan/{card['id']}/rows", text='我們房的', room=room_id)
@@ -227,10 +227,11 @@ def main():
         assert [c['id'] for c in seen['cards']] == [card['id']], seen
         done = client.tool('room_plan_row_set', 'mcp-b', card_id=card['id'], index=1, status='blocked', note='等審稿')
         assert done['rows'][0]['status'] == 'blocked' and done['rows'][0]['note'] == '等審稿'
-        assert '只能改你房間那幾列' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=2, status='done')
+        assert '只能改你房間的列' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=2, status='done')
         assert client.tool('room_plan_add', 'mcp-b', fail=True, title='成員不能開卡')
         assert client.tool('room_plan_set', 'mcp-b', fail=True, card_id=card['id'], status='done')
-        assert client.tool('room_plan_row_add', 'mcp-b', fail=True, card_id=card['id'], text='x')
+        added = client.tool('room_plan_row_add', 'mcp-b', card_id=card['id'], text='成員加的')   # 派到的房可以加列
+        assert added['rows'][-1]['text'] == '成員加的' and added['log'][-1]['action'] == 'add'
         assert client.tool('room_plan_row_rm', 'mcp-b', fail=True, card_id=card['id'], index=1)
         assert client.tool('room_plan_rm', 'mcp-b', fail=True, card_id=hidden['id'])
         assert '記事本只有使用者和全域角色看得到' == client.tool('room_plan_notebook', 'mcp-b', fail=True)
@@ -252,7 +253,7 @@ def main():
         assert client.tool('room_plan_row_set', card_id=made['id'], index=1, priority='low')['rows'][0]['priority'] == 'low'
         assert client.tool('room_plan_row_add', card_id=made['id'], text='二', priority='high')['rows'][1]['priority'] == 'high'
         assert '優先序只能是' in client.tool('room_plan_set', fail=True, card_id=made['id'], priority='urgent')
-        assert '成員只能回報' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, priority='high')
+        assert '房間和優先序由使用者或全域角色改' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, priority='high')
         client.tool('room_plan_rm', card_id=client.tool('room_plan')['cards'][-1]['id'])
         client.tool('room_plan_row_rm', card_id=made['id'], index=2)
         assert client.tool('room_plan_row_rm', card_id=made['id'], index=1)['rows'] == []
