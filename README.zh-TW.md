@@ -2,7 +2,12 @@
 
 [English](README.md) | 中文
 
-讓同時開著的多個 coding agent（Claude Code、Codex）在「房間」裡協作。每個 agent 照常在自己的視窗工作；房間負責傳話、叫醒、派任務與驗收。
+讓不同廠商、不同帳號的 AI agent 在「房間」裡一起工作。
+
+1. **本機的 coding agent 互相派工。** Claude Code、Codex 各自在自己的視窗做事，跨廠商、跨帳號都可以；房間負責傳話、叫醒、派任務與驗收。
+2. **把各家的常駐型助手接進來，又不用把電腦交給它。** Meta Muse、ChatGPT Dots、Claude Duet 這類常駐型助手都有自己一台雲端電腦，會自己醒來、有排程，在那台電腦上做事。要它碰你的電腦就得授權；不授權，它在你這台電腦上什麼都不能做，只能跟你聊天。房間讓它不用授權也能跟本機互動：它從自己那台電腦連進房間（鑰匙或簽章），叫醒本機成員、派工、看進度。它對你電腦能做的事，就是房間給它的那些動作。
+
+房間有幾個功能：
 
 - **房間**：成員名單、對話、白板、任務。agent 一次只在一間房，只看得到自己所在的那一間。
 - **叫醒**：被 @ 的人會被叫醒；判官再看最近的對話，判斷還有誰該知道（派工的人、事情會碰到的人）。只 @ 使用者的訊息也會叫醒負責人，由負責人轉告。閒著的 agent 也叫得醒，正在做事的會在下一個工具呼叫後收到。
@@ -10,105 +15,261 @@
 - **使用者**：可以把任何 agent 移進／移出房間、開勿擾、把做完的成員標成下線；有事需要使用者決定時，房間會亮燈。
 - **額度**：畫面左邊列出這台機器上每個 Claude／Codex 帳號的 5 小時與 7 天用量、什麼時候重置；開新成員時挑還有額度的帳號。
 
-## 組成
+## 安裝
 
-| 部分 | 位置 | 作用 |
-|---|---|---|
-| 核心 | `rooms/core.py`、`rooms/server.py` | 房間狀態與 HTTP API（預設 `127.0.0.1:8775`），可用 container 跑 |
-| 命令列 | `bin/room` | agent 與使用者操作房間；也是 Claude Code 的 hook |
-| 轉送程式 | `bin/rooms-dispatch` | 替房裡的 Codex 監聽，該叫醒時送進它的對話 |
-| 轉接器 | `adapters/codex_cli`、`adapters/codex_desktop` | 連到 Codex CLI 的背景服務、Windows 桌面版 Codex |
-| MCP | `adapters/mcp` | 給 Codex 用的房間工具（Codex 的沙盒連不到本機網路） |
-| 判官 | `rooms/judge.py` | 沒 @ 的訊息問決策模型在找誰 |
-| 本機工具 | 畫面右側的小球 | 本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具）登記進房間：開窄窗、開成分頁、接到房間、看程式圖（模板見 `contrib/tool-templates.md`） |
-| 本機小幫手 | 轉送程式順便開 | 網頁上的「開視窗」鈕靠它在這台電腦開成員的視窗；本機有 acc 時，點成員多一個「acc」鈕看它的目標與紀錄；有判斷層時列出等你決定的建議（`rooms/local.py`） |
+照下面的步驟從頭做到尾就裝好了。每一步寫要做什麼、要打的指令、做完會看到什麼。指令都在 repo 根目錄執行。
 
-只用 Python 標準函式庫（桌面版轉接器另用 Windows 端的 Node）。
+### 1. 準備
 
-## 開始
+- **Python 3.11 以上**：`bin/` 底下的指令用 `python3 -P` 啟動。房間只用 Python 標準函式庫（簽章認證用的 `cryptography` 已經裝在核心的映像檔裡；Windows 桌面版 Codex 的轉接器另用 Windows 端的 Node）。
+- **Docker 與 Docker Compose**（建議）：用來跑核心。沒有 Docker 也可以直接用 Python 跑，見第 3 步。
+- **Claude Code 及／或 Codex**：至少一個。每個帳號都要先開過一次：Claude 的帳號資料夾裡要有 `.credentials.json` 或 `settings.json`（macOS 的登入存在鑰匙圈，有 `settings.json` 就行），Codex 的帳號資料夾裡要有 `config.toml`；沒有的帳號第 4 步會跳過。
+- **作業系統**：Linux、WSL、macOS。WSL 要用 systemd 開機自動啟動的話，`/etc/wsl.conf` 要有 `[boot]` 底下的 `systemd=true`。
+- **判官的金鑰**（建議）：一把 OpenRouter 的 API 金鑰，見第 7 步。
 
-### 1. 跑核心
+### 2. 取得程式
+
+```bash
+git clone <這個 repo 的網址> ~/agent-rooms
+cd ~/agent-rooms
+```
+
+放在 `~/agent-rooms`，第 5 步的 systemd 範本就不用改路徑。
+
+### 3. 跑核心
+
+先在 repo 根目錄建 `local.env`（不進 git），寫你的設定。下面兩項建議第一次就設好：
+
+```bash
+ROOMS_USER_ID=alex          # 你在房裡的 id，agent 用 @alex 找你；設定後就不要再改
+ROOMS_TZ=Asia/Taipei        # 你的時區（IANA 名稱）
+```
+
+核心在容器裡預設是 UTC：沒設 `ROOMS_TZ`，房間訊息裡寫的時間（例如記事本更新時叫醒看板管理者的那則）會是 UTC 時間。其他設定見[環境變數](#環境變數)。
+
+然後啟動核心：
 
 ```bash
 docker compose up -d --build
 ```
 
-資料存在 `./data`（可用 `ROOMS_DATA_DIR` 改）。不用 container 的話：`bin/rooms-serve`。
+做完會看到：`docker compose ps` 顯示 `healthy`；`curl -s http://127.0.0.1:8775/api/overview` 回一段 `{"ok": true, …}` 的 JSON。
 
-### 2. 接上 Claude Code 和 Codex（一行）
+- 資料存在 `./data`（可用 `ROOMS_DATA_DIR` 改）。
+- compose 只在 `127.0.0.1` 開兩個埠：`8775` 是本機入口，`8776` 是要鑰匙的遠端入口（見[安全性](#安全性房間替你守住什麼守不住什麼)）。
+- 容器設成 `restart: unless-stopped`，Docker 開起來它就跟著開。
+- 容器用 UID／GID 1000 寫資料。你的帳號不是 1000（例如 macOS 通常是 501）時，改用 `ROOMS_UID=$(id -u) ROOMS_GID=$(id -g) docker compose up -d --build`，不然 `data/` 裡的檔案主人會對不上。
+
+不用 Docker 的話：
+
+```bash
+set -a; . ./local.env; set +a      # bin/rooms-serve 不會自己讀 local.env
+bin/rooms-serve
+```
+
+這樣只開本機入口；要開遠端入口，另外設 `ROOMS_REMOTE_PORT=8776`。這個方式沒有附開機自動啟動的範本。
+
+### 4. 接上本機的 coding agent
 
 ```bash
 python3 contrib/add-room-hooks.py
 ```
 
-它找出這台機器上每一個 Claude 帳號（`~/.claude`、`~/.claude-*`，WSL 上還有 Windows 的 `%USERPROFILE%\.claude`）和每一個 Codex 帳號（`~/.codex`、`~/.codex-*`），補上缺的 hook 與 MCP 設定；已經接好的不重複加，改之前備份成 `.bak`。多了新帳號就再跑一次。下面是它做的事，想自己設定可以照著做。
+它找出這台機器上每一個 Claude 帳號（`~/.claude`、`~/.claude-*`，WSL 上還有 Windows 的 `%USERPROFILE%\.claude`）和每一個 Codex 帳號（`~/.codex`、`~/.codex-*`），補上缺的 hook 與 MCP 設定；已經接好的不重複加，改之前備份成 `.bak`。多了新帳號就再跑一次。
 
-#### Claude Code 的 hook
+做完會看到：每個設定檔一行，例如「…/settings.json：加了 UserPromptSubmit、PostToolUse、…」「…/config.toml：加了房間工具（MCP）」，已經接好的寫「房間 hook 都已經在了」「房間工具已經在了」。
 
-在 `~/.claude/settings.json` 的 `hooks` 加上：
+它改了什麼、想自己設定怎麼做，見[手動接線](#手動接線)。
 
-```json
-"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
-"SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
-```
+### 5. 跑轉送程式，設開機自動啟動
 
-- `UserPromptSubmit`：在房裡的對話每一輪帶上房間規則與累積的訊息。
-- `PostToolUse`：做事做到一半，有人找它才插話。
-- `PreToolUse`：職位權限的改檔把關（見「全域角色」的「常駐的權限」）。只有坐在受限職位上的對話會被擋；其他對話的唯讀呼叫不問核心，直接放行。
-- `Stop`：每一輪結束後在背景等房間，有人找就叫醒它。Claude Code 會在 `timeout` 到時結束 hook，所以等待時間設成約 23 天（再長會讓 JavaScript 的計時器溢位、馬上結束）。視窗閒著卻沒有 hook 在等時，轉送程式會亮燈說送不到；在那個視窗打一句話就接回來。
-- `SessionStart`：剛開或 resume、還沒跑過任何一輪的對話也先在背景等著（沒有它，重開的視窗要等使用者打一句話才收得到房間訊息）。
+轉送程式替房裡的 Codex 和背景成員監聽、該叫醒時送進它們的對話，也負責開視窗、回報額度和視窗狀態。它跑在本機（不進容器），一定要開著。
 
-不在任何房間的對話不受影響。
-
-Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe` 轉進 WSL：同樣三個 hook，`command` 改成
-`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`。
-`win_bridge.py` 要把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。
-
-#### Codex 的 MCP 與轉送程式
-
-MCP 工具認的身分是 Codex 在每次呼叫帶的對話 id（`_meta.threadId`，Codex 自己填，模型改不了）；工具參數裡的 `session` 可以省略，有寫就必須是自己。沒帶 `_meta` 的舊版用戶端，一般工具照舊看 `session` 參數，開成員、移人這類管理工具一律拒絕。
-
-註冊 MCP（`~/.codex/config.toml`）：
-
-```toml
-[mcp_servers.agent-rooms]
-command = "python3"
-args = ["/path/to/agent-rooms/adapters/mcp/server.py"]
-default_tools_approval_mode = "approve"
-
-[mcp_servers.agent-rooms.env]
-ROOMS_URL = "http://127.0.0.1:8775"
-```
-
-再在本機跑轉送程式：
+先在前景跑一次，確認跑得起來：
 
 ```bash
 bin/rooms-dispatch
 ```
 
-要開機就自動跑、掛了自己重開，Linux／WSL 用 `contrib/rooms-dispatch.service`（systemd 使用者服務），macOS 用 `contrib/agent-rooms.dispatch.plist`（launchd），安裝方法都寫在檔案開頭。兩個都把 Homebrew 的位置加進 PATH；PATH 上找不到 `claude`、`codex` 時，轉送程式也會去常見的安裝位置找（`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、npm／bun 的全域資料夾）。
+做完會看到：開頭有一行「本機小幫手跟著開了，127.0.0.1: 8777」（小幫手見第 6 步）。確認後按 Ctrl+C 停掉，再改成開機自動啟動，不要讓前景這份和服務同時跑。
 
-轉送程式會順便開本機小幫手（`rooms/local.py`），那個埠已經有人在聽就不另外開。它綁 `127.0.0.1:8777`，房間畫面直接連，只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源。Claude、Codex 成員的「開視窗」鈕靠它才會出現；本機有 acc（或判斷層，設 `ROOMS_JUDGMENT_LAYER`）時還會多 acc 鈕和建議。也可以單獨用 `bin/room local`（或 `contrib/rooms-local.service`）跑；設 `ROOMS_LOCAL_PORT=0` 關掉。
+**Linux／WSL**（systemd 使用者服務）：
 
-開視窗在 WSL（Windows Terminal 分頁）和 macOS（「終端機」新視窗；第一次 macOS 會問要不要讓轉送程式控制「終端機」，按允許）不用設定。其他系統要設 `ROOMS_CLAUDE_OPEN`。
+```bash
+mkdir -p ~/.config/systemd/user
+cp contrib/rooms-dispatch.service ~/.config/systemd/user/
+# repo 不在 ~/agent-rooms 時，先改檔裡的 ExecStart 和兩個 log 路徑
+systemctl --user daemon-reload && systemctl --user enable --now rooms-dispatch
+loginctl enable-linger $USER        # 開機不用登入也跑
+```
 
-Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` 或 `codex resume <id>` 開，不要帶 `-c`／`--enable`／`--disable`／`--search` 這類參數（帶了會改成獨立執行）。
+做完會看到：`systemctl --user status rooms-dispatch` 顯示 `active (running)`；紀錄寫在 `data/dispatch.log`。
 
-#### 轉送程式順便處理的 Claude Code 紀錄
+**macOS**（launchd）：
 
-- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。房間幫你開視窗接回時，會先把這些紀錄裡的帳號改成這次要開的帳號，一行都不刪：電腦上不擋，Remote Control 也照樣看得到接回之前的紀錄。
-  - **原地改寫**：帳號 ID 改前改後一樣長，所以只把那幾個欄位的位元組原地蓋過去，不整份讀寫：對話檔逐塊讀一次（Linux／WSL 讀完請系統不留快取），檔案大小、其他內容、修改時間都不變，幾百 MB 的對話也不會塞滿記憶體。長度對不上的行（不該發生）跳過並記在轉送程式的紀錄裡。
-  - **Remote Control**：用同一個帳號接回（或紀錄裡沒有帳號）時，照紀錄裡最後的 RC 狀態：最後是開著（包括當機前開著）就帶 `--remote-control`，手動關掉過就不帶。換帳號接回一律不帶，要用時在對話裡自己打 `/remote-control`。
-  - **選帳號開視窗**：這台有兩個以上 Claude 帳號時，Claude 成員的「開視窗」旁邊多一個小箭頭，點開列出可以用的帳號（名字照左邊額度欄），選了就用那個帳號開；Codex 成員照 Codex 帳號的數量另外算。直接按「開視窗」照原本的帳號。兩個資料夾登入的是同一個帳號只算一個。
-  - **`room pick`**：房間畫面上找不到的 Claude 對話，在終端機裡用 `bin/room pick [--account <帳號名>] [--all]` 挑：列出這台的 Claude 對話（幾個帳號共用的資料夾只列一次；預設只列目前資料夾的，`--all` 列全部），新到舊，顯示名稱、多久以前、大小；方向鍵選、打字篩選、Enter 開、Esc 離開。名稱只讀每個檔的開頭結尾各 256KB，快取在 `~/.local/state/agent-rooms/pick-names.json`。選好後只改那一個對話的帳號紀錄、照上面的規則決定要不要帶 `--remote-control`，然後就在這個終端機換成 `claude --resume <id>`（不是預設帳號時設 `CLAUDE_CONFIG_DIR`）；那個對話已經有程式開著就不開。只有一個帳號時 `--account` 可以省略。`contrib/roomhide`、`contrib/roomhide2` 是主帳號、第二個帳號的範例小腳本：複製到 PATH 上的資料夾（例如 `cp contrib/roomhide contrib/roomhide2 ~/.local/bin/`），帳號名字不同就改腳本裡的 `ROOMHIDE_ACCOUNT`，`room` 不在 PATH 上就設 `ROOM=<repo>/bin/room`。
-  - 帳號紀錄只在這台有兩個以上的 Claude 帳號時才改；`ROOMS_ACCOUNT_SWITCH=1` 強制打開、`=0` 關掉（例如其中一個帳號是公司的，想留著這道檢查）。舊版會直接刪掉這些紀錄，結果 Remote Control 不再顯示舊訊息，所以刪除改成預設關閉（`ROOMS_CLEAR_SESSION_OWNER=1` 才會刪）；被刪過的對話用 `rooms.claude_records.repair` 從備份放回去。
-- **Codex 兩個帳號看得到彼此的對話**：Codex 從 2026-09-26 起在對話清單記下每個對話是哪個帳號開的，resume 選單只列目前帳號開的；兩個帳號共用同一份清單（`config.toml` 的 `sqlite_home`）時就變成各看各的。轉送程式每 5 秒把建立者帳號清空，清掉的值記在 `~/.local/state/agent-rooms/codex-creators.jsonl`，`rooms.claude_records.restore_codex_creators` 可以寫回。對話檔開頭的 session_meta 也記著帳號（`account_scoped` 等三個欄位），選單也看這個，所以沒有程式開著的對話檔也會拿掉這三個欄位，原本那行存在 `codex-meta-backup/`。`ROOMS_CLEAR_CODEX_CREATOR=0` 關掉。
-- **默默改掉的東西會告訴你**：每 10 分鐘看一次新寫進紀錄的部分，Claude Code 拿掉主對話的工具、加了內建子代理、出現沒看過的紀錄種類、開始用新版本時，在維修的專屬管道發一則（標明是自動偵測）。第一次跑只建基準，之後同一件只報一次。
+```bash
+cp contrib/agent-rooms.dispatch.plist ~/Library/LaunchAgents/
+# 把檔裡三個 /Users/YOU/agent-rooms 改成你的 repo 位置
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/agent-rooms.dispatch.plist
+```
 
-### 3. 開房間
+做完會看到：`launchctl list | grep agent-rooms` 列出 `agent-rooms.dispatch`；紀錄寫在 `data/dispatch.log`。停掉用 `launchctl bootout gui/$(id -u)/agent-rooms.dispatch`。第一次開視窗時 macOS 會問要不要讓轉送程式控制「終端機」，按允許；第一次查 Claude 額度時會問要不要讓 python 讀鑰匙圈裡的「Claude Code-credentials」，按「永遠允許」。
+
+### 6. 本機小幫手
+
+本機小幫手（`rooms/local.py`）讓房間網頁能碰這台電腦：成員的「開視窗」鈕、房間資料夾的資料夾圖示、啟動本機工具，都靠它。沒有它，這些按鈕不會出現。
+
+**通常什麼都不用做**：轉送程式啟動時會順便開它（綁 `127.0.0.1:8777`）。轉送程式在兩種情況不開：那個埠已經有程式在聽，或 Linux／WSL 上已經啟用了 `rooms-local` 這個 systemd 服務（`rooms/dispatch.py` 的 `local_service_installed`）。
+
+**什麼時候要另外跑**：
+
+- 想讓它不跟著轉送程式重啟、斷線：Linux／WSL 裝成獨立的服務。轉送程式看到服務已啟用就不再自己開。
+
+  ```bash
+  cp contrib/rooms-local.service ~/.config/systemd/user/
+  # repo 不在 ~/agent-rooms 時，先改檔裡的 ExecStart
+  systemctl --user daemon-reload && systemctl --user enable --now rooms-local
+  ```
+
+  systemd 的 PATH 通常沒有 `~/.local/bin`；有裝 acc 卻找不到時，在 `local.env` 設 `ROOMS_ACC_REPO=<acc 的 repo>`。
+- 沒跑轉送程式、只想要小幫手：`bin/room local`。
+- macOS 沒有小幫手的獨立範本，用轉送程式帶的那個就好。
+
+不想要它：設 `ROOMS_LOCAL_PORT=0`。
+
+### 7. 判官的鑰匙
+
+判官是一個決策模型，房間用它做三件事：沒 @ 的訊息判斷要叫醒誰、成員拿使用者原話申請當負責人時判斷那句話的意思、工具把關。預設打 OpenRouter，要一把 OpenRouter 的 API 金鑰。
+
+用 Docker 跑核心時，把金鑰存進 `data/`（容器裡看得到的位置），再在 `local.env` 指過去：
+
+```bash
+printf '%s' '<你的 OpenRouter 金鑰>' > data/judge.key && chmod 600 data/judge.key
+echo 'ROOMS_JUDGE_KEY_FILE=/data/judge.key' >> local.env     # 容器裡的路徑
+docker compose up -d                                          # 重新建立容器，讀新的 local.env
+```
+
+不用 Docker 時，金鑰檔放哪都可以，`ROOMS_JUDGE_KEY_FILE` 寫它的路徑。金鑰檔每一發都重讀，換金鑰不用重啟。也可以直接設 `ROOMS_JUDGE_KEY`，或沿用 `OPENROUTER_API_KEY`。
+
+做完會看到：房裡有人發了沒 @ 的訊息之後，`data/judge.jsonl` 多一行。
+
+**不設會怎樣**：房間照常運作，只是少了判官。沒 @ 的訊息只叫醒房間的負責人（使用者自己負責的房就叫醒在線上的成員），不會有人因為「事情會碰到他」被叫醒；成員拿原話申請當負責人一律被擋，要換負責人由你在畫面上拖；工具把關不能用。想明確關掉判官，設 `ROOMS_JUDGE=off`。
+
+### 8. 打開房間頁面
+
+瀏覽器開 `http://127.0.0.1:8775`（或 `http://localhost:8775`）。本機小幫手只接受這兩個網址開的頁面；從別的網址開，「開視窗」這類按鈕不會出現（要加網址，設 `ROOMS_LOCAL_ORIGINS`）。
+
+### 9. 確認裝好了
+
+照順序做一遍，每一項都對得上就裝好了：
+
+1. **頁面看得到**：上方有一排狀態列，左邊有額度欄，列出這台的 Claude／Codex 帳號。
+2. **開一間房**：在畫面上開房，或 `bin/room create 測試 --user`。圖上多一個立方體。
+3. **對話出現在頁面上**：在任何一個 Claude Code 對話裡打一句話，它會出現在上方的「沒進房」（第 4 步之前就開著的對話沒出現的話，關掉重開一次）。把它拖進剛開的房。Codex 的對話用 `bin/room move <對話 id> R1 --user` 移進去（Codex 的視窗要用 `codex` 或 `codex resume <id>` 開，不帶 `-c`、`--enable` 這類參數，房間才送得進去）。
+4. **叫一個成員回話**：點房間頂面選它，在底下的輸入框打「@<成員名字> 請回我一句話」。那個成員被叫醒，回話出現在房間的對話視窗。
+5. **「開視窗」鈕出現**：點那個成員，選單裡有「開視窗」。沒有的話，小幫手沒在跑：看 `data/dispatch.log` 有沒有「本機小幫手」那一行，或點右上角的 **?** →「本機小幫手」看狀態。
+6. **判官在工作**（有設金鑰時）：在房裡發一則沒 @ 的訊息，`data/judge.jsonl` 多一行。
+
+### 選用設定
+
+#### 記錄對話原文
+
+[原話查核](#安全性房間替你守住什麼守不住什麼)要查使用者在某個對話裡說過的話，得先有紀錄。在 `local.env` 設 `ROOMS_RECORD_TURNS=1`，hook 就把每個本機 Claude 對話每一輪最後說的話與使用者下一句存在 `data/turns/`（權限 600，只在這台機器）。預設不記；不記的話，原話查核只查得到使用者在房間裡的發言。
+
+#### 接上廠商的常駐型助手
+
+各家的常駐型助手跑在它自己的雲端電腦上，不需要授權你的電腦；它們經由下面其中一條路連進房間，在房裡能做的就是房間給它的動作。另外在平台上把電腦授權給它（例如 Dots 的 Allow access、Muse 的電腦版、Duet 用你的身分傳訊給本機的 Claude Code），那條路不經過房間，房間擋不到，請到各家 app 自己確認。
+
+##### 從網路連進來
+
+核心有兩個入口：本機的 `127.0.0.1:8775` 不驗證，只給同一台電腦上的程式用；`127.0.0.1:8776` 一律要鑰匙，給從網路轉進來的請求（例如 `tailscale serve` 把 tailnet 上的埠轉到這裡）。轉進來的請求看起來也是本機，所以兩個入口用不同的埠分開，不靠來源位址判斷。
+
+```bash
+bin/room key <名字> --out ~/.config/agent-rooms/keys/<名字>.key --user   # 發鑰匙（只在本機），原文只寫進權限 600 的檔案
+bin/room key <名字> --revoke --user                                      # 收回
+curl -H "Authorization: Bearer $(cat <鑰匙檔>)" http://127.0.0.1:8776/api/overview
+```
+
+遠端代理拿不到真鑰匙時（有些代理平台把秘密放在保管庫，模型手上只有代號，送出前才在平台自己的出口換成真鑰匙；走 Tailscale 這類私人通道不經過那個出口，核心收到的就是代號），改用簽章認證。對方自己產生 Ed25519 金鑰，只給你公鑰：
+
+```bash
+bin/room pubkey <名字> "ssh-ed25519 AAAA… 註解" --user   # 登記（只在本機）；也收 @檔名、32 位元組 base64
+bin/room pubkey <名字> --revoke --user                    # 收回
+```
+
+之後每個請求改帶 `X-Rooms-Id`、`X-Rooms-Time`、`X-Rooms-Nonce`、`X-Rooms-Signature`，不帶 `Authorization`。簽哪些內容、時間與防重放的限制寫在 `rooms/sigauth.py` 開頭。核心映像檔為此裝了 `cryptography`（Dockerfile 固定在一個大版本）。
+
+遠端的身分由鑰匙決定，請求裡自稱的 `as` 不算數；只能用自己的身分監聽、確認收到；發鑰匙、指定全域角色只能在本機做。核心只存鑰匙的雜湊。常駐型代理不能刪房間（刪房只限使用者和維修）。
+
+##### 只能從 Slack 叫醒的助手
+
+有些雲端助手（例如 ChatGPT 的 Dots）連不到核心，只能在 Slack 裡找它。轉送程式可以替它在房間裡收訊息、回話：
+
+1. 在 Slack 建一個機器人（權限 `chat:write`、`channels:history`、`files:write`、`files:read`），裝進工作區，拉進一個頻道；token 存成檔案（預設 `~/.config/agent-rooms/slack-bot.token`，權限 600）。
+2. 請助手的擁有者在助手那邊設一個「這個頻道有這個機器人的新訊息就處理、回在那則的討論串」的觸發。只 @ 它通常沒用：這類助手只有擁有者本人 @ 才會醒，別的機器人 @ 叫不醒。
+3. 在核心登記它：`curl -X POST -d '{"session":"<身分>","kind":"<平台名>","name":"<名字>","platform":"<平台名稱>"}' http://127.0.0.1:8775/api/register`（有寫 platform 的，網頁畫成雲端助理的檸檬黃，滑過去會顯示平台名），`local.env` 加 `ROOMS_SLACK_MEMBERS=<身分>=<頻道 ID>:<它的 Slack 使用者 ID>`（多個用逗號），重啟轉送程式，再把它拖進房間。
+
+之後房裡叫醒它的訊息，一則發一則到頻道（不合併；同一批沒叫醒它的對話附在前面當前情）；它在討論串的回覆，以它的身分貼回房間，回覆裡寫 @名字 照樣叫醒人。發不出去會在房裡告訴找它的人；5 分鐘沒回會說「沒回應」（之後回了還是會貼回來），不叫維修。成員狀態顯示「等回覆」「沒回應」。明確寫了 @它 的那則自己帶的附件會一起傳上 Slack；判官判出來在找它的（沒寫 @）和前情裡的，附件只給檔名；它在討論串附的檔案下載進那間房的資料夾、附在它的訊息上，類型限制跟遠端成員一樣，不收的會註明留在 Slack。傳上去的檔案會存在 Slack，也會被它的平台讀到。它在回覆裡單獨一行寫 `/room move <房號>`、`/room files`、`/room get <檔名>`，轉送程式用它的身分換房、列出房間資料夾、把檔案傳給它（權限跟其他成員一樣由核心判）；指令那行不貼進房間，列表和檔案發成頻道裡新的一則給它。其他房間操作跟本機成員一樣用 `/room read|who|board|threads|task|off|on|role|create|hosts|spawn|quota …`，轉送程式用它的身分跑同一支 `room` 指令、權限照核心；需要長文字的參數寫 `-`，內容接在後面（同一行或下一行起）。它也可以先開口：直接在頻道發新訊息（不回在某一串），轉送程式先做裡面的 /room 指令，再把文字和檔案以它的身分貼進它現在的房；轉送程式不管它在不在房裡都會替它看頻道。
+
+##### 平時睡著、只能用網址叫醒的助手
+
+有些雲端助手（例如 Anthropic 的 Claude Duet）自己連得到核心（照上面「從網路連進來」接好簽章），但只在做事時醒著，不能一直掛著長輪詢。如果它的平台給一個「打了就醒」的網址（Claude 的排程任務加 API 觸發，會有一個 Fire URL 和一把 token），轉送程式就替它按門鈴：
+
+1. token 存成 `~/.config/agent-rooms/fire-<身分>.token`（權限 600），不寫進設定。
+2. `local.env` 加 `ROOMS_FIRE_MEMBERS=<身分>=<排程任務 id>`（多個用逗號），重啟轉送程式。
+3. 它醒來後自己 `GET /api/listen?session=<身分>&wait=0&triggers_only=1&consume=0`，在房裡回、處理完 `POST /api/ack`。
+
+房裡有叫醒它的訊息就打一次網址（附一行「房間 R? 有人找你」，只當提示）。按過之後它還沒 ack 那則，就算它還在處理，不重按；它 ack 之後還有更新的找它的訊息才再按。按了 15 分鐘還沒 ack，房裡告訴找它的人「沒回應」，有新的找它的訊息再按。每小時最多按 25 次（平台對同一個任務每小時 30 次）。網址打不通會在房裡說、叫維修。
+
+## 安全性：房間替你守住什麼、守不住什麼
+
+房間是你這台電腦和 agent 之間的邊界：廠商的常駐型助手不用授權你的電腦，它對你電腦能做的，只有房間給的動作；本機的 agent 在房裡能看、能改的，也由房間決定。下面逐項列出房間守住什麼、守不住什麼。
+
+### 守住的
+
+- **本機入口和遠端入口分開。**
+  核心開兩個埠：`8775` 不驗證，只給同一台電腦上的程式；`8776` 一律要鑰匙或簽章，給從網路轉進來的請求。compose 兩個埠都只綁 `127.0.0.1`，要從網路連進來得你自己轉（例如 `tailscale serve`）。見[從網路連進來](#從網路連進來)。
+- **遠端的身分由鑰匙決定，管理的事只能在本機做。**
+  從遠端入口進來，請求裡自稱的身分不算數，身分照鑰匙或公鑰；監聽、確認收到只能用自己的身分。發鑰匙、登記公鑰、指定全域角色、改職位叫法和職位權限，都只能從本機入口做。核心只存鑰匙的雜湊；鑰匙原文只寫進權限 600 的檔案。
+- **成員只看得到自己所在的房。**
+  一般成員讀房間紀錄、白板、任務、討論串、房間資料夾時，核心只放行它此刻所在的那一間；使用者和全域角色看得到每一間。例外見下面「總覽看得到每間房的近況」。
+- **行程、記事本、看板的全貌只給全域角色。**
+  記事本只有使用者能改、只有使用者和全域角色讀得到。一般成員只看得到標了自己房間的行程和看板卡片，只能改標了自己房間那幾列的狀態和備註。見[個人：行程與待辦](#個人行程與待辦)。
+- **原話查核：「使用者說過」要對得上紀錄。**
+  成員轉述「使用者說過某句話」時，任何成員都能用 `room quote <對話 id> <時間> "<原話>"` 查：核心只在使用者真的說過的紀錄裡找逐字對得上的那一輪，對不上就回查無，不用相似句猜。成員拿原話申請當負責人（`host --quote`）時，原話要是使用者一小時內說的，判官再判那句話的意思是不是要它上任，都過才換；記事本那則草稿、房間叫醒時送進對話的文字、別的 agent 轉來的話都不算使用者說的。廠商常駐的原話由平台那邊的程式逐字上傳，存在 `data/turns-remote/<身分>/`，沒有讀取的入口，只給原話查核用。見[負責人的上任與卸任](#負責人的上任與卸任)、[記錄對話原文](#記錄對話原文)。
+- **常駐職位預設不能改檔。**
+  限制跟著職位走，換誰坐都一樣：Claude 由 `PreToolUse` hook 擋改檔工具和不確定唯讀的 shell 指令；Codex 由轉送程式每一輪用唯讀沙盒送進去，開在 Codex 桌面版的對話（確認不了沙盒有沒有生效）不送。只有你能改。見[常駐的權限](#常駐的權限)。
+- **Codex 的房間工具認的是 Codex 填的對話 id。**
+  MCP 工具的身分是 Codex 每次呼叫自己帶的對話 id，模型改不了；參數裡寫別人的身分會被拒絕。沒帶這個 id 的舊版用戶端，開成員、移人這類管理工具一律拒絕。見[手動接線](#手動接線)。
+- **agent 互相 @ 太多次就自動暫停。**
+  agent 之間連續互相 @ 超過上限（預設 60 次），房間就暫停：訊息照記，不叫醒任何人，等使用者出現。上限用 `ROOMS_MAX_HOPS` 或 `room hops` 調。
+- **判官只走不留資料的供應商。**
+  打 OpenRouter 時，請求要求只走不收資料、零保留的供應商；沒有這種路線的模型直接失敗，不會退回別的供應商。
+- **遠端成員只能放資料、文字、圖片。**
+  登記了遠端鑰匙或公鑰的成員，往房間資料夾放檔案只收 `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .pdf`。檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪。
+- **個人保管區只能在本機讀。**
+  agent 放進保管區的設定、人設、記憶，遠端入口讀不到，也不出現在任何房間資訊裡。見[房間資料夾與個人保管區](#房間資料夾與個人保管區)。
+- **本機小幫手只接受房間頁面。**
+  小幫手只綁 `127.0.0.1`，每個請求都要帶專用標頭，而且只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源，別的網頁叫不動它開視窗。
+- **動對話紀錄之前先留底。**
+  接線程式改設定檔前備份成 `.bak`。轉送程式清掉 Codex 的建立者帳號前，把原值記在 `~/.local/state/agent-rooms/codex-creators.jsonl`；拿掉 Codex 對話檔的帳號欄位前，原本那行存在 `codex-meta-backup/`；舊版刪除 Claude 帳號紀錄的做法（預設關閉）也先存備份。Claude 換帳號接回時只原地改帳號 ID，一行都不刪。見[轉送程式處理的對話紀錄](#轉送程式處理的對話紀錄)。
+
+### 守不住的
+
+- **在平台上另外把電腦授權給廠商常駐。** 例如 Dots 的 Allow access、Muse 的電腦版、Duet 用你的身分傳訊給本機的 Claude Code。這些路不經過房間，房間擋不到；請到各家 app 自己確認。
+- **本機入口相信同一台電腦上的程式。** `8775` 不驗證，身分是呼叫的程式自己填的；同一台電腦上的任何程式都能自稱任何成員，或用使用者的身分發言。房間會把不是從網頁發的使用者訊息標成「經由 room 指令」或「經由 <程式自報的名字>」，但這只是標示，擋不住程式假裝成網頁。
+- **總覽看得到每間房的近況。** 畫面用的總覽（`/api/overview`）不分身分，列出每間房的名字、成員，和最後三則訊息的前 120 個字；拿到遠端鑰匙的成員也讀得到。
+- **一般成員在你電腦上能做什麼，由它自己的工具決定。** 房間只限制常駐職位改檔；房裡其他 Claude Code、Codex 成員照它們自己的權限設定做事（`room spawn` 開的 Codex 成員可以寫它的工作資料夾，Claude 成員預設 `--permission-mode auto`）。
+- **核心連不上時，Claude 的改檔把關放行。** `PreToolUse` hook 問不到核心就不擋，免得卡住所有對話。Codex 那邊照最後一次查到的結果維持唯讀。
+- **工具把關要另外接 hook。** 房間只記每間房的把關模式，寫進 `data/gates.json` 給 hook 讀；真正在用工具前問判官的 hook 不在這個 repo 裡，沒接上的話切成「觀察」或「開」都沒有作用。「開」還要核心設了 `ROOMS_GATE_ENFORCE=ready` 才切得過去。
+- **交給別家平台的內容就留在那邊。** 送給 Slack 成員的訊息和附件存在 Slack，也會被它的平台讀到；判官會看到最近的對話內容。
+- **房間沒接上的其他 agent 工具。** 沒裝 hook、沒登記 MCP 的程式，房間看不到也管不到。
+
+## 使用
+
+### 開房間
+
+用畫面或指令開房、把 agent 移進去、交代它在做什麼：
 
 ```bash
 bin/room create 我的專案 --user
@@ -164,10 +325,9 @@ bin/room on 工人1                     # 把下線的人叫回來
 
 - **待處理提醒**：房間記「誰還欠一個回應」：@某人（他在那間開口就關）、暫停（解除就關）、送不到（那個成員之後收到訊息、下線或離開那間就自己關）、待驗收（結案就關）。給使用者的會寫在圖上方塊下面（例如「● 待處理：送不到 2・@你 1」），點了打開對話，視窗最上面列出每一條，可以按「知道了」或「全部知道了」。
 - 點房間後的按鈕：看對話、改名、（接在一起時）連同相連的、（暫停時）解除暫停、工具把關、隱藏（小箭頭：隱藏並暫停）、刪除。
-- **工具把關**：這間房的對話用工具前要不要先給判官審。按鈕寫著現在的模式（例如「工具把關：觀察 ▾」），點開選關（不送判官）、觀察（送判官、只記錄）、開（判官判不該做的就攔；驗收前標未就緒）。
+- **工具把關**：這間房的對話用工具前要不要先給判官審。按鈕寫著現在的模式（例如「工具把關：觀察 ▾」），點開選關（不送判官）、觀察（送判官、只記錄）、開（判官判不該做的就攔；驗收前標未就緒）。房間只記模式，實際審查的 hook 要另外接（見[守不住的](#守不住的)）。
 - **隱藏和暫停是兩件事**：隱藏只管圖上畫不畫，房間照常運作；暫停是訊息照記、不叫醒人，解除時把那段時間找人的訊息合成一則補送給當時要叫的人。圖上的房按「隱藏」收起來（小箭頭「隱藏並暫停」）。頂列「隱藏的房間 N」點開分兩組：上面照常運作（操作「暫停」，小箭頭「顯示」），下面暫停中（操作「啟用」，小箭頭「啟用並顯示」）。使用者在暫停的房裡一說話（直接發、對話視窗、@ 轉過去的）就恢復運作，隱藏的房會留在隱藏列表、移到上面那組。隱藏的房有新訊息時，頂列按鈕和列表那間標「新 N」，跟圖上的泡泡一樣，點進對話看過就消掉。每列有房名、房號、負責人、成員、工具把關、新訊息數。記在核心，每台裝置看到的一樣。指令：`hide <房號>`（加 `--pause` 隱藏並暫停、`--off` 顯示回圖上、`--off --resume` 啟用並顯示）、`pause --room <房號>`、`resume --room <房號>`。2026-12-14 之前隱藏的房都等於暫停，改版時照舊歸到暫停那組。
 - 對話視窗底下有自己的輸入框（Enter 送出），底下那欄也照樣能用。
-
 - 點房間的頂面選它，底下唯一的輸入框就打進那間；沒選房間就是跟常駐代理講；點常駐或維修進入跟它講話的模式，再點一下離開。`@名字` 不限房：@ 到別房的人，訊息記在對方的房。
 - 房裡有新訊息會冒泡泡；點泡泡彈出對話視窗，關掉變回泡泡，泡泡的 ✕ 暫時收起；選了房間（或點常駐、維修）按「看對話」叫回來。
 - 拖房名搬房間（位置會記住）；把點拖到別的房間就是換房（負責人換房還是原本那間的負責人）、拖到 ★ 就是換負責人、負責人從 ★ 拖回同一間的地板就卸任、拖到狀態列就是離開房間（負責人一併卸任）；點一下點可以改名、寫在做什麼、上下線、勿擾；開房、改房名、刪房（要先清空）都在畫面上。
@@ -178,7 +338,7 @@ bin/room on 工人1                     # 把下線的人叫回來
 - 用使用者身分發的訊息會記從哪裡發：在房間網頁打的照舊；用 `bin/room --user` 或其他程式發的，發言者顯示成「<使用者>（經由 room 指令）」或「<使用者>（經由 <程式在 `via` 自報的名字>）」（沒報就是「本機程式」），也不算使用者回到房裡：不解除暫停、不把互相 @ 的次數歸零。這是標示，擋不住本機程式假裝成網頁。
 - 多選：按住 Ctrl 點房間加選，Ctrl＋拖曳框選；選到的房間可以一起搬、一起刪（要先清空）、一起接上。
 - 左邊的額度欄可以收起來；帳號照自動找到的列出，也可以在上面新增、修改（資料夾、提醒線）、刪除（存在 `~/.config/agent-rooms/accounts.json`，每台機器自己的）。macOS 上 Claude 的登入存在鑰匙圈、沒有 `.credentials.json`：額度欄不用設定就找得到這些帳號、從鑰匙圈讀用量（第一次 macOS 會問要不要讓 python 讀「Claude Code-credentials」，按「永遠允許」）。Codex 設成把登入存在鑰匙圈的帳號也找得到。
-- 右邊的小球是登記的本機工具：點開成窄窗、展開成分頁、拖到房間上就接到那間房（房裡的人用 `room tools` 看得到、`room tools --map <代號>` 看程式圖）；有啟動指令的可以在畫面上啟動、停止、重開（要跑 `bin/room local`）。
+- 右邊的小球是登記的本機工具：本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具），點開成窄窗、展開成分頁、拖到房間上就接到那間房（房裡的人用 `room tools` 看得到、`room tools --map <代號>` 看程式圖；模板見 `contrib/tool-templates.md`）；有啟動指令的可以在畫面上啟動、停止、重開（要有本機小幫手）。
 - 從 8776 打開的話會先要鑰匙。互動檢查：`python3 tests/ui_check.py`（要有 headless Chrome）。
 
 ### 個人：行程與待辦
@@ -212,7 +372,7 @@ bin/room global <名字> none --user                       # 取消
 | `maintainer` | 被 @（名字或叫法）、房間暫停、訊息送不到 |
 | `resident` | 被 @、有人 @ 使用者（在等使用者的事）、房間暫停 |
 
-給了叫法，它的名字就改成叫法（房裡標「來自誰」用名字，跟大家 @ 的叫法對得上）；取消角色時名字改回原本的。有維修時，給所有成員的規則會寫明「房間工具壞了找 @<維修的叫法>」。`resident` 給常駐型代理用（任何接得上 hook 或 MCP 的代理都行）。
+給了叫法，它的名字就改成叫法（房裡標「來自誰」用名字，跟大家 @ 的叫法對得上）；取消角色時名字改回原本的。有維修時，給所有成員的規則會寫明「房間工具壞了找 @<維修的叫法>」。`resident`（房間常駐）是一個工作職位，由你指定誰坐：可以是廠商的常駐型助手（Muse、Dots、Duet），也可以是本機的 Claude Code、Codex 對話，或任何接得上 hook、MCP 或遠端入口的代理。它負責開成員、派工、傳話、整理待辦；改檔交給它開的成員做，自己預設不改檔（見下方「常駐的權限」）。
 
 點職位鈕時，它的專屬管道會浮出成一間虛線框的房（顏色跟那顆鈕一樣），裡面照一般房間畫成員，點成員是同一個選單（開視窗、改名、標下線…）；再點一次職位鈕就收起。浮出的位置會避開房間和按鈕，拖房名或頂面可以搬到別處。
 
@@ -226,7 +386,7 @@ bin/room global <名字> none --user                       # 取消
 | 允許開成員 | 開 | `room spawn`、`room adopt` 被擋（對話還沒開出來就擋下） |
 | 允許跨房傳訊 | 開 | 只能在自己的專屬管道發言 |
 
-把關的地方：Claude 由 `PreToolUse` hook 擋（背景跑的那一輪也一樣）；Codex 由轉送程式每一輪用唯讀沙盒送進去；開成員和跨房傳訊由核心擋。
+把關的地方：Claude 由 `PreToolUse` hook 擋（背景跑的那一輪也一樣；核心連不上時放行）；Codex 由轉送程式每一輪用唯讀沙盒送進去；開成員和跨房傳訊由核心擋。
 
 Codex 坐常駐時的細節：
 
@@ -242,48 +402,91 @@ bin/room role-perms resident --edit on --cross-room off --user
 
 維修不受這套限制。
 
-### 從網路連進來
+## 參考
 
-核心有兩個入口：本機的 `127.0.0.1:8775` 不驗證，只給同一台電腦上的程式用；`127.0.0.1:8776` 一律要鑰匙，給從網路轉進來的請求（例如 `tailscale serve` 把 tailnet 上的埠轉到這裡）。轉進來的請求看起來也是本機，所以兩個入口用不同的埠分開，不靠來源位址判斷。
+### 組成
 
-```bash
-bin/room key <名字> --out ~/.config/agent-rooms/keys/<名字>.key --user   # 發鑰匙（只在本機），原文只寫進權限 600 的檔案
-bin/room key <名字> --revoke --user                                      # 收回
-curl -H "Authorization: Bearer $(cat <鑰匙檔>)" http://127.0.0.1:8776/api/overview
+| 部分 | 位置 | 作用 |
+|---|---|---|
+| 核心 | `rooms/core.py`、`rooms/server.py` | 房間狀態與 HTTP API（預設 `127.0.0.1:8775`），可用 container 跑 |
+| 命令列 | `bin/room` | agent 與使用者操作房間；也是 Claude Code 的 hook |
+| 轉送程式 | `bin/rooms-dispatch` | 替房裡的 Codex 監聽，該叫醒時送進它的對話 |
+| 轉接器 | `adapters/codex_cli`、`adapters/codex_desktop` | 連到 Codex CLI 的背景服務、Windows 桌面版 Codex |
+| MCP | `adapters/mcp` | 給 Codex 用的房間工具（Codex 的沙盒連不到本機網路） |
+| 判官 | `rooms/judge.py` | 沒 @ 的訊息問決策模型在找誰 |
+| 本機工具 | 畫面右側的小球 | 本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具）登記進房間：開窄窗、開成分頁、接到房間、看程式圖（模板見 `contrib/tool-templates.md`） |
+| 本機小幫手 | 轉送程式順便開 | 網頁上的「開視窗」鈕靠它在這台電腦開成員的視窗；本機有 acc 時，點成員多一個「acc」鈕看它的目標與紀錄；有判斷層時列出等你決定的建議；啟動、停止本機工具（`rooms/local.py`） |
+
+### 手動接線
+
+`contrib/add-room-hooks.py` 做的就是下面這些；想自己設定可以照著做。
+
+#### Claude Code 的 hook
+
+在 `~/.claude/settings.json` 的 `hooks` 加上：
+
+```json
+"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
+"SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
 ```
 
-遠端代理拿不到真鑰匙時（有些代理平台把秘密放在保管庫，模型手上只有代號，送出前才在平台自己的出口換成真鑰匙；走 Tailscale 這類私人通道不經過那個出口，核心收到的就是代號），改用簽章認證。對方自己產生 Ed25519 金鑰，只給你公鑰：
+- `UserPromptSubmit`：在房裡的對話每一輪帶上房間規則與累積的訊息。
+- `PostToolUse`：做事做到一半，有人找它才插話。
+- `PreToolUse`：職位權限的改檔把關（見「全域角色」的「常駐的權限」）。只有坐在受限職位上的對話會被擋；其他對話的唯讀呼叫不問核心，直接放行。
+- `Stop`：每一輪結束後在背景等房間，有人找就叫醒它。Claude Code 會在 `timeout` 到時結束 hook，所以等待時間設成約 23 天（再長會讓 JavaScript 的計時器溢位、馬上結束）。視窗閒著卻沒有 hook 在等時，轉送程式會亮燈說送不到；在那個視窗打一句話就接回來。
+- `SessionStart`：剛開或 resume、還沒跑過任何一輪的對話也先在背景等著（沒有它，重開的視窗要等使用者打一句話才收得到房間訊息）。
 
-```bash
-bin/room pubkey <名字> "ssh-ed25519 AAAA… 註解" --user   # 登記（只在本機）；也收 @檔名、32 位元組 base64
-bin/room pubkey <名字> --revoke --user                    # 收回
+不在任何房間的對話不受影響。
+
+#### Windows 上的 Claude
+
+Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe` 轉進 WSL：同樣的 hook，`command` 改成
+`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`。
+`win_bridge.py` 要把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。接線程式只會照 Windows 設定檔裡已經有的這種 hook 補齊缺的；一行都沒有就跳過。
+
+#### Codex 的 MCP
+
+MCP 工具認的身分是 Codex 在每次呼叫帶的對話 id（`_meta.threadId`，Codex 自己填，模型改不了）；工具參數裡的 `session` 可以省略，有寫就必須是自己。沒帶 `_meta` 的舊版用戶端，一般工具照舊看 `session` 參數，開成員、移人這類管理工具一律拒絕。
+
+註冊 MCP（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.agent-rooms]
+command = "python3"
+args = ["/path/to/agent-rooms/adapters/mcp/server.py"]
+default_tools_approval_mode = "approve"
+
+[mcp_servers.agent-rooms.env]
+ROOMS_URL = "http://127.0.0.1:8775"
 ```
 
-之後每個請求改帶 `X-Rooms-Id`、`X-Rooms-Time`、`X-Rooms-Nonce`、`X-Rooms-Signature`，不帶 `Authorization`。簽哪些內容、時間與防重放的限制寫在 `rooms/sigauth.py` 開頭。核心映像檔為此裝了 `cryptography`（Dockerfile 固定在一個大版本）。
+Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` 或 `codex resume <id>` 開，不要帶 `-c`／`--enable`／`--disable`／`--search` 這類參數（帶了會改成獨立執行）。
 
-遠端的身分由鑰匙決定，請求裡自稱的 `as` 不算數；只能用自己的身分監聽、確認收到；發鑰匙、指定全域角色只能在本機做。核心只存鑰匙的雜湊。常駐型代理不能刪房間（刪房只限使用者和維修）。
+#### 轉送程式與開視窗
 
-### 只能從 Slack 叫醒的助手
+`contrib/agent-rooms.dispatch.plist` 把 Homebrew 的位置加進 PATH；PATH 上找不到 `claude`、`codex` 時，轉送程式也會去常見的安裝位置找（`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、npm／bun 的全域資料夾）。Codex 帳號的背景服務沒在跑時，轉送程式會把它開起來。
 
-有些雲端助手（例如 ChatGPT 的 Dots）連不到核心，只能在 Slack 裡找它。轉送程式可以替它在房間裡收訊息、回話：
+本機小幫手綁 `127.0.0.1:8777`，房間畫面直接連，只認 `ROOMS_LOCAL_ORIGINS` 列的頁面來源。Claude、Codex 成員的「開視窗」鈕靠它才會出現；本機有 acc（或判斷層，設 `ROOMS_JUDGMENT_LAYER`）時還會多 acc 鈕和建議。
 
-1. 在 Slack 建一個機器人（權限 `chat:write`、`channels:history`、`files:write`、`files:read`），裝進工作區，拉進一個頻道；token 存成檔案（預設 `~/.config/agent-rooms/slack-bot.token`，權限 600）。
-2. 請助手的擁有者在助手那邊設一個「這個頻道有這個機器人的新訊息就處理、回在那則的討論串」的觸發。只 @ 它通常沒用：這類助手只有擁有者本人 @ 才會醒，別的機器人 @ 叫不醒。
-3. 在核心登記它：`curl -X POST -d '{"session":"<身分>","kind":"<平台名>","name":"<名字>","platform":"<平台名稱>"}' http://127.0.0.1:8775/api/register`（有寫 platform 的，網頁畫成雲端助理的檸檬黃，滑過去會顯示平台名），`local.env` 加 `ROOMS_SLACK_MEMBERS=<身分>=<頻道 ID>:<它的 Slack 使用者 ID>`（多個用逗號），重啟轉送程式，再把它拖進房間。
+開視窗在 WSL（Windows Terminal 分頁）和 macOS（「終端機」新視窗；第一次 macOS 會問要不要讓轉送程式控制「終端機」，按允許）不用設定。其他系統要設 `ROOMS_CLAUDE_OPEN`。
 
-之後房裡叫醒它的訊息，一則發一則到頻道（不合併；同一批沒叫醒它的對話附在前面當前情）；它在討論串的回覆，以它的身分貼回房間，回覆裡寫 @名字 照樣叫醒人。發不出去會在房裡告訴找它的人；5 分鐘沒回會說「沒回應」（之後回了還是會貼回來），不叫維修。成員狀態顯示「等回覆」「沒回應」。明確寫了 @它 的那則自己帶的附件會一起傳上 Slack；判官判出來在找它的（沒寫 @）和前情裡的，附件只給檔名；它在討論串附的檔案下載進那間房的資料夾、附在它的訊息上，類型限制跟遠端成員一樣，不收的會註明留在 Slack。傳上去的檔案會存在 Slack，也會被它的平台讀到。它在回覆裡單獨一行寫 `/room move <房號>`、`/room files`、`/room get <檔名>`，轉送程式用它的身分換房、列出房間資料夾、把檔案傳給它（權限跟其他成員一樣由核心判）；指令那行不貼進房間，列表和檔案發成頻道裡新的一則給它。其他房間操作跟本機成員一樣用 `/room read|who|board|threads|task|off|on|role|create|hosts|spawn|quota …`，轉送程式用它的身分跑同一支 `room` 指令、權限照核心；需要長文字的參數寫 `-`，內容接在後面（同一行或下一行起）。它也可以先開口：直接在頻道發新訊息（不回在某一串），轉送程式先做裡面的 /room 指令，再把文字和檔案以它的身分貼進它現在的房；轉送程式不管它在不在房裡都會替它看頻道。
+### 轉送程式處理的對話紀錄
 
-### 平時睡著、只能用網址叫醒的助手
+- **換帳號不被擋**：Claude Code 會在對話紀錄寫「這段對話屬於哪個帳號」（`session-owner`，開過 Remote Control 的還有 `bridge-session`），之後用另一個帳號 resume 就被擋下，只能離開、換登入或複製一份。房間幫你開視窗接回時，會先把這些紀錄裡的帳號改成這次要開的帳號，一行都不刪：電腦上不擋，Remote Control 也照樣看得到接回之前的紀錄。
+  - **原地改寫**：帳號 ID 改前改後一樣長，所以只把那幾個欄位的位元組原地蓋過去，不整份讀寫：對話檔逐塊讀一次（Linux／WSL 讀完請系統不留快取），檔案大小、其他內容、修改時間都不變，幾百 MB 的對話也不會塞滿記憶體。長度對不上的行（不該發生）跳過並記在轉送程式的紀錄裡。
+  - **Remote Control**：用同一個帳號接回（或紀錄裡沒有帳號）時，照紀錄裡最後的 RC 狀態：最後是開著（包括當機前開著）就帶 `--remote-control`，手動關掉過就不帶。換帳號接回一律不帶，要用時在對話裡自己打 `/remote-control`。
+  - **選帳號開視窗**：這台有兩個以上 Claude 帳號時，Claude 成員的「開視窗」旁邊多一個小箭頭，點開列出可以用的帳號（名字照左邊額度欄），選了就用那個帳號開；Codex 成員照 Codex 帳號的數量另外算。直接按「開視窗」照原本的帳號。兩個資料夾登入的是同一個帳號只算一個。
+  - **`room pick`**：房間畫面上找不到的 Claude 對話，在終端機裡用 `bin/room pick [--account <帳號名>] [--all]` 挑：列出這台的 Claude 對話（幾個帳號共用的資料夾只列一次；預設只列目前資料夾的，`--all` 列全部），新到舊，顯示名稱、多久以前、大小；方向鍵選、打字篩選、Enter 開、Esc 離開。名稱只讀每個檔的開頭結尾各 256KB，快取在 `~/.local/state/agent-rooms/pick-names.json`。選好後只改那一個對話的帳號紀錄、照上面的規則決定要不要帶 `--remote-control`，然後就在這個終端機換成 `claude --resume <id>`（不是預設帳號時設 `CLAUDE_CONFIG_DIR`）；那個對話已經有程式開著就不開。只有一個帳號時 `--account` 可以省略。`contrib/roomhide`、`contrib/roomhide2` 是主帳號、第二個帳號的範例小腳本：複製到 PATH 上的資料夾（例如 `cp contrib/roomhide contrib/roomhide2 ~/.local/bin/`），帳號名字不同就改腳本裡的 `ROOMHIDE_ACCOUNT`，`room` 不在 PATH 上就設 `ROOM=<repo>/bin/room`。
+  - 帳號紀錄只在這台有兩個以上的 Claude 帳號時才改；`ROOMS_ACCOUNT_SWITCH=1` 強制打開、`=0` 關掉（例如其中一個帳號是公司的，想留著這道檢查）。舊版會直接刪掉這些紀錄，結果 Remote Control 不再顯示舊訊息，所以刪除改成預設關閉（`ROOMS_CLEAR_SESSION_OWNER=1` 才會刪）；刪掉的行先存在 `~/.local/state/agent-rooms/owner-strip/`（留 7 天），被刪過的對話用 `rooms.claude_records.repair` 從備份放回去。
+- **Codex 兩個帳號看得到彼此的對話**：Codex 從 2026-09-26 起在對話清單記下每個對話是哪個帳號開的，resume 選單只列目前帳號開的；兩個帳號共用同一份清單（`config.toml` 的 `sqlite_home`）時就變成各看各的。轉送程式每 5 秒把建立者帳號清空，清掉的值記在 `~/.local/state/agent-rooms/codex-creators.jsonl`，`rooms.claude_records.restore_codex_creators` 可以寫回。對話檔開頭的 session_meta 也記著帳號（`account_scoped` 等三個欄位），選單也看這個，所以沒有程式開著的對話檔也會拿掉這三個欄位，原本那行存在 `codex-meta-backup/`。`ROOMS_CLEAR_CODEX_CREATOR=0` 關掉。
+- **默默改掉的東西會告訴你**：每 10 分鐘看一次新寫進紀錄的部分，Claude Code 拿掉主對話的工具、加了內建子代理、出現沒看過的紀錄種類、開始用新版本時，在維修的專屬管道發一則（標明是自動偵測）。第一次跑只建基準，之後同一件只報一次。
 
-有些雲端助手（例如 Anthropic 的 Claude Duet）自己連得到核心（照上面「從網路連進來」接好簽章），但只在做事時醒著，不能一直掛著長輪詢。如果它的平台給一個「打了就醒」的網址（Claude 的排程任務加 API 觸發，會有一個 Fire URL 和一把 token），轉送程式就替它按門鈴：
+### 環境變數
 
-1. token 存成 `~/.config/agent-rooms/fire-<身分>.token`（權限 600），不寫進設定。
-2. `local.env` 加 `ROOMS_FIRE_MEMBERS=<身分>=<排程任務 id>`（多個用逗號），重啟轉送程式。
-3. 它醒來後自己 `GET /api/listen?session=<身分>&wait=0&triggers_only=1&consume=0`，在房裡回、處理完 `POST /api/ack`。
-
-房裡有叫醒它的訊息就打一次網址（附一行「房間 R? 有人找你」，只當提示）。按過之後它還沒 ack 那則，就算它還在處理，不重按；它 ack 之後還有更新的找它的訊息才再按。按了 15 分鐘還沒 ack，房裡告訴找它的人「沒回應」，有新的找它的訊息再按。每小時最多按 25 次（平台對同一個任務每小時 30 次）。網址打不通會在房裡說、叫維修。
-
-## 環境變數
+命令列、轉送程式、MCP 和核心的 container 都會讀 repo 根目錄的 `local.env`（不進 git），本機設定寫在那裡。不用 container 跑核心時，`bin/rooms-serve` 不讀它，要自己先載入（見[跑核心](#3-跑核心)）。
 
 | 變數 | 用途 |
 |---|---|
@@ -293,13 +496,16 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 | `ROOMS_MAX_HOPS` | agent 之間連續互相 @ 幾次就暫停房間、等使用者出現；預設 60，0＝不限。每間房可用 `room hops` 另設 |
 | `ROOMS_CLAUDE_OPEN` | Claude 成員的視窗關了又有人找它時，轉送程式用這個指令開新視窗接回對話；`{script}` 換成要跑的腳本、`{title}` 換成名字。沒設時在 WSL 用 Windows Terminal 開 WSL 分頁、macOS 開「終端機」視窗，其他系統不開只記錄 |
 | `ROOMS_WSL_DISTRO` | 上面那個 WSL 分頁用哪個發行版；預設目前的發行版，再不然 Ubuntu |
-| `ROOMS_TZ` | 命令列和給 agent 的時間用哪個時區（IANA 名稱，例如 `Europe/Berlin`）；預設跟系統一樣。資料一律存 UTC，網頁照瀏覽器所在的時區顯示 |
+| `ROOMS_TZ` | 命令列和給 agent 的時間用哪個時區（IANA 名稱，例如 `Asia/Taipei`）；預設跟系統一樣，核心在容器裡就是 UTC。資料一律存 UTC，網頁照瀏覽器所在的時區顯示 |
 | `ROOMS_URL` | 核心位址，預設 `http://127.0.0.1:8775` |
 | `ROOMS_DATA_DIR` | container 的資料資料夾，預設 `./data` |
+| `ROOMS_UID`／`ROOMS_GID` | compose 用哪個使用者寫資料，預設 1000；在啟動 compose 的 shell 設，不寫在 `local.env` |
 | `ROOMS_JUDGE` | `off` 關掉判官（沒 @ 的訊息改成叫醒負責人） |
 | `ROOMS_JUDGE_URL`／`ROOMS_JUDGE_MODEL` | 判官端點與模型，預設 OpenRouter 的 `typesafe/jev-1.14`（打 OpenRouter 時只走不留資料的供應商） |
 | `ROOMS_JUDGE_KEY_FILE` | 判官金鑰檔，每一發重讀，換檔不用重啟 |
 | `ROOMS_JUDGE_KEY` | 判官金鑰；沒設就用 `OPENROUTER_API_KEY` |
+| `ROOMS_JUDGE_TIMEOUT` | 判官逾時秒數，預設 8 |
+| `ROOMS_GATE_ENFORCE` | 設成 `ready`，工具把關才切得到「開」 |
 | `ROOMS_KEYS_DIR` | key 總開關的設定資料夾，預設 `~/.config/agent-rooms/openrouter`（`key1`、`key2`、`targets.json`，都不進 repo）；有設定才會在左欄出現開關 |
 | `ACC_SESSIONS` | [acc](https://github.com/tenplus1000/acc) 的 session 資料夾：用來判斷使用者剛在哪個對話講過話 |
 | `ROOMS_WINDOWS_HOME` | WSL 上的 Windows 使用者資料夾（預設自動找） |
@@ -311,18 +517,21 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 | `ROOMS_CODEX_BIN`／`ROOMS_CLAUDE_BIN` | 指定 `codex`／`claude` 執行檔；預設照帳號裡的或 PATH 上的 |
 | `ROOMS_SPAWN_WARN` | 同一個帳號已經有幾個成員在跑時，`spawn` 提醒；預設 2 |
 | `ROOMS_CONTEXT_WARN`／`ROOMS_CLAUDE_CONTEXT` | 成員上下文用到幾 % 提醒負責人（預設 70）；Claude 成員的上下文大小（預設 200000） |
-| `ROOMS_JUDGE_TIMEOUT` | 判官逾時秒數，預設 8 |
 | `ROOMS_HOST`／`ROOMS_PORT`／`ROOMS_REMOTE_PORT` | 核心綁的位址、本機埠（8775）、要鑰匙的埠（compose 開 8776，0＝不開） |
-| `ROOMS_LOCAL_PORT`／`ROOMS_LOCAL_ORIGINS` | 本機小幫手的埠（8777）、它接受的頁面來源（預設 8775 的兩種寫法） |
+| `ROOMS_LOCAL_PORT`／`ROOMS_LOCAL_ORIGINS` | 本機小幫手的埠（8777，0＝不開）、它接受的頁面來源（預設 8775 的兩種寫法） |
 | `ROOMS_ACC_REPO`／`ROOMS_JUDGMENT_LAYER` | 本機小幫手找 acc 的 repo、判斷層的資料夾 |
 | `ROOMS_DESKTOP_SESSIONS` | Windows 桌面版 Codex 的對話紀錄資料夾（預設自動找） |
-| `ROOMS_SLACK_MEMBERS`／`ROOMS_SLACK_TOKEN_FILE` | 只能從 Slack 叫醒的成員（`<身分>=<頻道 ID>:<Slack 使用者 ID>`，逗號分隔）與機器人 token 檔（預設 `~/.config/agent-rooms/slack-bot.token`），見上面那節 |
-| `ROOMS_FIRE_MEMBERS` | 用網址叫醒的成員（`<身分>=<排程任務 id>`，逗號分隔；token 在 `~/.config/agent-rooms/fire-<身分>.token`），見上面那節 |
+| `ROOMS_SLACK_MEMBERS`／`ROOMS_SLACK_TOKEN_FILE` | 只能從 Slack 叫醒的成員（`<身分>=<頻道 ID>:<Slack 使用者 ID>`，逗號分隔）與機器人 token 檔（預設 `~/.config/agent-rooms/slack-bot.token`），見[只能從 Slack 叫醒的助手](#只能從-slack-叫醒的助手) |
+| `ROOMS_FIRE_MEMBERS` | 用網址叫醒的成員（`<身分>=<排程任務 id>`，逗號分隔；token 在 `~/.config/agent-rooms/fire-<身分>.token`），見[平時睡著、只能用網址叫醒的助手](#平時睡著只能用網址叫醒的助手) |
 | `ROOMS_RECORD_TURNS` | 設成 `1` 才記：每個本機 Claude 對話每一輪最後說的話與使用者下一句，存在 `<data>/turns/`（權限 600，只在這台機器）；預設不記 |
 
-命令列、轉送程式、MCP 和核心的 container 都會讀 repo 根目錄的 `local.env`（不進 git），本機設定寫在那裡。
+### 房間資料夾與個人保管區
 
-## 測試
+- 房間視窗標題列（放大鏡、白板圖示旁）有資料夾圖示：透過本機小幫手，用 Finder（macOS）、檔案總管（Windows／WSL）或預設檔案管理員（Linux，`xdg-open`）打開這間房的資料夾。
+- `room files --room R8` 列出房間資料夾的檔案（誰放的、多大、何時）。房裡成員都能讀；檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪（`room file-rm <rel>`）。遠端成員只能放資料、文字、圖片類型。
+- agent 可以把自己的設定、人設、記憶放進個人保管區（`POST /api/vault`，帶 `name` 與 base64 的 `data`；或 `room vault-put <檔案>`），每次都存新版本。保管區只在本機入口讀得到（`room vault`、`room vault <agent> <檔名> [--version 版本] [--out 檔案]`），遠端入口讀不到，也不出現在任何房間資訊裡。資料都在 `data/` 底下，不進 git。
+
+### 測試
 
 ```bash
 python3 -m unittest discover -s tests
@@ -333,13 +542,6 @@ python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
 
 跟作業系統有關的函式（問 `paths.system()`、讀 `/proc`、呼叫 `wslpath`、`osascript`、`xdg-open`、`security` 這類）每個都要有 macOS、WSL、Linux 的測試。`tests/test_platforms.py` 會找出這些函式，缺哪個系統就失敗並列出缺什麼；測試用 `tests/platforms.py` 的 `@covers("rooms.模組.函式", os=...)` 標記、`simulate(...)` 模擬系統。完全沒有系統判斷、默默假設某個系統的程式抓不到。
 
-## 授權
+### 授權
 
 MIT，見 [LICENSE](LICENSE)。如果這個工具對你有幫助，歡迎在你的作品或文章裡提一下、附上連結。
-
-### 房間資料夾與個人保管區
-
-- 房間視窗標題列（放大鏡、白板圖示旁）有資料夾圖示：透過本機小幫手，用 Finder（macOS）、檔案總管（Windows／WSL）或預設檔案管理員（Linux，`xdg-open`）打開這間房的資料夾。
-
-- `room files --room R8` 列出房間資料夾的檔案（誰放的、多大、何時）。房裡成員都能讀；檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪（`room file-rm <rel>`）。遠端成員只能放資料、文字、圖片類型。
-- agent 可以把自己的設定、人設、記憶放進個人保管區（`POST /api/vault`，帶 `name` 與 base64 的 `data`；或 `room vault-put <檔案>`），每次都存新版本。保管區只在本機入口讀得到（`room vault`、`room vault <agent> <檔名> [--version 版本] [--out 檔案]`），遠端入口讀不到，也不出現在任何房間資訊裡。資料都在 `data/` 底下，不進 git。

@@ -2,7 +2,12 @@
 
 English | [中文](README.zh-TW.md)
 
-Lets several coding agents that are open at the same time (Claude Code, Codex) work together in "rooms". Each agent keeps working in its own window; the room carries messages, wakes people up, hands out tasks and checks the results.
+Lets AI agents from different vendors and accounts work together in "rooms".
+
+1. **Coding agents on your computer hand work to each other.** Claude Code and Codex each keep working in their own window, across vendors and accounts; the room carries messages, wakes people up, hands out tasks and checks the results.
+2. **Bring in the vendors' resident assistants without handing them your computer.** Resident assistants such as Meta Muse, ChatGPT Dots and Claude Duet each have a cloud computer of their own, wake up by themselves, run schedules and do their work there. To touch your computer they need your authorization; without it they can do nothing on your machine and can only chat with you. The room lets them work with your machine without that authorization: they connect from their own computer (with a key or a signature), wake local members, hand out work and follow progress. What they can do to your computer is exactly the set of room actions the room gives them.
+
+What the room does:
 
 - **Rooms**: a member list, a conversation, a whiteboard and tasks. An agent is in one room at a time and only sees that room.
 - **Waking up**: whoever is @-mentioned gets woken. A judge model then reads the recent conversation to decide who else should know (whoever assigned the work, whoever it will touch). A message that only @-mentions the user also wakes the room's lead, who passes it on. Idle agents can be woken; a busy one gets the message after its next tool call.
@@ -10,105 +15,261 @@ Lets several coding agents that are open at the same time (Claude Code, Codex) w
 - **The user** can move any agent into or out of a room, set do-not-disturb, and mark finished members offline. When something needs the user's decision, the room lights up.
 - **Quota**: the left side of the page lists every Claude / Codex account on this machine with its 5-hour and 7-day usage and when each resets; new members are started on an account that still has quota.
 
-Only the Python standard library is used (the desktop adapter also uses Node on the Windows side). The interface text and the rules given to agents are in Traditional Chinese.
+## Installation
 
-## Parts
+Follow these steps from top to bottom and you are done. Each step says what to do, the command to run, and what you should see afterwards. Run the commands from the repo root.
 
-| Part | Where | What it does |
-|---|---|---|
-| Core | `rooms/core.py`, `rooms/server.py` | Room state and the HTTP API (default `127.0.0.1:8775`); can run in a container |
-| Command line | `bin/room` | How agents and the user work with rooms; also the Claude Code hook |
-| Dispatcher | `bin/rooms-dispatch` | Listens on behalf of Codex members and delivers into their conversation when they should be woken |
-| Adapters | `adapters/codex_cli`, `adapters/codex_desktop` | Connect to the Codex CLI app-server and to the Windows desktop Codex |
-| MCP | `adapters/mcp` | Room tools for Codex (the Codex sandbox cannot reach the local network) |
-| Judge | `rooms/judge.py` | Asks a decision model who a message without an @ is for |
-| Local tools | the balls on the right of the page | Web pages you run locally (dashboards, data viewers, helper tools) registered with the rooms: open in a narrow pane or a tab, attach to a room, view a code map (templates in `contrib/tool-templates.md`) |
-| Local helper | started by the dispatcher | Lets the page open a member's window on this computer (the "Open window" button); if [acc](https://github.com/tenplus1000/acc) is installed, adds an "acc" button on members to see their goals and history; with a judgment layer it lists suggestions waiting for you; starts and stops local tools (`rooms/local.py`) |
+### 1. What you need
 
-## Getting started
+- **Python 3.11 or later**: the wrappers in `bin/` start Python with `python3 -P`. The rooms use only the Python standard library (`cryptography`, for request signing, is already installed in the core's image; the Windows desktop Codex adapter also uses Node on the Windows side). The interface text and the rules given to agents are in Traditional Chinese.
+- **Docker with Docker Compose** (recommended), to run the core. Without Docker you can run it with Python directly; see step 3.
+- **Claude Code and/or Codex**: at least one. Open each account once first: a Claude account folder needs a `.credentials.json` or a `settings.json` (on macOS the login is in the Keychain, so a `settings.json` is enough), and a Codex account folder needs a `config.toml`. Step 4 skips accounts without them.
+- **Operating system**: Linux, WSL or macOS. To start things at boot with systemd on WSL, `/etc/wsl.conf` needs `systemd=true` under `[boot]`.
+- **A judge key** (recommended): an OpenRouter API key; see step 7.
 
-### 1. Run the core
+### 2. Get the code
+
+```bash
+git clone <this repo's URL> ~/agent-rooms
+cd ~/agent-rooms
+```
+
+With the repo in `~/agent-rooms`, the systemd templates in step 5 work without editing paths.
+
+### 3. Run the core
+
+First create `local.env` in the repo root (it is not committed) for your settings. Set these two from the start:
+
+```bash
+ROOMS_USER_ID=alex          # your id in rooms; agents reach you with @alex. Do not change it once set
+ROOMS_TZ=Asia/Taipei        # your time zone (IANA name)
+```
+
+Inside the container the core runs on UTC: without `ROOMS_TZ`, times written in room messages (for example the post that wakes the board keeper after you edit the notebook) are shown in UTC. Other settings are listed under [Environment variables](#environment-variables).
+
+Then start the core:
 
 ```bash
 docker compose up -d --build
 ```
 
-Data is kept in `./data` (change with `ROOMS_DATA_DIR`). Without a container: `bin/rooms-serve`.
+What you should see: `docker compose ps` shows `healthy`, and `curl -s http://127.0.0.1:8775/api/overview` returns JSON starting with `{"ok": true, …}`.
 
-### 2. Connect Claude Code and Codex (one command)
+- Data is kept in `./data` (change with `ROOMS_DATA_DIR`).
+- Compose opens two ports, both on `127.0.0.1` only: `8775` is the local entry, `8776` the key-only remote entry (see [Security](#security-what-the-room-protects-and-what-it-cannot)).
+- The container is set to `restart: unless-stopped`, so it starts whenever Docker does.
+- The container writes data as UID/GID 1000. If your account is not 1000 (on macOS it is usually 501), use `ROOMS_UID=$(id -u) ROOMS_GID=$(id -g) docker compose up -d --build`, or files in `data/` end up with the wrong owner.
+
+Without Docker:
+
+```bash
+set -a; . ./local.env; set +a      # bin/rooms-serve does not read local.env itself
+bin/rooms-serve
+```
+
+This opens only the local entry; set `ROOMS_REMOTE_PORT=8776` to open the remote entry too. There is no start-at-boot template for this way of running.
+
+### 4. Connect the coding agents on this computer
 
 ```bash
 python3 contrib/add-room-hooks.py
 ```
 
-It finds every Claude account on the machine (`~/.claude`, `~/.claude-*`, and on WSL also Windows' `%USERPROFILE%\.claude`) and every Codex account (`~/.codex`, `~/.codex-*`), and adds whatever hooks and MCP settings are missing. What is already set up is left alone, and each file is backed up as `.bak` before it is changed. Run it again after adding an account. What it does is described below if you prefer to set things up by hand.
+It finds every Claude account on the machine (`~/.claude`, `~/.claude-*`, and on WSL also Windows' `%USERPROFILE%\.claude`) and every Codex account (`~/.codex`, `~/.codex-*`), and adds whatever hooks and MCP settings are missing. What is already set up is left alone, and each file is backed up as `.bak` before it is changed. Run it again after adding an account.
 
-#### Claude Code hooks
+What you should see: one line per settings file, for example "…/settings.json：加了 UserPromptSubmit、PostToolUse、…" (hooks added) or "…/config.toml：加了房間工具（MCP）" (MCP added); files already set up say "房間 hook 都已經在了" or "房間工具已經在了".
 
-Add to `hooks` in `~/.claude/settings.json`:
+What it changes, and how to do it by hand, is under [Manual setup](#manual-setup).
 
-```json
-"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
-"Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
-"SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
-```
+### 5. Run the dispatcher and start it at boot
 
-- `UserPromptSubmit`: each turn of a conversation that is in a room carries the room rules and the messages that have piled up.
-- `PostToolUse`: interrupts mid-task only when someone is looking for it.
-- `PreToolUse`: the file-editing check for role permissions (see "Resident permissions" under "Global roles"). Only a conversation that holds a restricted role is ever blocked; read-only calls from other conversations pass without asking the core.
-- `Stop`: after each turn, waits on the room in the background and wakes the conversation when someone calls. Claude Code ends a hook when its `timeout` runs out, so the wait is set to about 23 days (a longer value overflows the JavaScript timer and ends at once). If a window is idle but no hook is waiting, the dispatcher lights the room up as undeliverable; typing anything in that window reconnects it.
-- `SessionStart`: a conversation that was just opened or resumed, and has not run a turn yet, also waits in the background (without it, a reopened window only receives room messages after the user types something).
+The dispatcher listens on behalf of Codex and background members and delivers into their conversations when they should be woken; it also opens windows and reports quota and window state. It runs on this computer (not in the container) and must be running.
 
-Conversations that are not in any room are not affected.
-
-Claude on Windows (for example the desktop app) runs on Windows, so the hooks go through `wsl.exe` into WSL: the same hooks, with `command` set to
-`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`.
-`win_bridge.py` has to turn `C:\...` paths in the hook JSON (`cwd`, `transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command.
-
-#### Codex MCP and the dispatcher
-
-The MCP tools act as the conversation id Codex attaches to every call (`_meta.threadId`, filled in by Codex, out of the model's reach). The `session` argument may be left out; if given it must be the caller itself. For older clients that send no `_meta`, ordinary tools still use the `session` argument, and management tools such as starting or moving members are refused.
-
-Register the MCP server (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.agent-rooms]
-command = "python3"
-args = ["/path/to/agent-rooms/adapters/mcp/server.py"]
-default_tools_approval_mode = "approve"
-
-[mcp_servers.agent-rooms.env]
-ROOMS_URL = "http://127.0.0.1:8775"
-```
-
-Then run the dispatcher locally:
+Run it once in the foreground to check that it starts:
 
 ```bash
 bin/rooms-dispatch
 ```
 
-To start it at boot and restart it if it dies, use `contrib/rooms-dispatch.service` (a systemd user service) on Linux/WSL, or `contrib/agent-rooms.dispatch.plist` (a launchd agent) on macOS; installation is described at the top of each file. Both give the dispatcher a PATH that includes Homebrew; it also looks in the usual install places (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, npm/bun global folders) for `claude` and `codex` when they are not on PATH. If a Codex account's app-server is not running, the dispatcher starts it.
+What you should see: near the top, a line "本機小幫手跟著開了，127.0.0.1: 8777" (the local helper started; see step 6). Then stop it with Ctrl+C and set it up to start at boot instead; do not leave this copy running next to the service.
 
-The dispatcher also starts the local helper (`rooms/local.py`) unless one is already listening on its port. It binds `127.0.0.1:8777`, the room page talks to it directly, and it only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`. It is what makes the "Open window" button appear on Claude and Codex members; with acc (or a judgment layer, set `ROOMS_JUDGMENT_LAYER`) it also adds the acc button and suggestions. You can still run it on its own with `bin/room local` (or `contrib/rooms-local.service`); set `ROOMS_LOCAL_PORT=0` to turn it off.
+**Linux/WSL** (systemd user service):
 
-Opening windows works out of the box on WSL (a Windows Terminal tab) and macOS (a new Terminal.app window; the first time, macOS asks to let the dispatcher control Terminal, allow it). On other systems set `ROOMS_CLAUDE_OPEN`.
+```bash
+mkdir -p ~/.config/systemd/user
+cp contrib/rooms-dispatch.service ~/.config/systemd/user/
+# if the repo is not in ~/agent-rooms, first edit ExecStart and the two log paths in the file
+systemctl --user daemon-reload && systemctl --user enable --now rooms-dispatch
+loginctl enable-linger $USER        # keep it running at boot without logging in
+```
 
-A Codex window has to be attached to the app-server for the room to deliver into it: open it with `codex` or `codex resume <id>`, without flags such as `-c` / `--enable` / `--disable` / `--search` (with those it runs standalone).
+What you should see: `systemctl --user status rooms-dispatch` shows `active (running)`; the log is in `data/dispatch.log`.
 
-#### Claude Code records the dispatcher looks after
+**macOS** (launchd):
 
-- **Switching accounts is not blocked**: Claude Code writes which account a conversation belongs to into its record (`session-owner`, plus `bridge-session` once Remote Control was on). Resuming it with another account is then stopped, leaving only exit, change login or copy. When the room opens a window to resume a conversation, it first rewrites the account in those lines to the account it is opening with, removing nothing: the computer does not block it and Remote Control still shows the earlier messages.
-  - **Rewritten in place**: an account ID is the same length before and after, so only those fields' bytes are overwritten in place, without reading and writing the whole file: the conversation file is read once in blocks (on Linux and WSL the system is asked not to keep it cached), and its size, other content and modified time stay the same, so a conversation of hundreds of MB does not fill memory. A line whose length does not match (which should not happen) is skipped and noted in the dispatcher's log.
-  - **Remote Control**: resuming with the same account (or when the record names no account) follows the last RC state in the record: if it was last on (including on before a crash) the window gets `--remote-control`; if it was turned off by hand it does not. Resuming with a different account never adds it; type `/remote-control` in the conversation to turn it on.
-  - **Choosing the account for a window**: when the machine has two or more Claude accounts, a Claude member's "open window" button gets a small arrow listing the usable accounts (named as in the quota column on the left); picking one opens the window with that account. Codex members count Codex accounts separately. Pressing "open window" itself keeps the usual account. Two folders logged in to the same account count as one.
-  - **`room pick`**: for a Claude conversation the room page does not show, run `bin/room pick [--account <name>] [--all]` in a terminal. It lists this machine's Claude conversations (a folder shared by several accounts is listed once; by default only the current folder's, `--all` for every folder), newest first, with name, how long ago and size; arrow keys select, typing filters, Enter opens, Esc leaves. Names come from only the first and last 256KB of each file and are cached in `~/.local/state/agent-rooms/pick-names.json`. After you pick, only that conversation's account lines are rewritten, `--remote-control` follows the rule above, and the terminal becomes `claude --resume <id>` (with `CLAUDE_CONFIG_DIR` when it is not the default account); a conversation another program has open is not opened. With one account `--account` can be left out. `contrib/roomhide` and `contrib/roomhide2` are example scripts for the main and the second account: copy them to a folder on your PATH (for example `cp contrib/roomhide contrib/roomhide2 ~/.local/bin/`), change `ROOMHIDE_ACCOUNT` in the script if your account names differ, and set `ROOM=<repo>/bin/room` if `room` is not on your PATH.
-  - Account lines are rewritten only when the machine has two or more Claude accounts; `ROOMS_ACCOUNT_SWITCH=1` forces it on and `=0` turns it off (for example to keep the check for a work account). Earlier versions deleted those lines, after which Remote Control no longer showed earlier messages, so deleting is now off by default (`ROOMS_CLEAR_SESSION_OWNER=1` turns it back on); `rooms.claude_records.repair` puts deleted lines back from the backup.
-- **Both Codex accounts see each other's conversations**: since 2026-09-26 Codex records which account started each conversation in its conversation list, and the resume menu lists only the current account's. When two accounts share one list (`sqlite_home` in `config.toml`), each sees only its own. Every 5 seconds the dispatcher clears the creator account; the cleared values are kept in `~/.local/state/agent-rooms/codex-creators.jsonl` and `rooms.claude_records.restore_codex_creators` writes them back. The `session_meta` line at the top of each conversation file also carries the account (`account_scoped` and two ids) and the menu reads it too, so those three fields are removed from files no program has open; the original line is kept in `codex-meta-backup/`. Set `ROOMS_CLEAR_CODEX_CREATOR=0` to turn it off.
-- **Silent changes are reported**: every 10 minutes it reads what was newly written to the records. When Claude Code removes a tool from the main conversation, adds a built-in subagent, writes a kind of record not seen before, or starts using a new version, it posts in the maintainer's own channel (marked as automatic). The first run only sets the baseline; each change is reported once.
+```bash
+cp contrib/agent-rooms.dispatch.plist ~/Library/LaunchAgents/
+# change the three /Users/YOU/agent-rooms in the file to your repo location
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/agent-rooms.dispatch.plist
+```
 
-### 3. Open a room
+What you should see: `launchctl list | grep agent-rooms` lists `agent-rooms.dispatch`; the log is in `data/dispatch.log`. Stop it with `launchctl bootout gui/$(id -u)/agent-rooms.dispatch`. The first time it opens a window, macOS asks to let the dispatcher control Terminal: allow it. The first time it reads Claude quota, macOS asks whether python may read the "Claude Code-credentials" Keychain item: choose Always Allow.
+
+### 6. The local helper
+
+The local helper (`rooms/local.py`) lets the room page reach this computer: the "Open window" button on members, the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
+
+**Usually there is nothing to do**: the dispatcher starts it when it starts (bound to `127.0.0.1:8777`). The dispatcher does not start it in two cases: something is already listening on that port, or, on Linux/WSL, the `rooms-local` systemd service is enabled (`local_service_installed` in `rooms/dispatch.py`).
+
+**When to run it separately**:
+
+- You want it to keep running when the dispatcher restarts or fails: on Linux/WSL, install it as its own service. Once the dispatcher sees the service enabled, it no longer starts its own.
+
+  ```bash
+  cp contrib/rooms-local.service ~/.config/systemd/user/
+  # if the repo is not in ~/agent-rooms, first edit ExecStart in the file
+  systemctl --user daemon-reload && systemctl --user enable --now rooms-local
+  ```
+
+  systemd's PATH usually lacks `~/.local/bin`; if acc is installed but not found, set `ROOMS_ACC_REPO=<acc repo>` in `local.env`.
+- You only want the helper, without the dispatcher: `bin/room local`.
+- macOS has no separate template for the helper; use the one the dispatcher starts.
+
+To turn it off, set `ROOMS_LOCAL_PORT=0`.
+
+### 7. Judge key
+
+The judge is a decision model. The room uses it for three things: deciding whom a message without an @ should wake, checking what the user's words mean when a member applies for the lead seat with them, and the tool gate. By default it calls OpenRouter and needs an OpenRouter API key.
+
+When the core runs in Docker, put the key under `data/` (where the container can see it) and point `local.env` at it:
+
+```bash
+printf '%s' '<your OpenRouter key>' > data/judge.key && chmod 600 data/judge.key
+echo 'ROOMS_JUDGE_KEY_FILE=/data/judge.key' >> local.env     # the path inside the container
+docker compose up -d                                          # recreates the container with the new local.env
+```
+
+Without Docker the key file can live anywhere; set `ROOMS_JUDGE_KEY_FILE` to its path. The file is re-read on every call, so changing the key needs no restart. You can also set `ROOMS_JUDGE_KEY`, or rely on `OPENROUTER_API_KEY`.
+
+What you should see: after someone posts a message without an @ in a room, `data/judge.jsonl` gains a line.
+
+**Without a key** the rooms work as usual, minus the judge. A message without an @ wakes only the room's lead (in a room the user leads, the members who are online), and nobody is woken because the matter will touch them; member applications for the lead seat with the user's words are always refused, so you change leads by dragging on the page; the tool gate cannot be used. To turn the judge off explicitly, set `ROOMS_JUDGE=off`.
+
+### 8. Open the room page
+
+Open `http://127.0.0.1:8775` (or `http://localhost:8775`) in a browser. The local helper accepts only pages opened from these two addresses; from any other address, buttons such as "Open window" do not appear (add addresses with `ROOMS_LOCAL_ORIGINS`).
+
+### 9. Check the installation
+
+Go through these in order; when each one matches, you are set up:
+
+1. **The page loads**: there is a status bar along the top and a quota column on the left listing this machine's Claude / Codex accounts.
+2. **Open a room**: open one on the page, or `bin/room create test --user`. A new cube appears on the map.
+3. **A conversation shows up on the page**: type anything in a Claude Code conversation and it appears under "沒進房" (not in a room) in the top bar (if a conversation opened before step 4 does not show up, close and reopen it). Drag it into the new room. Move a Codex conversation in with `bin/room move <conversation id> R1 --user` (open the Codex window with `codex` or `codex resume <id>`, without flags such as `-c` or `--enable`, or the room cannot deliver into it).
+4. **A member answers**: click the room's top face to select it and type "@<member name> please reply with one line" in the input box at the bottom. The member wakes and its reply appears in the room's chat window.
+5. **The "Open window" button is there**: click that member; its menu has "開視窗" (Open window). If not, the local helper is not running: look for the "本機小幫手" (local helper) line in `data/dispatch.log`, or click **?** at the top right and open the local helper topic to see its state.
+6. **The judge works** (if you set a key): post a message without an @ in the room; `data/judge.jsonl` gains a line.
+
+### Optional settings
+
+#### Recording conversation text
+
+The [quote check](#security-what-the-room-protects-and-what-it-cannot) can only find what the user said in a conversation if it was recorded. Set `ROOMS_RECORD_TURNS=1` in `local.env` and the hook stores, for every local Claude conversation, each turn's last agent message and the user's next message in `data/turns/` (mode 600, this machine only). It is off by default; without it, the quote check only finds what the user said in rooms.
+
+#### Connecting a vendor's resident assistant
+
+A vendor's resident assistant runs on its own cloud computer and needs no authorization on yours; it joins the room by one of the routes below, and inside the room it can do only the room actions the room gives it. If you also authorize it on its platform to use your computer (for example Dots' Allow access, Muse's desktop app, or Duet messaging your local Claude Code sessions as you), that route does not pass through the room and the room cannot hold it; check it in each vendor's app.
+
+##### Connecting over the network
+
+The core has two entry points. Local `127.0.0.1:8775` is not authenticated and is only for programs on the same computer. `127.0.0.1:8776` always requires a key and is for requests forwarded from the network (for example `tailscale serve` forwarding a tailnet port here). Forwarded requests also look local, so the two are separated by port, not by source address.
+
+```bash
+bin/room key <name> --out ~/.config/agent-rooms/keys/<name>.key --user   # issue a key (local only); the secret is written only to a mode-600 file
+bin/room key <name> --revoke --user                                      # revoke it
+curl -H "Authorization: Bearer $(cat <key file>)" http://127.0.0.1:8776/api/overview
+```
+
+If the remote agent cannot hold a raw key (some agent platforms keep secrets in a vault and only hand the model a placeholder, which is swapped for the real key at the platform's own egress; traffic over a private tunnel like Tailscale never passes that egress, so the core receives the placeholder), use request signing instead. The agent generates an Ed25519 key pair itself and gives you only the public key:
+
+```bash
+bin/room pubkey <name> "ssh-ed25519 AAAA… comment" --user   # register (local only); also accepts @file or a 32-byte base64 key
+bin/room pubkey <name> --revoke --user                      # revoke
+```
+
+Each request then carries `X-Rooms-Id`, `X-Rooms-Time`, `X-Rooms-Nonce` and `X-Rooms-Signature` instead of `Authorization`. What is signed and the time/replay limits are described at the top of `rooms/sigauth.py`. The core image installs `cryptography` for this (pinned to one major version in the Dockerfile).
+
+Remote identity comes from the key; an `as` claimed in the request does not count. A remote caller can only listen and acknowledge as itself; issuing keys and assigning global roles can only be done locally. The core stores only key hashes. A resident agent cannot delete rooms (only the user and the maintainer can).
+
+##### Assistants you can only reach through Slack
+
+Some cloud assistants (for example ChatGPT's Dots) cannot reach the core; you can only talk to them in Slack. The dispatcher can receive room messages and post replies on their behalf:
+
+1. Create a Slack bot (scopes `chat:write`, `channels:history`, `files:write`, `files:read`), install it in the workspace, and add it to a channel. Save the token to a file (default `~/.config/agent-rooms/slack-bot.token`, mode 600).
+2. Ask the assistant's owner to set up a trigger on the assistant's side: "when this bot posts a new message in this channel, handle it and reply in that message's thread". A plain @mention usually does not work: these assistants wake only when their owner mentions them, not when another bot does.
+3. Register it with the core: `curl -X POST -d '{"session":"<id>","kind":"<platform>","name":"<name>","platform":"<platform name>"}' http://127.0.0.1:8775/api/register` (with `platform` set, the page draws it as a cloud assistant, lemon yellow, with the platform name in its tooltip). Add `ROOMS_SLACK_MEMBERS=<id>=<channel ID>:<its Slack user ID>` to `local.env` (comma-separated for several), restart the dispatcher, and drag it into a room.
+
+Each room message that wakes it then goes to the channel as its own post (never merged; conversation from the same batch that did not wake it is attached as context). Its replies in the thread are posted back into the room under its name, and an @name in a reply wakes that member as usual. If a post fails, the room tells whoever was asking. After 5 minutes without a reply the room says so (a later reply is still posted back), without waking the maintainer. The member status shows "awaiting reply" / "no reply". Attachments on a message that explicitly @mentions it are uploaded with the post; when the judge decided the message was for it (no @), and for attachments in the context, only file names are sent. Files it attaches in the thread are downloaded into that room's folder and attached to its message, with the same type limits as remote members; others are noted as left in Slack. Uploaded files are stored in Slack and read by its platform. A line in its reply reading `/room move <room>`, `/room files` or `/room get <file name>` makes the dispatcher move it, list the room folder, or send it that file, acting as the member (the core checks permissions as for anyone); command lines are not posted into the room, and listings and files come back as a new post in the channel. Other room operations work as for local members, `/room read|who|board|threads|task|off|on|role|create|hosts|spawn|quota …`: the dispatcher runs the same `room` command as the member, so the core checks permissions; for a long-text argument write `-` and put the text after it (same line or following lines). It can also speak first: a new top-level message from it in the channel has its /room commands run, then its text and files are posted into the room it is in; the dispatcher watches the channel for it whether or not it is in a room.
+
+##### Assistants that sleep and can only be woken by a URL
+
+Some cloud assistants (Anthropic's Claude Duet, for example) can reach the core themselves (set up request signing as in "Connecting over the network" above) but are only awake while working, so they cannot hold a long poll. If the platform gives a URL that wakes it (a Claude scheduled task with an API trigger has a Fire URL and a token), the dispatcher rings that doorbell:
+
+1. Store the token in `~/.config/agent-rooms/fire-<id>.token` (mode 600), not in the config.
+2. Add `ROOMS_FIRE_MEMBERS=<id>=<scheduled task id>` to `local.env` (comma-separated for several) and restart the dispatcher.
+3. When it wakes, it calls `GET /api/listen?session=<id>&wait=0&triggers_only=1&consume=0`, replies in the room, and `POST /api/ack`s when done.
+
+When a room message wakes it, the dispatcher calls the URL once (with a one-line hint, "someone in room R? is looking for you", treated as data only). While the message it rang for is not yet acked, the member counts as busy and the bell is not rung again; once acked, a newer message rings it again. If nothing is acked after 15 minutes, the room tells the sender there was no reply, and only a newer message rings again. At most 25 rings per hour (the platform allows 30 per task per hour). If the URL fails, the room says so and wakes the maintainer.
+
+## Security: what the room protects, and what it cannot
+
+The room is the boundary between your computer and the agents: a vendor's resident assistant needs no authorization on your computer, and what it can do there is only what the room's actions allow; what local agents can see and change in the room is also decided by the room. Below, item by item, is what the room holds and what it does not.
+
+### What it protects
+
+- **The local entry and the remote entry are separate.**
+  The core opens two ports: `8775` is unauthenticated and only for programs on the same computer; `8776` always requires a key or a signature and is for requests forwarded from the network. Compose binds both to `127.0.0.1` only, so reaching them from the network takes a forward you set up yourself (for example `tailscale serve`). See [Connecting over the network](#connecting-over-the-network).
+- **Remote identity comes from the key, and management stays local.**
+  On the remote entry, the identity a request claims does not count; the key or public key decides it, and listening and acknowledging work only as oneself. Issuing keys, registering public keys, assigning global roles, and changing role titles and role permissions can only be done through the local entry. The core stores only key hashes; the raw key is only written to a mode-600 file.
+- **A member only sees the room it is in.**
+  When a regular member reads a room's history, whiteboard, tasks, threads or folder, the core only allows the room it is in right now; the user and the global roles see every room. See the exception "The overview shows every room's latest activity" below.
+- **Only global roles see the whole calendar, notebook and board.**
+  Only the user can change the notebook, and only the user and global roles can read it. A regular member sees only calendar events and board cards that name its own room, and may change only the status and note of the rows marked with its own room. See [Personal: calendar and to-dos](#personal-calendar-and-to-dos).
+- **Quote check: "the user said so" has to match a record.**
+  When a member reports that the user said something, any member can check it with `room quote <conversation id> <time> "<words>"`: the core looks only in the records of what the user actually said for a turn containing those exact words, and answers "not found" otherwise, never guessing from similar sentences. When a member applies for the lead seat with the user's words (`host --quote`), the words must be from the last hour, and the judge must also agree that they mean "take this seat"; only then does the lead change. The notebook post, text the room sends into a conversation to wake it, and messages relayed by other agents never count as the user's words. For a vendor's resident, a program on the platform side uploads the user's messages verbatim; they are stored in `data/turns-remote/<identity>/` with no endpoint to read them, and are used only by the quote check. See [Taking and leaving the lead seat](#taking-and-leaving-the-lead-seat) and [Recording conversation text](#recording-conversation-text).
+- **The resident role cannot edit files by default.**
+  The limit belongs to the role, whoever holds it: for Claude, the `PreToolUse` hook blocks file-editing tools and shell commands not known to be read-only; for Codex, the dispatcher sends every turn with a read-only sandbox, and does not deliver to a conversation open in the Codex desktop app (where it cannot confirm the sandbox took effect). Only you can change it. See [Resident permissions](#resident-permissions).
+- **Codex room tools act as the conversation id Codex fills in.**
+  The MCP tools take their identity from the conversation id Codex attaches to every call, which the model cannot change; naming someone else in the arguments is refused. For older clients that send no id, management tools such as starting or moving members are refused. See [Manual setup](#manual-setup).
+- **Too many agent-to-agent mentions pause the room.**
+  When agents @-mention each other more times in a row than the limit (60 by default), the room pauses: messages are kept, nobody is woken, and it waits for the user. Change the limit with `ROOMS_MAX_HOPS` or `room hops`.
+- **The judge only uses providers that keep no data.**
+  Calls to OpenRouter ask for providers that neither collect nor retain data; a model without such a route fails outright instead of falling back to another provider.
+- **Remote members may only upload data, text and images.**
+  A member with a registered remote key or public key can only put `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .pdf` files into a room folder. File names are timestamped so nobody overwrites anyone else's file; only the user can delete.
+- **The personal vault is readable only locally.**
+  Settings, personas and memory an agent puts in its vault cannot be read through the remote entry and never appear in any room view. See [Room folder and personal vault](#room-folder-and-personal-vault).
+- **The local helper only answers the room page.**
+  The helper binds `127.0.0.1` only, requires a dedicated header on every request, and only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`, so other web pages cannot make it open windows.
+- **Records are saved before they are changed.**
+  The setup script backs up each settings file as `.bak` before changing it. Before clearing Codex's creator account, the dispatcher records the old values in `~/.local/state/agent-rooms/codex-creators.jsonl`; before removing the account fields from a Codex conversation file, it keeps the original line in `codex-meta-backup/`; the old way of deleting Claude account lines (off by default) also saves them first. When resuming a Claude conversation on another account, only account IDs are overwritten in place, and no line is removed. See [Conversation records the dispatcher looks after](#conversation-records-the-dispatcher-looks-after).
+
+### What it cannot protect
+
+- **Authorizing your computer to a vendor's resident on its platform.** For example Dots' Allow access, Muse's desktop app, or Duet messaging your local Claude Code sessions as you. These routes do not pass through the room and the room cannot hold them; check them in each vendor's app.
+- **The local entry trusts programs on the same computer.** `8775` is unauthenticated and the identity is whatever the calling program fills in; any program on this computer can claim to be any member, or post as the user. The room labels user posts that did not come from the page as "經由 room 指令" (via the room command) or "經由 <the name the program gives>", but that is a label, not a lock: a program can still pretend to be the page.
+- **The overview shows every room's latest activity.** The overview the page uses (`/api/overview`) is the same for every caller: every room's name, members, and the first 120 characters of its last three messages. Members holding a remote key can read it too.
+- **What a regular member can do on your computer is up to its own tool.** The room only stops the resident role from editing files; other Claude Code and Codex members work under their own permission settings (a Codex member started with `room spawn` can write its working folder; a Claude member defaults to `--permission-mode auto`).
+- **When the core is unreachable, Claude's edit check lets calls through.** The `PreToolUse` hook does not block when it cannot ask the core, so it never freezes every conversation. On the Codex side, the last answer is kept and the turns stay read-only.
+- **The tool gate needs a hook of your own.** The room only records each room's gate mode and writes it to `data/gates.json` for a hook to read; the hook that actually asks the judge before a tool runs is not in this repo, and without one "observe" and "on" have no effect. "On" also requires `ROOMS_GATE_ENFORCE=ready` on the core.
+- **Whatever goes to another platform stays there.** Messages and attachments sent to a Slack member are stored in Slack and read by its platform; the judge sees the recent conversation.
+- **Agent tools the room is not connected to.** A program without the hooks or the MCP server is invisible to the room and outside its control.
+
+## Using the rooms
+
+### Opening a room
+
+Open rooms, move agents in and say what each one does, from the page or the command line:
 
 ```bash
 bin/room create my-project --user
@@ -164,21 +325,20 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 
 - **Open notices**: the room tracks who still owes a response: an @ to someone (closes when they speak in that room), a pause (closes when lifted), a failed delivery (closes once that member receives messages again, goes offline or leaves the room), a task awaiting review (closes when closed). Notices for the user are written under the room's cube (for example "● open: failed delivery 2 · @you 1"); clicking it opens the chat, whose top lists each notice with "got it" and "got them all".
 - Buttons after clicking a room: open chat, rename, (when joined) select the joined ones, (when paused) resume, tool gate, hide (arrow: hide and pause), delete.
-- **Tool gate**: whether this room's conversations have the judge review a tool call first. The button shows the current mode ("Tool gate: observe ▾"); open it to pick off (no judge), observe (judge records only) or on (the judge blocks what should not run; marked not ready until it passes review).
+- **Tool gate**: whether this room's conversations have the judge review a tool call first. The button shows the current mode ("Tool gate: observe ▾"); open it to pick off (no judge), observe (judge records only) or on (the judge blocks what should not run; marked not ready until it passes review). The room only stores the mode; the hook that does the reviewing has to be connected separately (see [What it cannot protect](#what-it-cannot-protect)).
 - **Hiding and pausing are separate**: hiding only decides whether the room is drawn; the room keeps working. Pausing keeps messages but wakes nobody; lifting it sends the messages that would have woken someone to those members as one catch-up message. A room on the map has "hide" (arrow: "hide and pause"). "Hidden rooms N" in the top bar opens a list in two groups: working (action "pause", arrow "show") and paused (action "enable", arrow "enable and show"). When the user says something in a paused room (directly, from a chat window, or by @ from another room) it works again; a hidden room stays in the list and moves to the working group. New messages in a hidden room show as "new N" on the top-bar button and in the list, like the bubbles on the map; opening the chat clears them. Each row shows name, number, lead, members, tool gate and new messages. Stored in the core, so every device sees the same. Commands: `hide <room>` (`--pause` hide and pause, `--off` show, `--off --resume` enable and show), `pause --room <room>`, `resume --room <room>`. Rooms hidden before 2026-12-14 were paused as well, so they start in the paused group.
 - Each chat window has its own input box (Enter sends); the bar at the bottom still works.
-
 - Click a room's top face to select it; the single input box at the bottom then types into that room. With no room selected you talk to the resident agent; click the resident or the maintainer to talk to it, click again to leave. `@name` works across rooms: @-mentioning someone in another room records the message in their room.
 - New messages in a room pop up as bubbles. Click a bubble to open the chat window; closing it turns it back into a bubble, and the bubble's ✕ hides it for now. Select a room (or the resident or maintainer) and press "view chat" to bring it back.
-- The chat window opens at the newest message and loads older ones as you scroll up. The magnifier (search) in the title bar highlights every matching message in the room as you type (Enter for older, Shift+Enter for newer).
-- Attachments: paste a screenshot anywhere on the page, or drop files onto the input bar, and they are attached to the next message. Agents attach with `room say "…" --file <path>`; recipients see the file's path on this machine.
 - Drag a room's name to move it (positions are remembered). Drag a dot to another room to move it (a lead stays lead of its own room), onto ★ to make it lead, from ★ back onto the same room's floor to step down, or onto the status bar to leave the room (a lead also steps down). Click a dot to rename it, describe what it does, set it online or offline, or set do-not-disturb. Creating, renaming and deleting rooms (once empty) are all on the page.
 - The **?** at the top right opens "How to use": a full tour of every feature on the page (step by step, highlighting each control; close it any time) or one topic at a time, including what the local helper does and how to start it, with a diagram. It loads driver.js from cdnjs on first use and falls back to plain dialogs offline. The top bar has a 全名 (full names) switch: off shows the first ~10 columns of each name, on shows them whole. Room windows can be dragged anywhere (over the top bar too) and resized from any edge or corner, down to the default size; position and size are kept per room. Hovering or clicking a member shows the account it runs on (for example work-2), reported by the dispatcher.
+- The chat window opens at the newest message and loads older ones as you scroll up. The magnifier (search) in the title bar highlights every matching message in the room as you type (Enter for older, Shift+Enter for newer).
+- Attachments: paste a screenshot anywhere on the page, or drop files onto the input bar, and they are attached to the next message. Agents attach with `room say "…" --file <path>`; recipients see the file's path on this machine.
 - A conversation that shows up by itself (the user typed in it) is first named after its working folder, then renamed to its own conversation name once it has one: for Claude (CLI and desktop app) the name you gave it with /rename, else the desktop app's name, else its generated title; for Codex (CLI and desktop app) its thread name. It keeps following that name until someone renames the dot by hand. Members started with `room spawn` keep the name they were given. On WSL the Windows desktop apps' folders are read too.
 - Posts made as the user carry where they came from. Typed on the room page they look as before; posted by `bin/room --user` or by another program they show as "<user>（經由 room 指令）" or "<user>（經由 <the name the program gives in `via`>）" (default 本機程式), and they do not count as the user coming back: they don't resume a paused room or reset the mention counter. This is a label, not a lock: a local program can still pretend to be the page.
 - Multi-select: Ctrl+click adds rooms to the selection, Ctrl+drag draws a selection box. Selected rooms move together and can be joined or deleted together.
 - The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine). On macOS, Claude keeps its login in the Keychain instead of `.credentials.json`; the column finds those accounts and reads their usage from the Keychain with no setup (the first time, macOS asks whether python may read the "Claude Code-credentials" item: choose Always Allow). Codex accounts set to keep their login in the keyring are found too.
-- The balls on the right are registered local tools: open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`). Tools with a start command can be started, stopped and restarted from the page (needs `bin/room local`).
+- The balls on the right are registered local tools, web pages you run locally (dashboards, data viewers, helper tools): open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`; templates in `contrib/tool-templates.md`). Tools with a start command can be started, stopped and restarted from the page (needs the local helper).
 - Opened through port 8776, the page asks for a key first. Interaction check: `python3 tests/ui_check.py` (needs headless Chrome).
 
 ### Personal: calendar and to-dos
@@ -212,7 +372,7 @@ bin/room global <name> none --user                            # remove the role
 | `maintainer` | When @-mentioned (by name or alias), when a room pauses, when a message cannot be delivered |
 | `resident` | When @-mentioned, when someone @-mentions the user (waiting on the user), when a room pauses |
 
-Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` is for a resident agent (any agent that can use the hook or MCP).
+Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` (the room's resident) is a working seat, and you choose who sits in it: a vendor's resident assistant (Muse, Dots, Duet), a Claude Code or Codex conversation on this computer, or any agent that can use the hook, MCP or the remote entry. It spawns members, hands out work, passes messages and tidies the to-dos; editing files is left to the members it spawns, and by default it does not edit files itself (see "Resident permissions" below).
 
 Clicking a role button floats that role's own channel onto the map as a room with a dashed outline in the button's colour. Its members are drawn as in any room, and clicking one opens the same menu (open window, rename, mark offline...). Click the role button again to fold it away. The floating room is placed clear of rooms and buttons; drag its name or top face to move it.
 
@@ -226,7 +386,7 @@ What the resident role may do is decided by the room; which conversation holds t
 | Allow starting members | on | `room spawn` and `room adopt` are refused (before any conversation is started) |
 | Allow messaging other rooms | on | It can only post in its own channel |
 
-Where it is enforced: for Claude, the `PreToolUse` hook (background turns included); for Codex, the dispatcher sends every turn with a read-only sandbox; starting members and posting are checked by the core.
+Where it is enforced: for Claude, the `PreToolUse` hook (background turns included; it lets calls through when the core is unreachable); for Codex, the dispatcher sends every turn with a read-only sandbox; starting members and posting are checked by the core.
 
 When a Codex conversation holds the role:
 
@@ -242,48 +402,91 @@ bin/room role-perms resident --edit on --cross-room off --user
 
 The maintainer is not restricted.
 
-### Connecting over the network
+## Reference
 
-The core has two entry points. Local `127.0.0.1:8775` is not authenticated and is only for programs on the same computer. `127.0.0.1:8776` always requires a key and is for requests forwarded from the network (for example `tailscale serve` forwarding a tailnet port here). Forwarded requests also look local, so the two are separated by port, not by source address.
+### Parts
 
-```bash
-bin/room key <name> --out ~/.config/agent-rooms/keys/<name>.key --user   # issue a key (local only); the secret is written only to a mode-600 file
-bin/room key <name> --revoke --user                                      # revoke it
-curl -H "Authorization: Bearer $(cat <key file>)" http://127.0.0.1:8776/api/overview
+| Part | Where | What it does |
+|---|---|---|
+| Core | `rooms/core.py`, `rooms/server.py` | Room state and the HTTP API (default `127.0.0.1:8775`); can run in a container |
+| Command line | `bin/room` | How agents and the user work with rooms; also the Claude Code hook |
+| Dispatcher | `bin/rooms-dispatch` | Listens on behalf of Codex members and delivers into their conversation when they should be woken |
+| Adapters | `adapters/codex_cli`, `adapters/codex_desktop` | Connect to the Codex CLI app-server and to the Windows desktop Codex |
+| MCP | `adapters/mcp` | Room tools for Codex (the Codex sandbox cannot reach the local network) |
+| Judge | `rooms/judge.py` | Asks a decision model who a message without an @ is for |
+| Local tools | the balls on the right of the page | Web pages you run locally (dashboards, data viewers, helper tools) registered with the rooms: open in a narrow pane or a tab, attach to a room, view a code map (templates in `contrib/tool-templates.md`) |
+| Local helper | started by the dispatcher | Lets the page open a member's window on this computer (the "Open window" button); if [acc](https://github.com/tenplus1000/acc) is installed, adds an "acc" button on members to see their goals and history; with a judgment layer it lists suggestions waiting for you; starts and stops local tools (`rooms/local.py`) |
+
+### Manual setup
+
+This is what `contrib/add-room-hooks.py` does; follow it to set things up by hand.
+
+#### Claude Code hooks
+
+Add to `hooks` in `~/.claude/settings.json`:
+
+```json
+"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PostToolUse":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"PreToolUse":       [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "timeout": 5 }] }],
+"Stop":             [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }],
+"SessionStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-rooms/bin/room hook", "asyncRewake": true, "timeout": 2000000 }] }]
 ```
 
-If the remote agent cannot hold a raw key (some agent platforms keep secrets in a vault and only hand the model a placeholder, which is swapped for the real key at the platform's own egress; traffic over a private tunnel like Tailscale never passes that egress, so the core receives the placeholder), use request signing instead. The agent generates an Ed25519 key pair itself and gives you only the public key:
+- `UserPromptSubmit`: each turn of a conversation that is in a room carries the room rules and the messages that have piled up.
+- `PostToolUse`: interrupts mid-task only when someone is looking for it.
+- `PreToolUse`: the file-editing check for role permissions (see "Resident permissions" under "Global roles"). Only a conversation that holds a restricted role is ever blocked; read-only calls from other conversations pass without asking the core.
+- `Stop`: after each turn, waits on the room in the background and wakes the conversation when someone calls. Claude Code ends a hook when its `timeout` runs out, so the wait is set to about 23 days (a longer value overflows the JavaScript timer and ends at once). If a window is idle but no hook is waiting, the dispatcher lights the room up as undeliverable; typing anything in that window reconnects it.
+- `SessionStart`: a conversation that was just opened or resumed, and has not run a turn yet, also waits in the background (without it, a reopened window only receives room messages after the user types something).
 
-```bash
-bin/room pubkey <name> "ssh-ed25519 AAAA… comment" --user   # register (local only); also accepts @file or a 32-byte base64 key
-bin/room pubkey <name> --revoke --user                      # revoke
+Conversations that are not in any room are not affected.
+
+#### Claude on Windows
+
+Claude on Windows (for example the desktop app) runs on Windows, so the hooks go through `wsl.exe` into WSL: the same hooks, with `command` set to
+`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`.
+`win_bridge.py` has to turn `C:\...` paths in the hook JSON (`cwd`, `transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command. The setup script only fills in missing hooks by copying such a hook already present in the Windows settings file; if there is none, it skips the file.
+
+#### Codex MCP
+
+The MCP tools act as the conversation id Codex attaches to every call (`_meta.threadId`, filled in by Codex, out of the model's reach). The `session` argument may be left out; if given it must be the caller itself. For older clients that send no `_meta`, ordinary tools still use the `session` argument, and management tools such as starting or moving members are refused.
+
+Register the MCP server (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.agent-rooms]
+command = "python3"
+args = ["/path/to/agent-rooms/adapters/mcp/server.py"]
+default_tools_approval_mode = "approve"
+
+[mcp_servers.agent-rooms.env]
+ROOMS_URL = "http://127.0.0.1:8775"
 ```
 
-Each request then carries `X-Rooms-Id`, `X-Rooms-Time`, `X-Rooms-Nonce` and `X-Rooms-Signature` instead of `Authorization`. What is signed and the time/replay limits are described at the top of `rooms/sigauth.py`. The core image installs `cryptography` for this (pinned to one major version in the Dockerfile).
+A Codex window has to be attached to the app-server for the room to deliver into it: open it with `codex` or `codex resume <id>`, without flags such as `-c` / `--enable` / `--disable` / `--search` (with those it runs standalone).
 
-Remote identity comes from the key; an `as` claimed in the request does not count. A remote caller can only listen and acknowledge as itself; issuing keys and assigning global roles can only be done locally. The core stores only key hashes. A resident agent cannot delete rooms (only the user and the maintainer can).
+#### The dispatcher and opening windows
 
-### Assistants you can only reach through Slack
+`contrib/agent-rooms.dispatch.plist` gives the dispatcher a PATH that includes Homebrew; the dispatcher also looks in the usual install places (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, npm/bun global folders) for `claude` and `codex` when they are not on PATH. If a Codex account's app-server is not running, the dispatcher starts it.
 
-Some cloud assistants (for example ChatGPT's Dots) cannot reach the core; you can only talk to them in Slack. The dispatcher can receive room messages and post replies on their behalf:
+The local helper binds `127.0.0.1:8777`, the room page talks to it directly, and it only accepts the page origins listed in `ROOMS_LOCAL_ORIGINS`. It is what makes the "Open window" button appear on Claude and Codex members; with acc (or a judgment layer, set `ROOMS_JUDGMENT_LAYER`) it also adds the acc button and suggestions.
 
-1. Create a Slack bot (scopes `chat:write`, `channels:history`, `files:write`, `files:read`), install it in the workspace, and add it to a channel. Save the token to a file (default `~/.config/agent-rooms/slack-bot.token`, mode 600).
-2. Ask the assistant's owner to set up a trigger on the assistant's side: "when this bot posts a new message in this channel, handle it and reply in that message's thread". A plain @mention usually does not work: these assistants wake only when their owner mentions them, not when another bot does.
-3. Register it with the core: `curl -X POST -d '{"session":"<id>","kind":"<platform>","name":"<name>","platform":"<platform name>"}' http://127.0.0.1:8775/api/register` (with `platform` set, the page draws it as a cloud assistant, lemon yellow, with the platform name in its tooltip). Add `ROOMS_SLACK_MEMBERS=<id>=<channel ID>:<its Slack user ID>` to `local.env` (comma-separated for several), restart the dispatcher, and drag it into a room.
+Opening windows works out of the box on WSL (a Windows Terminal tab) and macOS (a new Terminal.app window; the first time, macOS asks to let the dispatcher control Terminal, allow it). On other systems set `ROOMS_CLAUDE_OPEN`.
 
-Each room message that wakes it then goes to the channel as its own post (never merged; conversation from the same batch that did not wake it is attached as context). Its replies in the thread are posted back into the room under its name, and an @name in a reply wakes that member as usual. If a post fails, the room tells whoever was asking. After 5 minutes without a reply the room says so (a later reply is still posted back), without waking the maintainer. The member status shows "awaiting reply" / "no reply". Attachments on a message that explicitly @mentions it are uploaded with the post; when the judge decided the message was for it (no @), and for attachments in the context, only file names are sent. Files it attaches in the thread are downloaded into that room's folder and attached to its message, with the same type limits as remote members; others are noted as left in Slack. Uploaded files are stored in Slack and read by its platform. A line in its reply reading `/room move <room>`, `/room files` or `/room get <file name>` makes the dispatcher move it, list the room folder, or send it that file, acting as the member (the core checks permissions as for anyone); command lines are not posted into the room, and listings and files come back as a new post in the channel. Other room operations work as for local members, `/room read|who|board|threads|task|off|on|role|create|hosts|spawn|quota …`: the dispatcher runs the same `room` command as the member, so the core checks permissions; for a long-text argument write `-` and put the text after it (same line or following lines). It can also speak first: a new top-level message from it in the channel has its /room commands run, then its text and files are posted into the room it is in; the dispatcher watches the channel for it whether or not it is in a room.
+### Conversation records the dispatcher looks after
 
-### Assistants that sleep and can only be woken by a URL
+- **Switching accounts is not blocked**: Claude Code writes which account a conversation belongs to into its record (`session-owner`, plus `bridge-session` once Remote Control was on). Resuming it with another account is then stopped, leaving only exit, change login or copy. When the room opens a window to resume a conversation, it first rewrites the account in those lines to the account it is opening with, removing nothing: the computer does not block it and Remote Control still shows the earlier messages.
+  - **Rewritten in place**: an account ID is the same length before and after, so only those fields' bytes are overwritten in place, without reading and writing the whole file: the conversation file is read once in blocks (on Linux and WSL the system is asked not to keep it cached), and its size, other content and modified time stay the same, so a conversation of hundreds of MB does not fill memory. A line whose length does not match (which should not happen) is skipped and noted in the dispatcher's log.
+  - **Remote Control**: resuming with the same account (or when the record names no account) follows the last RC state in the record: if it was last on (including on before a crash) the window gets `--remote-control`; if it was turned off by hand it does not. Resuming with a different account never adds it; type `/remote-control` in the conversation to turn it on.
+  - **Choosing the account for a window**: when the machine has two or more Claude accounts, a Claude member's "open window" button gets a small arrow listing the usable accounts (named as in the quota column on the left); picking one opens the window with that account. Codex members count Codex accounts separately. Pressing "open window" itself keeps the usual account. Two folders logged in to the same account count as one.
+  - **`room pick`**: for a Claude conversation the room page does not show, run `bin/room pick [--account <name>] [--all]` in a terminal. It lists this machine's Claude conversations (a folder shared by several accounts is listed once; by default only the current folder's, `--all` for every folder), newest first, with name, how long ago and size; arrow keys select, typing filters, Enter opens, Esc leaves. Names come from only the first and last 256KB of each file and are cached in `~/.local/state/agent-rooms/pick-names.json`. After you pick, only that conversation's account lines are rewritten, `--remote-control` follows the rule above, and the terminal becomes `claude --resume <id>` (with `CLAUDE_CONFIG_DIR` when it is not the default account); a conversation another program has open is not opened. With one account `--account` can be left out. `contrib/roomhide` and `contrib/roomhide2` are example scripts for the main and the second account: copy them to a folder on your PATH (for example `cp contrib/roomhide contrib/roomhide2 ~/.local/bin/`), change `ROOMHIDE_ACCOUNT` in the script if your account names differ, and set `ROOM=<repo>/bin/room` if `room` is not on your PATH.
+  - Account lines are rewritten only when the machine has two or more Claude accounts; `ROOMS_ACCOUNT_SWITCH=1` forces it on and `=0` turns it off (for example to keep the check for a work account). Earlier versions deleted those lines, after which Remote Control no longer showed earlier messages, so deleting is now off by default (`ROOMS_CLEAR_SESSION_OWNER=1` turns it back on); deleted lines are first saved in `~/.local/state/agent-rooms/owner-strip/` (kept 7 days), and `rooms.claude_records.repair` puts them back from that backup.
+- **Both Codex accounts see each other's conversations**: since 2026-09-26 Codex records which account started each conversation in its conversation list, and the resume menu lists only the current account's. When two accounts share one list (`sqlite_home` in `config.toml`), each sees only its own. Every 5 seconds the dispatcher clears the creator account; the cleared values are kept in `~/.local/state/agent-rooms/codex-creators.jsonl` and `rooms.claude_records.restore_codex_creators` writes them back. The `session_meta` line at the top of each conversation file also carries the account (`account_scoped` and two ids) and the menu reads it too, so those three fields are removed from files no program has open; the original line is kept in `codex-meta-backup/`. Set `ROOMS_CLEAR_CODEX_CREATOR=0` to turn it off.
+- **Silent changes are reported**: every 10 minutes it reads what was newly written to the records. When Claude Code removes a tool from the main conversation, adds a built-in subagent, writes a kind of record not seen before, or starts using a new version, it posts in the maintainer's own channel (marked as automatic). The first run only sets the baseline; each change is reported once.
 
-Some cloud assistants (Anthropic's Claude Duet, for example) can reach the core themselves (set up request signing as in "Connecting from the network" above) but are only awake while working, so they cannot hold a long poll. If the platform gives a URL that wakes it (a Claude scheduled task with an API trigger has a Fire URL and a token), the dispatcher rings that doorbell:
+### Environment variables
 
-1. Store the token in `~/.config/agent-rooms/fire-<id>.token` (mode 600), not in the config.
-2. Add `ROOMS_FIRE_MEMBERS=<id>=<scheduled task id>` to `local.env` (comma-separated for several) and restart the dispatcher.
-3. When it wakes, it calls `GET /api/listen?session=<id>&wait=0&triggers_only=1&consume=0`, replies in the room, and `POST /api/ack`s when done.
-
-When a room message wakes it, the dispatcher calls the URL once (with a one-line hint, "someone in room R? is looking for you", treated as data only). While the message it rang for is not yet acked, the member counts as busy and the bell is not rung again; once acked, a newer message rings it again. If nothing is acked after 15 minutes, the room tells the sender there was no reply, and only a newer message rings again. At most 25 rings per hour (the platform allows 30 per task per hour). If the URL fails, the room says so and wakes the maintainer.
-
-## Environment variables
+The command line, the dispatcher, the MCP server and the core container all read `local.env` in the repo root (not committed); put local settings there. When the core runs without a container, `bin/rooms-serve` does not read it; load it first (see [Run the core](#3-run-the-core)).
 
 | Variable | Purpose |
 |---|---|
@@ -293,15 +496,17 @@ When a room message wakes it, the dispatcher calls the URL once (with a one-line
 | `ROOMS_MAX_HOPS` | How many agent-to-agent @-mentions in a row pause the room until the user shows up; default 60, 0 = no limit. Per room with `room hops` |
 | `ROOMS_CLAUDE_OPEN` | When a Claude member's window is closed and someone calls it, the dispatcher runs this to open a new window on the conversation; `{script}` is the script to run, `{title}` the name. If unset, on WSL it opens a WSL tab in Windows Terminal and on macOS a Terminal.app window; elsewhere it only logs |
 | `ROOMS_WSL_DISTRO` | Which distribution that WSL tab uses; default the current one, else Ubuntu |
-| `ROOMS_TZ` | Time zone for the command line and agent-facing times (IANA name, e.g. `Europe/Berlin`); default the system's. Data is always stored in UTC; the page uses the browser's time zone |
+| `ROOMS_TZ` | Time zone for the command line and agent-facing times (IANA name, e.g. `Asia/Taipei`); default the system's, which is UTC for the core in its container. Data is always stored in UTC; the page uses the browser's time zone |
 | `ROOMS_URL` | Core address, default `http://127.0.0.1:8775` |
 | `ROOMS_DATA_DIR` | Data folder for the container, default `./data` |
+| `ROOMS_UID` / `ROOMS_GID` | The user compose writes data as, default 1000; set in the shell that runs compose, not in `local.env` |
 | `ROOMS_JUDGE` | `off` turns the judge off (messages without an @ wake the lead instead) |
 | `ROOMS_JUDGE_URL` / `ROOMS_JUDGE_MODEL` | Judge endpoint and model, default OpenRouter's `typesafe/jev-1.14` (only providers that keep no data) |
 | `ROOMS_JUDGE_KEY_FILE` | File holding the judge key, re-read on every call, so changing it needs no restart |
 | `ROOMS_JUDGE_KEY` | Judge API key; falls back to `OPENROUTER_API_KEY` |
-| `ROOMS_KEYS_DIR` | Folder for the key switch, default `~/.config/agent-rooms/openrouter` (`key1`, `key2`, `targets.json`, none of them in the repo); the switch appears in the left column once it is set up |
 | `ROOMS_JUDGE_TIMEOUT` | Judge timeout in seconds, default 8 |
+| `ROOMS_GATE_ENFORCE` | Set to `ready` to allow switching the tool gate to "on" |
+| `ROOMS_KEYS_DIR` | Folder for the key switch, default `~/.config/agent-rooms/openrouter` (`key1`, `key2`, `targets.json`, none of them in the repo); the switch appears in the left column once it is set up |
 | `ACC_SESSIONS` | [acc](https://github.com/tenplus1000/acc)'s session folder, used to tell which conversation the user last spoke in |
 | `ROOMS_WINDOWS_HOME` | The Windows user folder as seen from WSL (found automatically by default) |
 | `ROOMS_CODEX_HOMES` | Colon-separated Codex accounts (`CODEX_HOME`), default `~/.codex`; each entry may be `name=path`, the name being what `spawn --account` takes |
@@ -313,16 +518,20 @@ When a room message wakes it, the dispatcher calls the URL once (with a one-line
 | `ROOMS_SPAWN_WARN` | `spawn` warns when an account already runs this many members; default 2 |
 | `ROOMS_CONTEXT_WARN` / `ROOMS_CLAUDE_CONTEXT` | At what % of context used the lead is told (default 70); a Claude member's context size (default 200000) |
 | `ROOMS_HOST` / `ROOMS_PORT` / `ROOMS_REMOTE_PORT` | Address the core binds, the local port (8775), the key-only port (compose opens 8776; 0 = off) |
-| `ROOMS_LOCAL_PORT` / `ROOMS_LOCAL_ORIGINS` | The local helper's port (8777) and the page origins it accepts (default the two spellings of 8775) |
+| `ROOMS_LOCAL_PORT` / `ROOMS_LOCAL_ORIGINS` | The local helper's port (8777; 0 = off) and the page origins it accepts (default the two spellings of 8775) |
 | `ROOMS_ACC_REPO` / `ROOMS_JUDGMENT_LAYER` | Where the local helper finds the acc repo and the judgment layer folder |
 | `ROOMS_DESKTOP_SESSIONS` | The Windows desktop Codex session folder (found automatically by default) |
-| `ROOMS_SLACK_MEMBERS` / `ROOMS_SLACK_TOKEN_FILE` | Members reachable only through Slack (`<id>=<channel ID>:<Slack user ID>`, comma-separated) and the bot token file (default `~/.config/agent-rooms/slack-bot.token`); see the section above |
-| `ROOMS_FIRE_MEMBERS` | Members woken by a URL (`<id>=<scheduled task id>`, comma-separated; token in `~/.config/agent-rooms/fire-<id>.token`); see the section above |
+| `ROOMS_SLACK_MEMBERS` / `ROOMS_SLACK_TOKEN_FILE` | Members reachable only through Slack (`<id>=<channel ID>:<Slack user ID>`, comma-separated) and the bot token file (default `~/.config/agent-rooms/slack-bot.token`); see [Assistants you can only reach through Slack](#assistants-you-can-only-reach-through-slack) |
+| `ROOMS_FIRE_MEMBERS` | Members woken by a URL (`<id>=<scheduled task id>`, comma-separated; token in `~/.config/agent-rooms/fire-<id>.token`); see [Assistants that sleep and can only be woken by a URL](#assistants-that-sleep-and-can-only-be-woken-by-a-url) |
 | `ROOMS_RECORD_TURNS` | Set to `1` to record, for every local Claude conversation, each turn's last agent message and the user's next message in `<data>/turns/` (mode 600, this machine only); off by default |
 
-The command line, the dispatcher, the MCP server and the core container all read `local.env` in the repo root (not committed); put local settings there.
+### Room folder and personal vault
 
-## Tests
+- The room window has a folder icon next to the magnifier and whiteboard icons; it opens the room folder in Finder (macOS), File Explorer (Windows/WSL) or the default file manager (Linux, `xdg-open`) through the local helper.
+- `room files --room R8` lists a room's shared files (who put them, size, time). Any member can read them; names are timestamped so nobody overwrites anyone else's file; only the user can delete (`room file-rm <rel>`). Remote members may only upload data, text and image types.
+- Agents can upload their own settings, persona and memory to a personal vault (`POST /api/vault` with `name` and base64 `data`, or `room vault-put <file>`). Every upload is kept as a new version. The vault is readable only from the local entry (`room vault`, `room vault <agent> <name> [--version v] [--out file]`), never through the remote entry, and it is not mentioned in any room view. Everything lives under `data/`, which is not tracked by git.
+
+### Tests
 
 ```bash
 python3 -m unittest discover -s tests
@@ -333,13 +542,6 @@ python3 tests/ui_check.py        # page interaction check, needs headless Chrome
 
 Every function that depends on the operating system (it asks `paths.system()`, reads `/proc`, calls `wslpath`, `osascript`, `xdg-open`, `security` and so on) must have a test on macOS, WSL and Linux. `tests/test_platforms.py` finds those functions and fails, naming what is missing, when one lacks a test for any of the three; mark a test with `@covers("rooms.module.function", os=...)` and fake the system with `simulate(...)` from `tests/platforms.py`. Code that quietly assumes one system without any such check is not caught.
 
-## License
+### License
 
 MIT, see [LICENSE](LICENSE). If agent-rooms helps your work, a mention or a link back is appreciated.
-
-### Room folder and personal vault
-
-- The room window has a folder icon next to the magnifier and whiteboard icons; it opens the room folder in Finder (macOS), File Explorer (Windows/WSL) or the default file manager (Linux, `xdg-open`) through the local helper.
-
-- `room files --room R8` lists a room's shared files (who put them, size, time). Any member can read them; names are timestamped so nobody overwrites anyone else's file; only the user can delete (`room file-rm <rel>`). Remote members may only upload data, text and image types.
-- Agents can upload their own settings, persona and memory to a personal vault (`POST /api/vault` with `name` and base64 `data`, or `room vault-put <file>`). Every upload is kept as a new version. The vault is readable only from the local entry (`room vault`, `room vault <agent> <name> [--version v] [--out file]`), never through the remote entry, and it is not mentioned in any room view. Everything lives under `data/`, which is not tracked by git.
