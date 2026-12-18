@@ -547,6 +547,12 @@ def calendar_text(overview, room_id=None):
 CONTEXT_BUDGET = 9500        # Claude Code 一段 hook 內容的上限是 10,000 字元，留一點餘裕
 PLAN_BUDGET = 2500           # 看板摘要、房間相關專案各自最多佔這麼多字（其餘用 room plan 看）
 PLAN_LABEL = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
+PLAN_PRIORITY = {"high": "高", "mid": "中", "low": "低"}
+
+
+def _pri(item, lead="｜優先序 "):
+    """有設優先序才寫；未定不寫，省字。"""
+    return f"{lead}{PLAN_PRIORITY[item['priority']]}" if item.get("priority") in PLAN_PRIORITY else ""
 
 
 def _fit_lines(head, rows, budget, more):
@@ -567,13 +573,13 @@ def keeper_plan_text(plan, budget=PLAN_BUDGET):
     head = "看板摘要（你是看板管理者：記事本改了會叫醒你來整理；`room plan` 看細節，`room plan notebook` 看記事本）："
     if not cards:
         return head + "\n（看板還是空的）"
-    rows = [f"- {c['id']} {c['title']}｜{PLAN_LABEL.get(c['status'], c['status'])}｜"
+    rows = [f"- {c['id']} {c['title']}｜{PLAN_LABEL.get(c['status'], c['status'])}{_pri(c)}｜"
             f"{'、'.join(c.get('rooms') or ()) or '還沒有房間'}｜{len(c.get('rows') or ())} 列" for c in cards]
     return _fit_lines(head, rows, max(budget, 300), "用 `room plan` 看全部")
 
 
 def plan_row_line(n, row):
-    extra = "・".join(x for x in (row.get("room"), row.get("task")) if x)
+    extra = "・".join(x for x in (row.get("room"), row.get("task"), _pri(row, "優先序 ")) if x)
     return (f"  {n}. [{PLAN_LABEL.get(row.get('status'), row.get('status'))}] {row.get('text', '')}"
             + (f"（{extra}）" if extra else "") + (f"— {row['note']}" if row.get("note") else ""))
 
@@ -588,7 +594,7 @@ def room_plan_text(plan, room_id, codex=False, budget=PLAN_BUDGET):
     head = f"這間房相關的專案（{how}；狀態：todo 還沒開始、doing 進行中、blocked 卡住、ready 可以結案、done 已結案）："
     rows = []
     for c in cards:
-        rows.append(f"■ {c['id']} {c['title']}（{PLAN_LABEL.get(c['status'], c['status'])}）")
+        rows.append(f"■ {c['id']} {c['title']}（{PLAN_LABEL.get(c['status'], c['status'])}{_pri(c, '・優先序 ')}）")
         rows += [plan_row_line(n, r) for n, r in enumerate(c.get("rows") or (), 1) if r.get("room") == room_id]
     return _fit_lines(head, rows, budget, "用 `room plan` 看全部")
 RECENT_HOURS = 24
@@ -1000,14 +1006,18 @@ def plan_parser(add, common):
         group.add_parser = lambda *x, **k: raw(*x, parents=[common], **k)
         return group
     statuses = list(PLAN_LABEL)
+    priorities = list(PLAN_PRIORITY) + ["none"]
+    pri_help = "優先序：high 高、mid 中、low 低、none 未定"
     p = add("plan", parents=[common], help="看板：一個專案一張卡。不帶參數列出你看得到的卡；add／set／row／rm 改卡（使用者、全域角色）；"
             "一般成員只能 row <卡號> set <列號> --status/--note 回報自己房間那幾列；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）")
     g = sub_of(p, "plan_action")
     s = g.add_parser("add", help="新增一張卡"); s.add_argument("title", help="標題；- 是從 stdin 讀")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help="相關的房（可以寫好幾次；不寫＝還沒有對應的房間）")
     s.add_argument("--status", choices=statuses, default="todo")
-    s = g.add_parser("set", help="改卡：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）")
+    s.add_argument("--priority", choices=priorities, default=None, help=pri_help)
+    s = g.add_parser("set", help="改卡：標題、狀態、優先序、相關的房（--room 整串換掉；--no-room 清空）")
     s.add_argument("card_id"); s.add_argument("--title", default=None); s.add_argument("--status", choices=statuses, default=None)
+    s.add_argument("--priority", choices=priorities, default=None, help=pri_help)
     s.add_argument("--room", dest="rooms", action="append", default=None, metavar="R#")
     s.add_argument("--no-room", dest="no_room", action="store_true")
     s = g.add_parser("rm", help="刪一張卡"); s.add_argument("card_id")
@@ -1027,6 +1037,7 @@ def plan_parser(add, common):
             s.add_argument("--no-room", dest="no_room", action="store_true", help="拿掉這一列的房間")
             s.add_argument("--no-task", dest="no_task", action="store_true", help="拿掉這一列的任務")
         s.add_argument("--status", choices=statuses, default=None)
+        s.add_argument("--priority", choices=priorities, default=None, help=pri_help + "（只有使用者、全域角色）")
         s.add_argument("--room", default=None, metavar="R#", help="這一列是哪間房的事")
         s.add_argument("--task", default=None, metavar="T#", help="對應的任務")
         s.add_argument("--note", default=None, help="備註（卡住的原因、下一步……）；- 是從 stdin 讀")
@@ -1042,10 +1053,11 @@ def plan_cmd(a, actor):
     if action == "keeper":
         return show(call("POST", "/api/plan/keeper", actor, kind=a.kind))
     if action == "add":
-        return print_card(call("POST", "/api/plan", actor, title=a.title, rooms=a.rooms, status=a.status))
+        return print_card(call("POST", "/api/plan", actor, title=a.title, rooms=a.rooms, status=a.status, priority=a.priority))
     if action == "set":
         rooms = [] if a.no_room else a.rooms
-        return print_card(call("POST", f"/api/plan/{a.card_id.upper()}", actor, title=a.title, status=a.status, rooms=rooms))
+        return print_card(call("POST", f"/api/plan/{a.card_id.upper()}", actor, title=a.title, status=a.status, rooms=rooms,
+                                priority=a.priority))
     if action == "rm":
         call("POST", f"/api/plan/{a.card_id.upper()}/delete", actor)
         return print(f"刪掉了 {a.card_id.upper()}")
@@ -1053,7 +1065,8 @@ def plan_cmd(a, actor):
         base = f"/api/plan/{a.card_id.upper()}/rows"
         if a.row_action == "rm":
             return print_card(call("POST", f"{base}/{a.index}/delete", actor))
-        fields = {k: getattr(a, k) for k in ("status", "room", "task", "note") if getattr(a, k, None) is not None}
+        fields = {k: getattr(a, k) for k in ("status", "room", "task", "note", "priority")
+                  if getattr(a, k, None) is not None}
         if getattr(a, "no_room", False):
             fields["room"] = ""
         if getattr(a, "no_task", False):
@@ -1072,10 +1085,13 @@ def plan_cmd(a, actor):
 
 def print_card(card):
     who = f"，{card['by']} {local_time(card['at'])} 改" if card.get("by") else ""
-    print(f"{card['id']} {card['title']}［{PLAN_LABEL.get(card['status'], card['status'])}］"
+    print(f"{card['id']} {card['title']}［{PLAN_LABEL.get(card['status'], card['status'])}{_pri(card, '・優先序 ')}］"
           f"房間：{'、'.join(card.get('rooms') or ()) or '還沒有'}（{len(card.get('rows') or ())} 列{who}）")
     for n, row in enumerate(card.get("rows") or (), 1):
         print(plan_row_line(n, row))
+    if card.get("sent"):
+        last = card["sent"][-1]
+        print(f"  最近一次從看板送出：{last['room']} {local_time(last['at'])}" + (f"（第 {last['row']} 列）" if last.get("row") else ""))
 
 
 def main(argv=None):

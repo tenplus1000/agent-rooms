@@ -194,6 +194,14 @@ def settle(cap=1.5):
         time.sleep(0.03)
 
 
+def until(expr, cap=5):
+    """等到 expr（頁面上的 JS）成立；最多 cap 秒。看板每 3 秒才重抓一次，用 API 改了要等它畫出來。"""
+    end = time.monotonic() + cap
+    while time.monotonic() < end and not js(expr):
+        time.sleep(0.1)
+    settle(0.5)
+
+
 def sync(cap=4.5):
     """核心那邊變了：叫頁面馬上重抓一次（不等每 2.5 秒那一輪），再等畫面畫好。"""
     js("Promise.resolve(typeof refresh === 'function' && refresh()).then(() => 1, () => 1)")
@@ -892,7 +900,9 @@ try:
     check("接受後少一則", "等你決定 1" in (js("document.querySelector('#quota').innerText") or ""))
     key("Escape"); settle(0.4)
     # 個人：行程與待辦
-    check("左欄有個人卡", all(t in (js("document.querySelector('[data-mecard]').innerText") or "") for t in ("個人", "行程 0")))
+    check("左欄的個人是一顆按鈕、沒有箭頭", js("(() => { const b = document.querySelector('[data-mecard]'); return b.tagName === 'BUTTON' && b.innerText.trim() === '個人' && !b.innerText.includes('▸'); })()"))
+    check("待辦、行程都是 0：不寫數字", not js("!!document.querySelector('[data-mecount]')"))
+    shot("左欄個人按鈕（沒有數字）")
     js("document.querySelector('[data-mecard]').click()"); settle(0.5)
     check("個人是大的面板", js("(() => { const b = document.querySelector('.dialog.mep').getBoundingClientRect(); return b.width > innerWidth * 0.8 && b.height > innerHeight * 0.75; })()"))
     check("上面兩個分頁：行程、待辦", js("[...document.querySelectorAll('.mep [data-metab]')].map(b => b.textContent).join()") == "行程,待辦")
@@ -916,13 +926,15 @@ try:
     check("記事本有存好的提示", "已存" in (js("document.querySelector('[data-notesaved]').textContent") or ""))
     shot("個人：記事本")
     # 看板：卡照 pos 擺、沒有 pos 的找空位；拖動存位置；點狀態換狀態；看板上沒有能改字的地方
+    # 前面刪掉了專案乙（房號 R2 後來給了維修的專屬管道）：看板另開一間使用者負責的房當第二間
+    rd = call("POST", "/api/rooms", name="專案丁")["room_id"]
     p1 = call("POST", "/api/plan", title="網站改版", rooms=[r1], pos={"x": 30, "y": 30})["id"]
-    for text, st, room in (("畫草圖", "done", r1), ("寫文案", "blocked", r2), ("等法務回覆", "todo", None)):
+    for text, st, room in (("畫草圖", "done", r1), ("寫文案", "blocked", rd), ("等法務回覆", "todo", None)):
         call("POST", f"/api/plan/{p1}/rows", text=text, status=st, **({"room": room} if room else {}), note="缺授權書" if st == "blocked" else "")
-    p2 = call("POST", "/api/plan", title="季報", rooms=[r2])["id"]
-    call("POST", f"/api/plan/{p2}/rows", text="整理數字", status="doing", room=r2)
+    p2 = call("POST", "/api/plan", title="季報", rooms=[rd])["id"]
+    call("POST", f"/api/plan/{p2}/rows", text="整理數字", status="doing", room=rd)
     p3 = call("POST", "/api/plan", title="還沒有房間的事")["id"]
-    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas'))")
+    js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardZoom', '1')")
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("看板畫出三張卡", js("document.querySelectorAll('.plan-stage [data-card]').length") == 3)
     check("有 pos 的卡照位置擺", js(f"(() => {{ const n = document.querySelector('[data-card=\"{p1}\"]'); return n.offsetLeft === 30 && n.offsetTop === 30; }})()"))
@@ -939,20 +951,133 @@ try:
     js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').click()"); settle(1)
     check("點狀態換下一個狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p1)["status"] == "doing")
     check("畫面跟著換狀態", js(f"document.querySelector('[data-cardstatus=\"{p1}\"]').textContent") == "進行中")
+    card_of = lambda cid: next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == cid)
+    # 優先序：卡和列都點一下換下一個（未定→高→中→低→未定），畫面看得出來
+    js(f"document.querySelector('[data-cardpri=\"{p2}\"]').click()"); settle(1)
+    check("點卡的優先序換成高", card_of(p2).get("priority") == "high")
+    check("高優先的卡有標示", js(f"""(() => {{ const n = document.querySelector('[data-card="{p2}"]'), c = n.querySelector('[data-cardpri]');
+        return n.classList.contains('pri-high') && c.textContent === '高' && getComputedStyle(c).color !== getComputedStyle(n.querySelector('.ptitle')).color; }})()"""))
+    js(f"document.querySelector('[data-cardpri=\"{p2}\"]').click()"); settle(1)
+    check("再點一下換成中", card_of(p2).get("priority") == "mid")
+    js(f"document.querySelector('[data-rowpri=\"{p1}:1\"]').click()"); settle(1)
+    check("點列的優先序", card_of(p1)["rows"][0].get("priority") == "high" and js(f"document.querySelector('[data-rowpri=\"{p1}:1\"]').textContent") == "高")
+    # 點列的狀態換下一個
+    js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').click()"); settle(1)
+    check("點列的狀態換下一個（卡住→可以結案）", card_of(p1)["rows"][1]["status"] == "ready"
+          and js(f"document.querySelector('[data-rowstatus=\"{p1}:2\"]').textContent") == "可以結案")
+    # 點房間標籤：選單列出現有的房（含名字），點一下加入、再點一下移除，存回卡片
+    click(*center(f'[data-cardrooms="{p3}"]')); settle(0.6)
+    check("點「還沒有房間」跳出房間選單", js("(() => { const m = document.querySelector('[data-planmenu]'); return !!m && m.innerText.includes('專案甲') && m.innerText.includes('專案丁'); })()"))
+    shot("個人：看板改房間選單")
+    for rid, want in ((r1, [r1]), (rd, [r1, rd]), (r1, [rd]), (r1, [rd, r1])):
+        js(f"document.querySelector('[data-planmenu] [data-pickroom=\"{rid}\"]').click()"); settle(1)
+        if card_of(p3)["rooms"] != want:
+            break
+    check("選單加房、移除房，存回卡片", card_of(p3)["rooms"] == [rd, r1])
+    check("選單打勾跟著變、卡上標籤跟著變", js(f"[...document.querySelectorAll('[data-planmenu] .pm-item.on')].length") == 2
+          and all(t in (js(f"document.querySelector('[data-cardrooms=\"{p3}\"]').innerText") or "") for t in ("專案甲", "專案丁")))
+    key("Escape"); settle(0.3)
+    check("Esc 只關掉房間選單", not js("!!document.querySelector('[data-planmenu]')") and js("!!document.querySelector('.dialog.mep')"))
+    click(*center(f'[data-rowroom="{p1}:3"]')); settle(0.6)
+    js(f"document.querySelector('[data-planmenu] [data-pickroom=\"{rd}\"]').click()"); settle(1)
+    check("點列的房間標籤改房（選了就關）", card_of(p1)["rows"][2].get("room") == rd and not js("!!document.querySelector('[data-planmenu]')"))
+    shot("個人：看板優先序與房間")
+    # 縮放：按鈕、滾輪、重設；比例記在這台瀏覽器；放大後拖卡，存的位置是縮放前的座標
+    js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)
+    check("按＋放大到 120%", js("document.querySelector('[data-zoomlevel]').textContent") == "120%"
+          and "scale(1.2)" in (js("document.querySelector('.plan-world').style.transform") or ""))
+    check("縮放比例記在瀏覽器", js("localStorage.getItem('rooms.boardZoom')") == "1.2")
+    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 0; s.scrollTop = 0"); settle(0.3)
+    before = js(f"(() => {{ const n = document.querySelector('[data-card=\"{p2}\"]'), b = n.getBoundingClientRect(); return [n.offsetLeft, n.offsetTop, b.left, b.top]; }})()")
+    a = center(f'[data-card="{p2}"] .ptitle')
+    drag(a, (a[0] + 120, a[1] + 60)); settle(1)
+    pos = card_of(p2)["pos"]
+    after = js(f"(() => {{ const b = document.querySelector('[data-card=\"{p2}\"]').getBoundingClientRect(); return [b.left, b.top]; }})()")
+    check("放大後拖卡：存的位置照縮放換算", pos and abs(pos["x"] - (before[0] + 100)) < 3 and abs(pos["y"] - (before[1] + 50)) < 3)
+    check("放大後拖卡：卡跟著游標走", abs(after[0] - before[2] - 120) < 4 and abs(after[1] - before[3] - 60) < 4)
+    shot("個人：看板放大 120%")
+    js("document.querySelector('.mep [data-todolayer=\"note\"]').click()"); settle(0.5)
+    js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
+    check("關掉再開，縮放比例還在", js("document.querySelector('[data-zoomlevel]').textContent") == "120%")
+    sb = js("(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect(); return [b.left + 220, b.top + 160]; })()")
+    probe = "(() => { const s = document.querySelector('.plan-stage'), z = parseFloat(document.querySelector('[data-zoomlevel]').textContent) / 100; return [(s.scrollLeft + 220) / z, (s.scrollTop + 160) / z, z]; })()"
+    w0 = js(probe)
+    ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=sb[0], y=sb[1], deltaX=0, deltaY=-100); settle(0.5)
+    w1 = js(probe)
+    check("滾輪往上放大，游標下的那一點不動", w1[2] > w0[2] and abs(w1[0] - w0[0]) < 2 and abs(w1[1] - w0[1]) < 2)
+    ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=sb[0], y=sb[1], deltaX=0, deltaY=300); settle(0.5)
+    check("滾輪往下縮小", js(probe)[2] < w1[2])
+    js("document.querySelector('[data-zoom=\"reset\"]').click()"); settle(0.4)
+    check("重設回 100%", js("document.querySelector('[data-zoomlevel]').textContent") == "100%" and js("localStorage.getItem('rooms.boardZoom')") == "1")
+    p4 = call("POST", "/api/plan", title="低優先的事", priority="low")["id"]
+    p5 = call("POST", "/api/plan", title="急件", priority="high")["id"]
+    until(f"!!document.querySelector('[data-card=\"{p5}\"]')")
     js("document.querySelector('[data-boardmode]').click()"); settle(0.8)
+    check("分欄沒有縮放按鈕", not js("!!document.querySelector('[data-zoom]')"))
     check("依狀態分欄：五欄", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == "還沒開始,進行中,卡住,可以結案,已結案")
     check("分欄裡卡片在自己狀態那欄", js(f"!!document.querySelector('[data-col=\"doing\"] [data-card=\"{p1}\"]')") and js(f"!!document.querySelector('[data-col=\"todo\"] [data-card=\"{p3}\"]')"))
+    check("分欄每欄照優先序排（高、中、低、未定）", js("[...document.querySelectorAll('[data-col=\"todo\"] [data-card]')].map(n => n.dataset.card).join()") == ",".join((p5, p2, p4, p3)))
     target = js("(() => { const b = document.querySelector('[data-col=\"blocked\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + 60]; })()")
     drag(center(f'[data-card="{p3}"] .ptitle'), target); settle(1)
     check("分欄拖到別欄就改狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == p3)["status"] == "blocked")
     check("分欄畫面跟著換欄", js(f"!!document.querySelector('[data-col=\"blocked\"] [data-card=\"{p3}\"]')"))
     check("分欄也沒有可以改文字的地方", js("document.querySelectorAll('.plan-stage input, .plan-stage textarea, .plan-stage select, .plan-stage [contenteditable]').length") == 0)
     shot("個人：看板分欄")
-    js("document.querySelector('[data-boardmode]').click()"); settle(0.5)
+    js("document.querySelector('[data-boardmode]').click()"); settle(0.8)
+    # 開始做：確認窗寫清楚送去哪、內容是什麼；送出後房裡多一則使用者的訊息，還沒開始的改成進行中
+    posts = lambda rid: [e for e in call("GET", f"/api/rooms/{rid}/history", before=10**9, limit=10**6) if e["type"] == "post"]
+    ok_btn = "[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '%s').pop().click()"
+    n_rd = len(posts(rd))
+    js(f"document.querySelector('[data-cardstart=\"{p2}\"]').click()"); settle(1)
+    check("開始做先跳確認窗，寫明送去哪和內容", all(t in (js("[...document.querySelectorAll('.dialog')].pop().innerText") or "")
+                                           for t in (rd, "專案丁", "季報", f"看板 {p2}", "照房裡的一般規則")))
+    shot("個人：看板開始做確認窗")
+    js(ok_btn % "取消"); settle(0.6)
+    check("取消就不送", len(posts(rd)) == n_rd and card_of(p2)["status"] == "todo")
+    js(f"document.querySelector('[data-cardstart=\"{p2}\"]').click()"); settle(1)
+    js(ok_btn % "送出"); settle(1.5)
+    got = posts(rd)
+    check("送出：房裡多一則使用者的訊息，最後一行是看板卡號", len(got) == n_rd + 1 and got[-1]["from"] == "user"
+          and "季報" in got[-1]["text"] and got[-1]["text"].splitlines()[-1] == f"看板 {p2}")
+    check("送出後還沒開始的卡改成進行中", card_of(p2)["status"] == "doing")
+    check("卡上記一筆已送出", f"已送出：{rd}" in (js(f"document.querySelector('[data-cardsent=\"{p2}\"]') && document.querySelector('[data-cardsent=\"{p2}\"]').textContent") or ""))
+    js(f"document.querySelector('[data-rowstart=\"{p1}:3\"]').click()"); settle(1)
+    js(ok_btn % "送出"); settle(1.5)
+    got = posts(rd)[-1]
+    check("一列的開始做：送到那一列的房，寫明是第幾列", "第 3 列" in got["text"] and "等法務回覆" in got["text"] and "畫草圖" not in got["text"])
+    check("那一列改成進行中", card_of(p1)["rows"][2]["status"] == "doing")
+    owner_was = call("GET", f"/api/rooms/{r1}")["owner"]
+    call("POST", f"/api/rooms/{r1}/owner", session="a1")      # 前面的檢查換過專案甲的負責人：這裡固定成主持甲，檢查完換回去
+    n_r1, n_rd = len(posts(r1)), len(posts(rd))
+    js(f"document.querySelector('[data-cardstart=\"{p3}\"]').click()"); settle(1)
+    check("連好幾間房：確認窗列出每間和全部", js("[...document.querySelectorAll('.dialog .pick div')].map(d => d.textContent).join('|')").count("|") == 2
+          and "全部 2 間" in (js("[...document.querySelectorAll('.dialog')].pop().innerText") or ""))
+    shot("個人：看板開始做選房間")
+    js(f"[...document.querySelectorAll('.dialog .pick div')].find(d => d.textContent.startsWith('{r1}')).click()"); settle(0.2)
+    js(ok_btn % "送出"); settle(1.5)
+    check("選了一間只送那一間，@ 那間的負責人", len(posts(rd)) == n_rd and len(posts(r1)) == n_r1 + 1 and posts(r1)[-1]["text"].startswith("@主持甲"))
+    call("POST", f"/api/rooms/{r1}/owner", session=owner_was)
+    p6 = call("POST", "/api/plan", title="還沒想好放哪的事")["id"]
+    until(f"!!document.querySelector('[data-cardstart=\"{p6}\"]')")
+    js(f"document.querySelector('[data-cardstart=\"{p6}\"]').click()"); settle(1)
+    check("沒有房間：確認窗說送給看板管理者", "看板管理者" in (js("[...document.querySelectorAll('.dialog')].pop().innerText") or ""))
+    js(ok_btn % "送出"); settle(1.5)
+    desk = next((r["room_id"] for r in call("GET", "/api/overview")["rooms"] if r.get("desk") == "r"), None)
+    check("沒有房間的送到看板管理者的專屬管道", desk and any("還沒想好放哪的事" in e["text"] for e in posts(desk)))
+    shot("個人：看板送出之後")
     key("Escape"); settle(0.3)
     check("Esc 關掉個人面板", not js("!!document.querySelector('.dialog.mep')"))
     call("POST", "/api/calendar", date="2030-03-04", title="成員登記的", **{"as": "a2"}); sync()
-    check("成員新增後左欄跟著變", "行程 1" in (js("document.querySelector('[data-mecard]').innerText") or "") and "成員登記的" in (js("document.querySelector('[data-mecard]').innerText") or ""))
+    open_cards = sum(1 for c in call("GET", "/api/plan")["cards"] if c["status"] != "done")
+    check("成員新增後左欄跟著變：待辦、行程各幾項", js("document.querySelector('[data-mecount]') && document.querySelector('[data-mecount]').textContent") == f"待辦 {open_cards} · 行程 1"
+          and "成員登記的" in (js("document.querySelector('[data-mecard]').title") or ""))
+    shot("左欄個人按鈕（待辦與行程）")
+    call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"}); sync()
+    check("行程變 0 就只寫待辦", js("document.querySelector('[data-mecount]').textContent") == f"待辦 {open_cards}")
+    js("document.querySelector('[data-mecard]').click()"); settle(0.5)
+    check("點個人按鈕打開個人面板", js("!!document.querySelector('.dialog.mep')"))
+    key("Escape"); settle(0.3)
+    call("POST", "/api/calendar", date="2030-03-04", title="成員登記的", **{"as": "a2"}); sync()
     call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"})
     # key 總開關
     settle(1)

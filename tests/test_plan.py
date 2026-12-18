@@ -146,6 +146,175 @@ class BoardRights(Base):
             self.core.plan_row_set(USER, card["id"], 5, {"status": "done"})
 
 
+class Priority(Base):
+    def test_card_and_row_priority_set_and_clear(self):
+        card = self.core.plan_add(USER, "急件", priority="high")
+        self.assertEqual(card["priority"], "high")
+        self.assertNotIn("priority", self.core.plan_add(USER, "還沒排"))
+        self.assertEqual(self.core.plan_set(USER, card["id"], priority="low")["priority"], "low")
+        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], priority="none"))
+        self.assertEqual(self.core.plan_set(USER, card["id"], priority="mid")["priority"], "mid")
+        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], priority=""))
+        self.assertNotIn("priority", self.core.plan_set(USER, card["id"], title="只改標題"))     # 沒帶就不動
+        with self.assertRaises(RoomError):
+            self.core.plan_set(USER, card["id"], priority="urgent")
+        with self.assertRaises(RoomError):
+            self.core.plan_add(USER, "x", priority="3")
+        rows = self.core.plan_row_add(USER, card["id"], {"text": "一", "priority": "high"})["rows"]
+        self.assertEqual(rows[0]["priority"], "high")
+        rows = self.core.plan_row_set(USER, card["id"], 1, {"priority": "none"})["rows"]
+        self.assertNotIn("priority", rows[0])
+        self.assertEqual(self.core.plan(USER)["priorities"], core_mod.PLAN_PRIORITIES)
+
+    def test_member_cannot_change_row_priority(self):
+        card = self.card("甲", [self.r1], [{"text": "甲的", "room": self.r1}])
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_row_set("m1", card["id"], 1, {"priority": "high"})
+        self.assertEqual(hit.exception.status, 403)
+        with self.assertRaises(RoomError):
+            self.core.plan_set("m1", card["id"], priority="high")
+
+    def test_summaries_carry_priority(self):
+        self.card("急的", [self.r1], [{"text": "甲要做的", "room": self.r1, "priority": "high"}])
+        self.core.plan_set(USER, "P1", priority="high")
+        self.card("沒排的", [self.r1])
+        keeper = cli.keeper_plan_text(self.core.plan("maint"))
+        self.assertIn(f"P1 急的｜還沒開始｜優先序 高｜{self.r1}", keeper)
+        self.assertIn(f"P2 沒排的｜還沒開始｜{self.r1}", keeper)         # 未定不寫
+        member = cli.room_plan_text(self.core.plan("m1"), self.r1)
+        self.assertIn("P1 急的（還沒開始・優先序 高）", member)
+        self.assertIn("甲要做的（" + self.r1 + "・優先序 高）", member)
+        self.assertIn("P2 沒排的（還沒開始）", member)
+
+
+class OpenCount(Base):
+    def test_overview_counts_open_cards_visible_to_actor(self):
+        self.card("甲", [self.r1])
+        self.card("乙", [self.r2])
+        done = self.card("結案的", [self.r1])
+        self.core.plan_set(USER, done["id"], status="done")
+        self.assertEqual(self.core.overview(USER)["plan_open"], 2)
+        self.assertEqual(self.core.overview("m1")["plan_open"], 1)        # 成員只算看得到的
+
+
+class StartFromBoard(Base):
+    """開始做：使用者從看板把卡或某一列送進它連的房間。"""
+
+    def setUp(self):
+        super().setUp()
+        self.core.set_owner(USER, self.r1, "m1")
+        self.core.set_owner(USER, self.r2, "m2")
+
+    def posts(self, rid):
+        return [e for e in self.core.events.get(rid, []) if e["type"] == "post"]
+
+    def desk_of(self, sid):
+        return next((r for r, room in self.core.state["rooms"].items() if room.get("desk") == sid), None)
+
+    def test_only_user_can_start(self):
+        card = self.card("甲", [self.r1])
+        for sid in ("maint", "resi", "m1", "loose", ""):
+            with self.assertRaises(RoomError) as hit:
+                self.core.plan_start(sid, card["id"])
+            self.assertEqual(hit.exception.status, 403)
+        self.assertEqual(self.posts(self.r1), [])
+
+    def test_card_start_mentions_owner_and_lists_open_rows(self):
+        card = self.card("網站改版", [self.r1], [{"text": "畫草圖", "status": "done", "room": self.r1},
+                                                  {"text": "寫文案 @m2 幫看", "room": self.r2, "note": "等素材", "status": "blocked"},
+                                                  {"text": "等法務"}])
+        got = self.core.plan_start(USER, card["id"])
+        post = self.posts(self.r1)[-1]
+        self.assertEqual(post["from"], USER)
+        self.assertTrue(post["text"].startswith("@m1 "))
+        self.assertEqual(post["mentions"], ["m1"])
+        self.assertEqual(post["wake"], ["m1"])                     # 列裡寫的 @m2 不會被叫醒
+        self.assertIn("網站改版", post["text"])
+        self.assertIn("整張卡", post["text"])
+        self.assertNotIn("畫草圖", post["text"])                   # 已結案的列不列
+        self.assertIn("寫文案", post["text"])
+        self.assertIn("等素材", post["text"])
+        self.assertIn("等法務", post["text"])
+        self.assertEqual(post["text"].splitlines()[-1], f"看板 {card['id']}")
+        self.assertEqual(post["via"], "看板")
+        self.assertEqual(got["card"]["status"], "doing")
+        self.assertEqual(got["card"]["sent"][-1]["room"], self.r1)
+        self.assertTrue(got["card"]["sent"][-1]["at"])
+        self.assertEqual(Core(pathlib.Path(self.tmp.name)).plan(USER)["cards"][0]["sent"][-1]["room"], self.r1)
+
+    def test_status_only_moves_from_todo(self):
+        card = self.card("卡", [self.r1])
+        self.core.plan_set(USER, card["id"], status="blocked")
+        self.assertEqual(self.core.plan_start(USER, card["id"])["card"]["status"], "blocked")
+
+    def test_row_start_goes_to_row_room_and_moves_that_row(self):
+        card = self.card("卡", [self.r1], [{"text": "甲的", "room": self.r1}, {"text": "乙的", "room": self.r2, "note": "附檔"}])
+        got = self.core.plan_start(USER, card["id"], row=2)
+        self.assertEqual(self.posts(self.r1), [])
+        post = self.posts(self.r2)[-1]
+        self.assertTrue(post["text"].startswith("@m2 "))
+        self.assertIn("第 2 列", post["text"])
+        self.assertIn("乙的", post["text"])
+        self.assertIn("附檔", post["text"])
+        self.assertNotIn("甲的", post["text"])
+        self.assertEqual(post["text"].splitlines()[-1], f"看板 {card['id']} 第 2 列")
+        self.assertEqual(got["card"]["rows"][1]["status"], "doing")
+        self.assertEqual(got["card"]["rows"][0]["status"], "todo")
+        self.assertEqual(got["card"]["status"], "doing")             # 開始做其中一列，卡也跟著開始
+        self.assertEqual(got["card"]["sent"][-1], {"room": self.r2, "at": post["at"], "row": 2})
+        # 列沒標房：照卡連的房送
+        self.core.plan_row_add(USER, card["id"], {"text": "沒標房的"})
+        self.core.plan_start(USER, card["id"], row=3)
+        self.assertIn("沒標房的", self.posts(self.r1)[-1]["text"])
+
+    def test_many_rooms_ask_which_one(self):
+        card = self.card("兩房", [self.r1, self.r2])
+        dry = self.core.plan_start(USER, card["id"], dry=True)
+        self.assertTrue(dry["choose"])
+        self.assertEqual([t["room"] for t in dry["targets"]], [self.r1, self.r2])
+        self.assertEqual([t["to_name"] for t in dry["targets"]], ["m1", "m2"])
+        self.assertEqual(self.posts(self.r1) + self.posts(self.r2), [])          # 預覽不送
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_start(USER, card["id"])
+        self.assertEqual(hit.exception.status, 409)
+        with self.assertRaises(RoomError):
+            self.core.plan_start(USER, card["id"], room="R99")
+        self.core.plan_start(USER, card["id"], room=self.r2)
+        self.assertEqual((len(self.posts(self.r1)), len(self.posts(self.r2))), (0, 1))
+        got = self.core.plan_start(USER, card["id"], room="all")
+        self.assertEqual((len(self.posts(self.r1)), len(self.posts(self.r2))), (1, 2))
+        self.assertEqual([s["room"] for s in got["sent"]], [self.r1, self.r2])
+
+    def test_no_room_goes_to_keeper_desk(self):
+        self.core.set_plan_keeper(USER, "resident")
+        card = self.card("還沒有房間的事", [], [{"text": "想一想"}])
+        dry = self.core.plan_start(USER, card["id"], dry=True)
+        self.assertEqual([(t["to"], t["desk"]) for t in dry["targets"]], [("resi", True)])
+        got = self.core.plan_start(USER, card["id"])
+        desk = self.desk_of("resi")
+        self.assertTrue(desk)
+        post = self.posts(desk)[-1]
+        self.assertIn("resi", post["wake"])
+        self.assertIn("還沒有房間的事", post["text"])
+        self.assertIsNone(self.desk_of("maint"))                     # 不是管理者的全域角色不收
+        self.assertEqual(got["card"]["sent"][-1]["room"], desk)
+        self.assertEqual(got["card"]["status"], "doing")
+        self.core.set_global(USER, "resi", "")                       # 沒人當管理者：講清楚，不默默丟掉
+        with self.assertRaises(RoomError) as hit:
+            self.core.plan_start(USER, card["id"])
+        self.assertEqual(hit.exception.status, 409)
+
+    def test_room_owned_by_user_mentions_nobody(self):
+        r3 = self.core.create_room(USER, "丙房")["room_id"]
+        self.core.move(USER, "loose", r3)
+        card = self.card("丙", [r3])
+        self.core.plan_start(USER, card["id"])
+        post = self.posts(r3)[-1]
+        self.assertFalse(post["text"].startswith("@"))
+        self.assertEqual(post["mentions"], [])
+        self.assertEqual(post["wake"], ["loose"])                   # 房裡沒人負責：照一般規則叫醒房裡的人
+
+
 class Notebook(Base):
     def setUp(self):
         super().setUp()
@@ -423,6 +592,14 @@ class HttpAndCli(Base):
         self.assertEqual(self.req("POST", f"/api/plan/{cid}/rows/1/delete", **{"as": USER})[0], 200)
         self.assertEqual(self.req("POST", f"/api/plan/{cid}/delete", **{"as": USER})[0], 200)
         self.assertEqual(self.req("GET", "/api/plan")[0], 403)                 # 沒帶身分
+        cid = self.req("POST", "/api/plan", **{"as": USER, "title": "送出去", "rooms": [self.r1], "priority": "high"})[1]["result"]["id"]
+        self.assertEqual(self.req("POST", f"/api/plan/{cid}", **{"as": USER, "priority": "low"})[1]["result"]["priority"], "low")
+        self.assertEqual(self.req("POST", "/api/plan/start", **{"as": "maint", "id": cid})[0], 403)
+        status, got = self.req("POST", "/api/plan/start", **{"as": USER, "id": cid, "dry": True})
+        self.assertEqual((status, got["result"]["targets"][0]["room"]), (200, self.r1))
+        self.assertFalse([e for e in self.core.events[self.r1] if e["type"] == "post"])
+        status, got = self.req("POST", "/api/plan/start", **{"as": USER, "id": cid})
+        self.assertEqual((status, got["result"]["card"]["status"]), (200, "doing"))
 
     def test_cli_commands(self):
         code, out = self.room("plan", "add", "網站改版", "--room", self.r1, "--room", self.r2, "--status", "doing", "--user")
@@ -444,8 +621,16 @@ class HttpAndCli(Base):
         self.assertIn("房間：還沒有", out)
         code, out = self.room("plan", "--session", "m2")
         self.assertIn("沒有跟你房間有關的卡", out)
-        code, out = self.room("plan", "set", "P1", "--title", "新標題", "--room", self.r2, "--user")
-        self.assertIn("P1 新標題", out)
+        code, out = self.room("plan", "set", "P1", "--title", "新標題", "--room", self.r2, "--priority", "high", "--user")
+        self.assertIn("P1 新標題［進行中・優先序 高］", out)
+        code, out = self.room("plan", "row", "P1", "set", "1", "--priority", "mid", "--user")
+        self.assertIn("優先序 中", out)
+        self.assertNotEqual(self.room("plan", "row", "P1", "set", "1", "--priority", "high", "--session", "m1")[0], 0)
+        code, out = self.room("plan", "row", "P1", "add", "第二列", "--priority", "low", "--user")
+        self.assertIn("優先序 低", out)
+        code, out = self.room("plan", "set", "P1", "--priority", "none", "--user")
+        self.assertIn("P1 新標題［進行中］", out)
+        self.assertEqual(self.room("plan", "row", "P1", "rm", "2", "--user")[0], 0)
         self.assertEqual(self.room("plan", "row", "P1", "rm", "1", "--user")[0], 0)
         self.assertNotEqual(self.room("plan", "keeper", "resident", "--session", "maint")[0], 0)
         self.assertEqual(self.room("plan", "keeper", "resident", "--user")[0], 0)

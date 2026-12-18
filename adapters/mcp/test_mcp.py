@@ -123,7 +123,7 @@ def main():
             assert core.poll() is None, (base / 'core.log').read_text()
             try:
                 with urllib.request.urlopen(base_url + '/api/overview', timeout=1) as response:
-                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'gate_enforce_ready': False}
+                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'plan_open': 0, 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'gate_enforce_ready': False}
                 break
             except (urllib.error.URLError, TimeoutError):
                 if time.monotonic() >= deadline:
@@ -245,6 +245,16 @@ def main():
         assert len(client.tool('room_plan_row_add', card_id=made['id'], text='一列', task=task_id)['rows']) == 1
         row = client.tool('room_plan_row_set', card_id=made['id'], index=1, text='改字', task='')['rows'][0]
         assert row['text'] == '改字' and 'task' not in row, row
+        # 優先序：全域角色在卡和列上都能設、能清掉；成員不能改列的優先序
+        assert client.tool('room_plan_add', title='有優先序', priority='high')['priority'] == 'high'
+        assert client.tool('room_plan_set', card_id=made['id'], priority='mid')['priority'] == 'mid'
+        assert 'priority' not in client.tool('room_plan_set', card_id=made['id'], priority='none')
+        assert client.tool('room_plan_row_set', card_id=made['id'], index=1, priority='low')['rows'][0]['priority'] == 'low'
+        assert client.tool('room_plan_row_add', card_id=made['id'], text='二', priority='high')['rows'][1]['priority'] == 'high'
+        assert '優先序只能是' in client.tool('room_plan_set', fail=True, card_id=made['id'], priority='urgent')
+        assert '成員只能回報' in client.tool('room_plan_row_set', 'mcp-b', fail=True, card_id=card['id'], index=1, priority='high')
+        client.tool('room_plan_rm', card_id=client.tool('room_plan')['cards'][-1]['id'])
+        client.tool('room_plan_row_rm', card_id=made['id'], index=2)
         assert client.tool('room_plan_row_rm', card_id=made['id'], index=1)['rows'] == []
         assert client.tool('room_plan_rm', card_id=made['id'])['id'] == made['id']
         assert len(client.tool('room_plan')['cards']) == 2

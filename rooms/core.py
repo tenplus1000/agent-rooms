@@ -98,7 +98,11 @@ SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的�
 HEARTBEAT_SAVE = 30
 # 看板卡片與每一列的狀態（畫面上用中文）
 PLAN_STATUSES = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
-PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note")
+PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note", "priority")
+# 優先序只分三級加「未定」（不存）：看板是給人一眼看出先做哪個，數字排名要一直重排、也比不出差別；
+# 三級夠排先後，agent 跟使用者也不必爭第 3 名還是第 4 名
+PLAN_PRIORITIES = {"high": "高", "mid": "中", "low": "低"}
+PLAN_SENT_KEEP = 20          # 卡上留最近幾筆「已送出」
 PLAN_TITLE_MAX, PLAN_TEXT_MAX, PLAN_NOTE_MAX = 200, 1000, 1000
 NOTEBOOK_MAX = 200_000
 NOTEBOOK_SETTLE = 30.0       # 記事本存檔後停這麼多秒沒再改，才算改完一次、叫醒看板管理者
@@ -1445,7 +1449,7 @@ class Core:
                         f"（{prob:.2f}）。{USER_NAME} 規定這類提醒不寫進房間訊息、文件和交接檔；規定本身的內容和查證結果照寫不會擋。拿掉提醒那部分再送；"
                         f"真的覺得有風險，只在你自己的對話裡跟 {USER_NAME} 提一句，他不回就放下。", 422)
 
-    VIA_LABELS = {"cli": "room 指令", "program": "本機程式"}
+    VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
     def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page"):
         """via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
@@ -2498,6 +2502,16 @@ class Core:
             raise RoomError(f"狀態只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_STATUSES.items())}")
         return status
 
+    @staticmethod
+    def _plan_priority(priority):
+        """回存的值：high／mid／low，或 None＝未定（空字串、none 都是拿掉）。"""
+        priority = str(priority or "").strip().lower()
+        if priority in ("", "none"):
+            return None
+        if priority not in PLAN_PRIORITIES:
+            raise RoomError(f"優先序只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_PRIORITIES.items())}，或 none（未定）")
+        return priority
+
     def _plan_card(self, card_id):
         card = self._plan()["cards"].get(str(card_id or "").strip().upper())
         if not card:
@@ -2543,6 +2557,12 @@ class Core:
                 row["note"] = note
             else:
                 row.pop("note", None)
+        if "priority" in data:
+            priority = self._plan_priority(data["priority"])
+            if priority:
+                row["priority"] = priority
+            else:
+                row.pop("priority", None)
         row["by"] = self.name_of(actor)
         row["at"] = _now()
         return row
@@ -2556,20 +2576,23 @@ class Core:
             cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
                      if self._plan_visible(actor, c)]
             cards.sort(key=lambda c: int(c["id"][1:]))
-            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES,
+            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "priorities": PLAN_PRIORITIES,
                     "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
 
-    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None):
+    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None, priority=None):
         title = str(title or "").strip()
         if not title:
             raise RoomError("卡片要有標題")
         with self.cond:
             self._plan_require_admin(actor, "新增看板的卡")
+            priority = self._plan_priority(priority)
             plan = self._plan()
             plan["seq"] += 1
             card = {"id": f"P{plan['seq']}", "title": title[:PLAN_TITLE_MAX], "status": self._plan_status(status or "todo"),
                     "rooms": self._plan_rooms(rooms), "pos": self._plan_pos(pos), "rows": [],
                     "created_at": _now()}
+            if priority:
+                card["priority"] = priority
             card["rows"] = [self._plan_row(r, actor) for r in rows or ()]
             self._plan_touch(actor, card)
             plan["cards"][card["id"]] = card
@@ -2586,7 +2609,7 @@ class Core:
             raise RoomError("位置要寫成 {x, y}")
 
     def plan_set(self, actor, card_id, **fields):
-        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）。"""
+        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、priority（空字串／none＝未定）、pos（畫面上拖的位置）。"""
         with self.cond:
             self._plan_require_admin(actor)
             card = self._plan_card(card_id)
@@ -2599,6 +2622,12 @@ class Core:
                 card["status"] = self._plan_status(fields["status"])
             if fields.get("rooms") is not None:
                 card["rooms"] = self._plan_rooms(fields["rooms"])
+            if fields.get("priority") is not None:
+                priority = self._plan_priority(fields["priority"])
+                if priority:
+                    card["priority"] = priority
+                else:
+                    card.pop("priority", None)
             if "pos" in fields:
                 card["pos"] = self._plan_pos(fields["pos"])
                 if set(fields) == {"pos"}:
@@ -2662,6 +2691,112 @@ class Core:
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)
+
+    # ── 開始做：使用者在看板上按一下，就把這件事交給它連的房間 ─────────
+    # 以使用者身分在那間房發一則、@ 負責人；看板上的事跟房裡的對話才接得起來（最後一行的「看板 P#」讓人對回卡）。
+    # 這是對外的動作，只有使用者能按，網頁另有確認窗。
+
+    @staticmethod
+    def _plan_quote(text):
+        """卡片、列的文字是 agent 寫的，轉進房裡時把 @ 斷開：這則只該叫醒負責人，不該順帶點名文字裡提到的人。"""
+        return re.sub(r"([@＠])", "\\1\u200b", str(text or ""))
+
+    def _plan_start_text(self, card, i):
+        """送進房裡的內容（不含開頭的 @）：哪張卡、要做整張還是哪一列，最後一行「看板 P#」。"""
+        q = self._plan_quote
+        pri = lambda x: f"（優先序：{PLAN_PRIORITIES[x['priority']]}）" if x.get("priority") else ""
+        lines = [f"〔看板・開始做〕{card['id']}「{q(card['title'])}」{pri(card)}"]
+        if i is None:
+            open_rows = [(n, r) for n, r in enumerate(card.get("rows") or (), 1) if r.get("status") != "done"]
+            if open_rows:
+                lines.append("要做的是整張卡，還沒結案的列：")
+                for n, r in open_rows:
+                    extra = "・".join(x for x in (r.get("room"), r.get("task"), PLAN_STATUSES.get(r.get("status")),
+                                                  PLAN_PRIORITIES.get(r.get("priority"))) if x)
+                    lines.append(f"{n}. {q(r['text'])}（{extra}）" + (f"— {q(r['note'])}" if r.get("note") else ""))
+            else:
+                lines.append("要做的是整張卡（卡上沒有還沒結案的列）。")
+            lines.append(f"看板 {card['id']}")
+        else:
+            row = card["rows"][i]
+            lines.append(f"要做的是第 {i + 1} 列{pri(row)}：{q(row['text'])}")
+            if row.get("note"):
+                lines.append(f"備註：{q(row['note'])}")
+            if row.get("task"):
+                lines.append(f"對應的任務：{row['task']}")
+            lines.append(f"看板 {card['id']} 第 {i + 1} 列")
+        return "\n".join(lines)
+
+    def _plan_start_targets(self, card, i, room):
+        """要送去的房：列有標房就是那間，不然是卡連的房；都沒有就是看板管理者的專屬管道。
+        回 (清單, 還要使用者選嗎)。清單每項 {room, name, to, desk}。"""
+        rooms = [card["rows"][i]["room"]] if i is not None and card["rows"][i].get("room") else list(card.get("rooms") or ())
+        rooms = [r for r in rooms if r in self.state["rooms"]]          # 房關掉了就不算
+        if not rooms:
+            keeper = self._plan()["keeper"]
+            sids = [sid for sid, g in self._globals().items() if g.get("kind") == keeper and sid in self.state["agents"]]
+            if not sids:
+                raise RoomError(f"這件事還沒有房間，要送給看板管理者（{self.role_titles().get(keeper, keeper)}），"
+                                "但現在沒有人擔任這個全域角色", 409)
+            if room not in (None, "", "all"):
+                raise RoomError("這件事沒有房間，只能送給看板管理者", 400)
+            out = []
+            for sid in sids:
+                rid = next((r for r, x in self.state["rooms"].items() if x.get("desk") == sid), None)
+                out.append({"room": rid, "name": f"{self.name_of(sid)} 的專屬管道", "to": sid, "desk": True})
+            return out, False
+        def one(rid):
+            owner = self.state["rooms"][rid].get("owner")
+            to = owner if owner in self.state["agents"] else None          # 使用者自己負責的房：不 @ 人，照一般規則叫醒
+            return {"room": rid, "name": self.state["rooms"][rid]["name"], "to": to, "desk": False}
+        room = str(room or "").strip()
+        if room.lower() == "all":
+            return [one(r) for r in rooms], False
+        if room:
+            room = room.upper()
+            if room not in rooms:
+                raise RoomError(f"{room} 不是這件事連的房間（連的是：{'、'.join(rooms)}）", 400)
+            return [one(room)], False
+        return [one(r) for r in rooms], len(rooms) > 1
+
+    def plan_start(self, actor, card_id, row=None, room=None, dry=False):
+        """開始做：把整張卡（row 不給）或某一列送進它連的房間。連好幾間房時要指定 room（房號或 all）；
+        dry＝只回要送去哪、內容是什麼，不送（網頁的確認窗用）。送出後還沒開始的改成進行中，卡上記一筆已送出。"""
+        if actor != USER:
+            raise RoomError("只有使用者能從看板把事情送出去", 403)
+        with self.cond:
+            card = self._plan_card(card_id)
+            i = None if row in (None, "") else self._plan_row_at(card, row)
+            targets, choose = self._plan_start_targets(card, i, room)
+            text = self._plan_start_text(card, i)
+            view = [dict(t, to_name=self.name_of(t["to"]) if t["to"] else "") for t in targets]
+            if dry:
+                return {"card": card["id"], "row": None if i is None else i + 1, "targets": view, "choose": choose, "text": text}
+            if choose:
+                raise RoomError(f"{card['id']} 連了好幾間房（{'、'.join(t['room'] for t in targets)}），要指定送哪一間，或 all", 409)
+            sent, notices = [], []
+            for t in targets:
+                rid = t["room"]
+                if t["desk"]:
+                    rid, _ = self._desk_room(USER, t["to"])        # 專屬管道還沒開過：先開（使用者講的話都會叫醒它）
+                    body = text
+                else:
+                    body = (f"@{self.name_of(t['to'])} " if t["to"] else "") + text
+                got = self.post(USER, rid, body, via="plan")
+                if got.get("notice"):
+                    notices.append(got["notice"])
+                sent.append({"room": rid, "at": got["at"], "seq": got["seq"], **({"row": i + 1} if i is not None else {})})
+            target = card if i is None else card["rows"][i]
+            if target.get("status") == "todo":
+                target["status"] = "doing"
+                if i is not None:
+                    target.update(by=self.name_of(actor), at=_now())
+            if i is not None and card.get("status") == "todo":
+                card["status"] = "doing"          # 開始做了其中一列，整張卡也就開始了
+            card["sent"] = ((card.get("sent") or []) + [{k: v for k, v in s.items() if k != "seq"} for s in sent])[-PLAN_SENT_KEEP:]
+            self._plan_touch(actor, card)
+            self._commit()
+            return {"card": dict(card, rows=[dict(r) for r in card["rows"]]), "sent": sent, "notices": notices}
 
     def set_plan_keeper(self, actor, kind):
         """看板管理者：記事本改了叫醒哪一種全域角色來整理看板。"""
@@ -2737,6 +2872,11 @@ class Core:
             self._commit()
             return woke
 
+    def _plan_open(self, actor):
+        """還沒結案的卡有幾張（左欄個人按鈕上的「待辦 N」）；一般成員只算看得到的。"""
+        cards = self._plan()["cards"].values()
+        return sum(1 for c in cards if c.get("status") != "done" and (not actor or self._plan_visible(actor, c)))
+
     def overview(self, actor=None):
         with self.cond:
             agents = []
@@ -2771,7 +2911,7 @@ class Core:
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()), "role_titles": self.role_titles(),
                     "role_perms": self.role_perms(),
-                    "calendar": self.calendar(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
+                    "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
                     "gate_enforce_ready": gate_enforce_ready()}
 

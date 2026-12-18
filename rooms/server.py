@@ -145,27 +145,29 @@ def make_handler(core, remote=False):
             if path == "/api/plan":
                 if method == "POST":
                     return core.plan_add(actor, a.get("title", ""), a.get("rooms") or (), a.get("status") or "todo",
-                                         a.get("rows") or (), a.get("pos"))
+                                         a.get("rows") or (), a.get("pos"), a.get("priority"))
                 return core.plan(actor)
             if path == "/api/plan/notebook":
                 if method in ("POST", "PUT"):
                     return core.set_notebook(actor, a.get("text", ""))
                 return core.notebook(actor)
+            if path == "/api/plan/start" and method == "POST":
+                return core.plan_start(actor, a.get("id", ""), a.get("row"), a.get("room"), a.get("dry") in (True, 1, "1", "true"))
             if path == "/api/plan/keeper" and method == "POST":
                 return core.set_plan_keeper(actor, a.get("kind", ""))
             m = re.fullmatch(r"/api/plan/(P\d+)(?:/(delete|rows)(?:/(\d+)(?:/(delete))?)?)?", path)
             if m and method == "POST":
                 card, sub, row, row_sub = m.groups()
                 if sub is None:
-                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos"))
+                    return core.plan_set(actor, card, **given("title", "status", "rooms", "pos", "priority"))
                 if sub == "delete" and row is None:
                     return core.plan_remove(actor, card)
                 if sub == "rows" and row is None:
-                    return core.plan_row_add(actor, card, given("text", "status", "room", "task", "note"))
+                    return core.plan_row_add(actor, card, given("text", "status", "room", "task", "note", "priority"))
                 if sub == "rows" and row_sub == "delete":
                     return core.plan_row_remove(actor, card, row)
                 if sub == "rows":
-                    return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note"))
+                    return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note", "priority"))
             raise RoomError(f"沒有這個入口：{method} {path}", 404)
 
         def _route(self, method, path, a, actor):

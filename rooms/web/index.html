@@ -176,7 +176,12 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .plan-stage { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; position: relative;
   background-color: var(--bg); background-image: radial-gradient(rgba(138,148,166,.18) 1px, transparent 1px); background-size: 22px 22px; }
 .plan-stage.cols { background-image: none; }
-.plan-world { position: relative; min-width: 100%; min-height: 100%; }
+.plan-sizer { position: relative; overflow: hidden; }
+.plan-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.mep .me-sub .pzoom { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.mep .me-sub .pzoom + .me-mode { margin-left: 8px; }
+.pzoom button { font-size: 12px; padding: 1px 8px; min-width: 26px; }
+.pzoom [data-zoomlevel] { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .plan-empty { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--dim); }
 .plan-card { position: absolute; width: 270px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line);
   border-left: 3px solid var(--st, var(--line)); border-radius: 8px; padding: 8px 10px; cursor: grab; user-select: none; touch-action: none;
@@ -187,15 +192,39 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .plan-card .phead { display: flex; align-items: flex-start; gap: 6px; }
 .plan-card .ptitle { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; word-break: break-word; }
 .plan-card .pst { font-size: 11px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; border-color: var(--st, var(--line)); color: var(--st, var(--text)); background: transparent; }
-.plan-card .ptags { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
-.plan-card .ptag { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
+.plan-card .pbar { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 2px; }
+.plan-card .ptags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; cursor: pointer; border-radius: 6px; }
+.plan-card .ptags:hover .ptag, .plan-card button.ptag:hover { border-color: var(--accent); }
+.plan-card .ptag { font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
 .plan-card .ptag.none { color: var(--dim); border-style: dashed; }
+.plan-card button.ptag { cursor: pointer; }
+.plan-card .ppri { font-size: 10.5px; line-height: 16px; padding: 0 7px; border-radius: 8px; white-space: nowrap; background: transparent;
+  border: 1px solid var(--pri, var(--line)); color: var(--pri, var(--dim)); cursor: pointer; }
+.plan-card .ppri.none { border-style: dashed; }
+.plan-card .phead .ppri { margin-top: 1px; }
+.pri-high { --pri: var(--bad); } .pri-mid { --pri: var(--warn); } .pri-low { --pri: var(--idle); }
+.plan-card .ppri.pri-high { background: rgba(244,112,103,.14); font-weight: 600; }
+.plan-card.pri-high { box-shadow: 0 2px 8px rgba(0,0,0,.25), inset 0 3px 0 -1px var(--bad); }
+.plan-card .pgo { font-size: 11px; line-height: 16px; padding: 0 8px; border-radius: 8px; white-space: nowrap; cursor: pointer;
+  color: var(--accent); border-color: rgba(108,182,255,.5); background: rgba(108,182,255,.08); }
+.plan-card .prow .pgo { font-size: 10.5px; padding: 0 6px; }
+.plan-card .pmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 3px; }
+.plan-card .psent { color: var(--accent); font-size: 10.5px; margin-top: 2px; }
+.plan-menu { position: fixed; z-index: 60; min-width: 200px; max-width: 320px; max-height: 50vh; overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 10px 28px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; }
+.plan-menu .pm-head { font-size: 12px; color: var(--dim); padding: 2px 6px 6px; }
+.plan-menu .pm-item { text-align: left; border-color: transparent; background: transparent; font-size: 13px; padding: 4px 8px; }
+.plan-menu .pm-item:hover { background: var(--panel2); border-color: var(--line); }
+.plan-menu .pm-item.on { color: var(--accent); }
+.plan-menu .pm-empty { color: var(--dim); font-size: 12px; padding: 4px 8px; }
 .plan-card .prows { list-style: none; margin: 6px 0 0; padding: 0; }
 .plan-card .prow { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; padding: 3px 0; border-top: 1px solid var(--line); }
 .plan-card .ptext { flex: 1; min-width: 0; word-break: break-word; }
 .plan-card .ptext small { color: var(--dim); }
 .plan-card .ptext .pnote { display: block; color: var(--dim); }
-.plan-card .plabel { font-size: 10.5px; color: var(--st, var(--dim)); white-space: nowrap; }
+.plan-card .plabel { font-size: 10.5px; color: var(--st, var(--dim)); white-space: nowrap; background: transparent; border: 1px solid transparent;
+  border-radius: 8px; padding: 0 5px; line-height: 16px; cursor: pointer; }
+.plan-card .plabel:hover { border-color: var(--st, var(--line)); }
 .plan-card .pby { color: var(--dim); font-size: 10.5px; margin-top: 6px; }
 .pdot { width: 8px; height: 8px; border-radius: 50%; background: var(--st, var(--dim)); flex-shrink: 0; margin-top: 5px; }
 .st-todo { --st: var(--idle); } .st-doing { --st: var(--accent); } .st-blocked { --st: var(--bad); } .st-ready { --st: var(--warn); } .st-done { --st: var(--ok); }
@@ -221,7 +250,13 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .qcard .bar i { display: block; height: 100%; border-radius: 3px; }
 .qcard .pct { width: 30px; text-align: right; color: var(--text); }
 .qcard .err { color: var(--warn); margin-top: 2px; }
-.qcard .mesub { color: var(--dim); font-size: 10px; margin-top: 1px; }
+.mebtn { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; text-align: left; padding: 7px 10px;
+  background: rgba(20,24,31,0.88); border-radius: 8px; font-size: 12px; }
+.mebtn:hover { border-color: var(--accent); background: rgba(108,182,255,.08); }
+.mebtn .me-l { display: flex; align-items: center; gap: 7px; color: var(--text); }
+.mebtn .me-l svg { color: var(--accent); flex: none; }
+.mebtn .me-l b { font-size: 13px; font-weight: 600; letter-spacing: .04em; }
+.mebtn .me-n { color: var(--dim); font-size: 11px; padding-left: 22px; font-variant-numeric: tabular-nums; }
 .qcard .rst { color: var(--dim); font-size: 10px; text-align: right; margin-top: 1px; }
 .qcard .run { color: var(--dim); margin-top: 3px; }
 .qcard.hot { border-color: #f47067; }
@@ -1344,6 +1379,7 @@ function closeWin(roomId) {
 const ICONS = {
   find: [["circle", { cx: 10.5, cy: 10.5, r: 6 }], ["path", { d: "M15 15l5 5" }]],
   board: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 1.5 }], ["path", { d: "M7 9h7M7 12h4M9 20l2-4M15 20l-2-4" }]],
+  person: [["circle", { cx: 12, cy: 8, r: 3.6 }], ["path", { d: "M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" }]],
   folder: [["path", { d: "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" }]],
 };
 function icon(name) {
@@ -2127,16 +2163,21 @@ function localDay(offset = 0) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 function calUpcoming() { return ((S.ov && S.ov.calendar) || []).filter(e => e.date >= localDay()); }
+// 左欄的「個人」按鈕：只寫有幾件待辦、幾個近期行程；0 的那項不寫，兩項都 0 就只有按鈕本身（沒事時不佔眼）
 function calCard() {
-  const up = calUpcoming(), next = up[0];
-  const card = el("div", { class: "qcard", "data-mecard": "1", style: "cursor:pointer", title: "行程與待辦" },
-    el("div", { style: "font-weight:600", text: "個人 ▸" }),
-    el("div", { class: "mesub", text: `行程 ${up.length}${next ? "・" + `${next.date.slice(5)} ${next.time || ""} ${next.title}` : ""}` }));
-  card.addEventListener("click", () => mePanel());
-  return card;
+  const up = calUpcoming(), next = up[0], todo = (S.ov && S.ov.plan_open) || 0;
+  const counts = [todo && `待辦 ${todo}`, up.length && `行程 ${up.length}`].filter(Boolean);
+  const tip = ["打開個人：行程與待辦", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
+  return el("button", { class: "mebtn", "data-mecard": "1", title: tip, on: { click: () => mePanel() } },
+    el("span", { class: "me-l" }, icon("person"), el("b", { text: "個人" })),
+    counts.length ? el("span", { class: "me-n", "data-mecount": "1", text: counts.join(" · ") }) : null);
 }
 const PLAN_ST = ["todo", "doing", "blocked", "ready", "done"];
 const PLAN_LABEL = { todo: "還沒開始", doing: "進行中", blocked: "卡住", ready: "可以結案", done: "已結案" };
+const PLAN_PRI = ["high", "mid", "low"];
+const PLAN_PRI_LABEL = { high: "高", mid: "中", low: "低" };
+const PLAN_PRI_RANK = p => PLAN_PRI.includes(p) ? PLAN_PRI.indexOf(p) : PLAN_PRI.length;
+const ZOOM_MIN = 0.3, ZOOM_MAX = 2, ZOOM_STEP = 1.2;
 function mePanel(tab = store.get("meTab", "cal")) {
   const body = el("div", { class: "me-body" });
   const tabs = el("div", { class: "me-tabs", role: "tablist" });
@@ -2238,52 +2279,97 @@ function boardView(host) {
   const bar = el("div", { class: "me-sub" });
   const stage = el("div", { class: "plan-stage" });
   host.append(bar, stage);
-  let plan = null, raw = "", drag = null, gone = false;
+  let plan = null, raw = "", drag = null, gone = false, menu = null, world = null, sizer = null, rooms = [];
+  // 縮放比例記在這台瀏覽器：每台螢幕大小不同，看板上的卡又是共用的，不能存進核心
+  let zoom = zoomOf(store.get("boardZoom", 1));
   const mode = () => store.get("boardMode", "canvas") === "cols" ? "cols" : "canvas";
+  function zoomOf(z) { return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((+z || 1) * 100) / 100)); }
+  // 卡上的按鈕：按下去不能變成拖卡（拖卡在卡片的 pointerdown 開始）
+  function tap(tag, attrs, fn, ...kids) {
+    const n = el(tag, attrs, ...kids);
+    n.addEventListener("pointerdown", e => e.stopPropagation());
+    n.addEventListener("click", e => { e.stopPropagation(); fn(e, n); });
+    return n;
+  }
   function head() {
     const keeper = plan ? roleTitle(plan.keeper) : "";
-    bar.replaceChildren(el("span", { text: plan ? `${plan.cards.length} 張卡・看板管理者：${keeper}（記事本改了會叫它整理；要改文字回記事本）` : "讀取中…" }),
-      el("button", { class: "me-mode", "data-boardmode": "1", text: mode() === "cols" ? "換成畫布" : "依狀態分欄",
-        on: { click: () => { store.set("boardMode", mode() === "cols" ? "canvas" : "cols"); draw(); } } }));
+    const kids = [el("span", { text: plan ? `${plan.cards.length} 張卡・看板管理者：${keeper}（記事本改了會叫它整理；要改文字回記事本）` : "讀取中…" })];
+    if (mode() === "canvas") kids.push(el("span", { class: "pzoom" },
+      el("button", { "data-zoom": "out", title: "縮小（滑鼠滾輪也可以）", text: "−", on: { click: () => setZoom(zoom / ZOOM_STEP) } }),
+      el("span", { "data-zoomlevel": "1", text: Math.round(zoom * 100) + "%" }),
+      el("button", { "data-zoom": "in", title: "放大（滑鼠滾輪也可以）", text: "+", on: { click: () => setZoom(zoom * ZOOM_STEP) } }),
+      el("button", { "data-zoom": "reset", title: "回到 100%", text: "重設", on: { click: () => setZoom(1) } })));
+    kids.push(el("button", { class: "me-mode", "data-boardmode": "1", text: mode() === "cols" ? "換成畫布" : "依狀態分欄",
+      on: { click: () => { store.set("boardMode", mode() === "cols" ? "canvas" : "cols"); draw(); } } }));
+    bar.replaceChildren(...kids);
   }
   async function load() {
     if (drag || gone) return;
     try {
-      const got = await api("GET", "/api/plan");
-      const text = JSON.stringify(got);
-      if (text !== raw && !drag && !gone) { raw = text; plan = got; draw(); }
+      // 房間清單跟看板一起抓：面板開著時主畫面不一定在更新，剛開的房、改的房名要跟著出現在標籤和選單上
+      const [got, list] = await Promise.all([api("GET", "/api/plan"), api("GET", "/api/rooms")]);
+      const brief = list.map(r => ({ room_id: r.room_id, name: r.name, desk: !!r.desk }));
+      const text = JSON.stringify([got, brief]);
+      if (text !== raw && !drag && !gone) { raw = text; plan = got; rooms = brief; draw(); fillMenu(); }
     } catch (e) { bar.textContent = "讀不到看板：" + e.message; }
   }
-  async function setCard(id, body) {
-    try { await api("POST", `/api/plan/${id}`, body); } catch (e) { toast("沒成功：" + e.message); }
+  async function send(path, body) {
+    try { await api("POST", path, body); } catch (e) { toast("沒成功：" + e.message); }
     raw = ""; await load();
   }
+  const setCard = (id, body) => send(`/api/plan/${id}`, body);
+  const setRow = (id, n, body) => send(`/api/plan/${id}/rows/${n}`, body);
   function nextStatus(st) { return PLAN_ST[(PLAN_ST.indexOf(st) + 1) % PLAN_ST.length]; }
-  function cardEl(c) {
-    const chip = el("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下換下一個狀態",
-      text: PLAN_LABEL[c.status] || c.status, on: { click: e => { e.stopPropagation(); setCard(c.id, { status: nextStatus(c.status) }); } } });
-    chip.addEventListener("pointerdown", e => e.stopPropagation());
-    const rows = (c.rows || []).map(r => el("li", { class: "prow" },
-      el("span", { class: "pdot st-" + r.status, title: PLAN_LABEL[r.status] || r.status }),
-      el("span", { class: "ptext" }, el("span", { text: r.text }),
-        (r.room || r.task) ? el("small", { text: ` ${[r.room, r.task].filter(Boolean).join("・")}` }) : null,
-        r.note ? el("small", { class: "pnote", text: r.note }) : null),
-      el("span", { class: "plabel st-" + r.status, text: PLAN_LABEL[r.status] || r.status })));
-    return el("div", { class: "plan-card st-" + c.status, "data-card": c.id },
-      el("div", { class: "phead" }, el("b", { class: "ptitle", text: c.title }), chip),
-      el("div", { class: "ptags" }, ...((c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + ((S.ov.rooms.find(x => x.room_id === r) || {}).name || "") }))
-        : [el("span", { class: "ptag none", text: "還沒有房間" })])),
-      rows.length ? el("ul", { class: "prows" }, ...rows) : null,
-      el("div", { class: "pby", text: `${c.id}${c.by ? `・${c.by} ${when(c.at)}` : ""}` }));
+  function nextPri(p) { const all = [...PLAN_PRI, ""]; return all[(all.indexOf(p || "") + 1) % all.length]; }
+  const roomName = id => ((rooms.find(x => x.room_id === id) || {}).name || "");
+  function priChip(p, attrs, fn) {
+    return tap("button", { class: "ppri" + (p ? " pri-" + p : " none"), title: "優先序：點一下換下一個（高→中→低→未定）",
+      text: p ? PLAN_PRI_LABEL[p] : "未定", ...attrs }, fn);
   }
+  function cardEl(c) {
+    const chip = tap("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下換下一個狀態",
+      text: PLAN_LABEL[c.status] || c.status }, () => setCard(c.id, { status: nextStatus(c.status) }));
+    const rows = (c.rows || []).map((r, i) => {
+      const n = i + 1, key = `${c.id}:${n}`;
+      return el("li", { class: "prow", "data-row": key },
+        el("span", { class: "pdot st-" + r.status, title: PLAN_LABEL[r.status] || r.status }),
+        el("span", { class: "ptext" }, el("span", { text: r.text }),
+          r.task ? el("small", { text: ` ${r.task}` }) : null,
+          r.note ? el("small", { class: "pnote", text: r.note }) : null,
+          el("span", { class: "pmeta" },
+            tap("button", { class: "ptag" + (r.room ? "" : " none"), "data-rowroom": key, title: "點一下改這一列是哪間房的事",
+              text: r.room ? `${r.room} ${roomName(r.room)}` : "沒標房間" }, (e, b) => roomMenu(b, c.id, n)),
+            priChip(r.priority, { "data-rowpri": key }, () => setRow(c.id, n, { priority: nextPri(r.priority) })),
+            tap("button", { class: "pgo", "data-rowstart": key, title: "開始做這一列：送到它的房間", text: "▶ 開始做" }, () => start(c.id, n)))),
+        tap("button", { class: "plabel st-" + r.status, "data-rowstatus": key, title: "點一下換下一個狀態",
+          text: PLAN_LABEL[r.status] || r.status }, () => setRow(c.id, n, { status: nextStatus(r.status) })));
+    });
+    const last = (c.sent || []).slice(-1)[0];
+    const tags = (c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + roomName(r) }))
+      : [el("span", { class: "ptag none", text: "還沒有房間" })];
+    return el("div", { class: "plan-card st-" + c.status + (c.priority ? " pri-" + c.priority : ""), "data-card": c.id },
+      el("div", { class: "phead" }, el("b", { class: "ptitle", text: c.title }),
+        priChip(c.priority, { "data-cardpri": c.id }, () => setCard(c.id, { priority: nextPri(c.priority) })), chip),
+      el("div", { class: "pbar" },
+        tap("div", { class: "ptags", "data-cardrooms": c.id, role: "button", tabindex: "0", title: "點一下改連到哪幾間房" }, (e, b) => roomMenu(b, c.id, 0), ...tags),
+        tap("button", { class: "pgo", "data-cardstart": c.id, title: "開始做整張卡：送到它連的房間", text: "▶ 開始做" }, () => start(c.id, 0))),
+      rows.length ? el("ul", { class: "prows" }, ...rows) : null,
+      el("div", { class: "pby", text: `${c.id}${c.by ? `・${c.by} ${when(c.at)}` : ""}` }),
+      last ? el("div", { class: "psent", "data-cardsent": c.id, title: (c.sent || []).map(sentText).join("\n"), text: sentText(last) }) : null);
+  }
+  function sentText(x) { return `已送出：${x.room} ${when(x.at)}${x.row ? `（第 ${x.row} 列）` : ""}`; }
   function draw() {
     head();
     if (!plan) return;
+    const keep = [stage.scrollLeft, stage.scrollTop];        // 重畫（別人改了、自己點了）不要跳回左上
     stage.className = "plan-stage " + mode();
     stage.replaceChildren();
-    if (mode() === "cols") return drawCols();
-    const world = el("div", { class: "plan-world" });
-    stage.append(world);
+    world = sizer = null;
+    if (mode() === "cols") { drawCols(); [stage.scrollLeft, stage.scrollTop] = keep; return; }
+    sizer = el("div", { class: "plan-sizer" });
+    world = el("div", { class: "plan-world", style: `transform: scale(${zoom})` });
+    sizer.append(world);
+    stage.append(sizer);
     if (!plan.cards.length) world.append(el("div", { class: "plan-empty", text: "看板還是空的：在記事本寫下要做的事，看板管理者會整理成卡片。" }));
     const placed = [], loose = [];
     for (const c of plan.cards) {
@@ -2292,9 +2378,9 @@ function boardView(host) {
       if (c.pos) { n.style.left = c.pos.x + "px"; n.style.top = c.pos.y + "px"; placed.push(n); } else loose.push(n);
       grab(n, c);
     }
-    // 沒有位置的新卡：一張一張找空的地方（從左上往右、往下掃），只畫不存，拖過才存
+    // 沒有位置的新卡：一張一張找空的地方（從左上往右、往下掃），只畫不存，拖過才存。量的都是縮放前的座標
     const rect = n => ({ x: n.offsetLeft, y: n.offsetTop, w: n.offsetWidth, h: n.offsetHeight });
-    const boxes = placed.map(rect), gap = 16, width = Math.max(stage.clientWidth - 24, 300);
+    const boxes = placed.map(rect), gap = 16, width = Math.max(stage.clientWidth / zoom - 24, 300);
     for (const n of loose) {
       const w = n.offsetWidth, h = n.offsetHeight;
       let at = null;
@@ -2304,15 +2390,47 @@ function boardView(host) {
       n.style.left = at.x + "px"; n.style.top = at.y + "px";
       boxes.push({ x: at.x, y: at.y, w, h });
     }
-    const all = boxes.concat(placed.map(rect));
-    world.style.width = Math.max(...all.map(b => b.x + b.w + 40), stage.clientWidth - 2) + "px";
-    world.style.height = Math.max(...all.map(b => b.y + b.h + 40), stage.clientHeight - 2) + "px";
+    fit();
+    [stage.scrollLeft, stage.scrollTop] = keep;
   }
+  // 畫布大小：world 用縮放前的座標，外面的 sizer 照縮放後的大小撐開捲軸
+  function fit() {
+    if (!world) return;
+    const all = [...world.querySelectorAll(".plan-card")].map(n => ({ r: n.offsetLeft + n.offsetWidth, b: n.offsetTop + n.offsetHeight }));
+    // 至少跟 100% 時一樣大：放大時才捲得到原本看得到的範圍，滾輪放大也才能讓游標下那一點不動
+    const fill = Math.min(zoom, 1);
+    const w = Math.max(...all.map(b => b.r + 40), (stage.clientWidth - 2) / fill);
+    const h = Math.max(...all.map(b => b.b + 40), (stage.clientHeight - 2) / fill);
+    world.style.width = w + "px"; world.style.height = h + "px";
+    world.style.transform = `scale(${zoom})`;
+    sizer.style.width = w * zoom + "px"; sizer.style.height = h * zoom + "px";
+  }
+  // 縮放：(cx, cy) 是畫面上不動的那一點（滾輪是游標、按鈕是畫面中間）
+  function setZoom(z, cx, cy) {
+    z = zoomOf(z);
+    if (z === zoom || mode() !== "canvas") return;
+    if (cx == null) { cx = stage.clientWidth / 2; cy = stage.clientHeight / 2; }
+    const wx = (stage.scrollLeft + cx) / zoom, wy = (stage.scrollTop + cy) / zoom;
+    zoom = z;
+    store.set("boardZoom", z);
+    fit();
+    stage.scrollLeft = wx * z - cx; stage.scrollTop = wy * z - cy;
+    const label = bar.querySelector("[data-zoomlevel]");
+    if (label) label.textContent = Math.round(z * 100) + "%";
+  }
+  stage.addEventListener("wheel", e => {
+    if (mode() !== "canvas" || !plan) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY, b = stage.getBoundingClientRect();
+    setZoom(zoom * Math.exp(-dy * 0.0015), e.clientX - b.left, e.clientY - b.top);
+  }, { passive: false });
   function drawCols() {
     const cols = el("div", { class: "plan-cols" });
     stage.append(cols);
     for (const st of PLAN_ST) {
-      const mine = plan.cards.filter(c => c.status === st);
+      // 每欄照優先序排（高、中、低、未定），同一級照卡號
+      const mine = plan.cards.filter(c => c.status === st)
+        .sort((a, b) => PLAN_PRI_RANK(a.priority) - PLAN_PRI_RANK(b.priority) || a.id.slice(1) - b.id.slice(1));
       const col = el("div", { class: "plan-col st-" + st, "data-col": st },
         el("div", { class: "pcolh" }, el("span", { class: "pdot st-" + st }), el("b", { text: PLAN_LABEL[st] }), el("small", { text: String(mine.length) })));
       for (const c of mine) { const n = cardEl(c); col.append(n); grab(n, c); }
@@ -2337,7 +2455,10 @@ function boardView(host) {
         n.style.transform = `translate(${dx}px, ${dy}px)`;
         const hit = colAt(e.clientX, e.clientY);
         stage.querySelectorAll(".plan-col").forEach(col => col.classList.toggle("over", col === hit && hit.dataset.col !== c.status));
-      } else { n.style.left = Math.max(0, drag.x + dx) + "px"; n.style.top = Math.max(0, drag.y + dy) + "px"; }
+      } else {
+        // 滑鼠移動的是螢幕上的距離，卡的位置是縮放前的座標：要除回去，放大時卡才會跟著游標
+        n.style.left = Math.max(0, drag.x + dx / zoom) + "px"; n.style.top = Math.max(0, drag.y + dy / zoom) + "px";
+      }
     });
     const end = e => {
       if (!drag || drag.n !== n) return;
@@ -2349,7 +2470,7 @@ function boardView(host) {
         n.style.transform = "";
         stage.querySelectorAll(".plan-col.over").forEach(col => col.classList.remove("over"));
         if (hit && hit.dataset.col !== c.status) setCard(c.id, { status: hit.dataset.col });
-      } else setCard(c.id, { pos: { x: n.offsetLeft, y: n.offsetTop } });
+      } else { fit(); setCard(c.id, { pos: { x: n.offsetLeft, y: n.offsetTop } }); }
     };
     n.addEventListener("pointerup", end);
     n.addEventListener("pointercancel", end);
@@ -2357,10 +2478,70 @@ function boardView(host) {
   function colAt(x, y) {
     return [...stage.querySelectorAll(".plan-col")].find(col => { const b = col.getBoundingClientRect(); return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; }) || null;
   }
+  // 改連到哪間房：卡可以連好幾間（點一下加入或移除，選單不關，好連續改）；列只有一間（點了就關）
+  function roomMenu(anchor, id, n) {
+    closeMenu();
+    const box = el("div", { class: "plan-menu", "data-planmenu": n ? `${id}:${n}` : id });
+    document.body.append(box);
+    const away = e => { if (!box.contains(e.target)) closeMenu(); };
+    menu = { box, id, n, away, layer: pushLayer(() => closeMenu()) };
+    setTimeout(() => document.addEventListener("pointerdown", away, true));
+    fillMenu();
+    const b = anchor.getBoundingClientRect(), m = box.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(b.left, innerWidth - m.width - 8)) + "px";
+    box.style.top = (b.bottom + 4 + m.height > innerHeight - 8 ? Math.max(8, b.top - 4 - m.height) : b.bottom + 4) + "px";
+  }
+  function closeMenu() {
+    if (!menu) return;
+    document.removeEventListener("pointerdown", menu.away, true);
+    S.layers = S.layers.filter(l => l.id !== menu.layer);
+    menu.box.remove();
+    menu = null;
+  }
+  function fillMenu() {
+    if (!menu || !plan) return;
+    const c = plan.cards.find(x => x.id === menu.id);
+    if (!c || (menu.n && !c.rows[menu.n - 1])) return closeMenu();
+    const cur = menu.n ? [c.rows[menu.n - 1].room].filter(Boolean) : (c.rooms || []);
+    // 全域角色的專屬管道不是做事的房間，不列（已經連著的照樣列出來，才拿得掉）
+    const list = rooms.filter(r => !r.desk || cur.includes(r.room_id));
+    const item = (on, text, attrs, fn) => el("button", { class: "pm-item" + (on ? " on" : ""), text: (on ? "✓ " : "　 ") + text, ...attrs, on: { click: fn } });
+    const items = list.map(r => item(cur.includes(r.room_id), `${r.room_id} ${r.name}`, { "data-pickroom": r.room_id }, async () => {
+      if (menu.n) { const n = menu.n; closeMenu(); return setRow(c.id, n, { room: r.room_id }); }
+      const next = cur.includes(r.room_id) ? cur.filter(x => x !== r.room_id) : [...cur, r.room_id];
+      await setCard(c.id, { rooms: next });
+    }));
+    if (menu.n) items.push(item(!cur.length, "不標房間（照卡片連的房間）", { "data-pickroom": "" }, () => { const n = menu.n; closeMenu(); setRow(c.id, n, { room: "" }); }));
+    menu.box.replaceChildren(el("div", { class: "pm-head", text: menu.n ? `${c.id} 第 ${menu.n} 列是哪間房的事` : `${c.id} 連到哪幾間房（點一下加入或移除）` }),
+      ...(list.length ? items : [el("div", { class: "pm-empty", text: "還沒有房間：先在地圖上開一間" })]));
+  }
+  // 開始做：先問核心要送去哪、內容是什麼（不送），給使用者確認；連好幾間房時順便選要哪一間
+  async function start(id, n) {
+    let pre;
+    try { pre = await api("POST", "/api/plan/start", { id, row: n || null, dry: true }); }
+    catch (e) { return toast("送不出去：" + e.message); }
+    const what = n ? `${id} 第 ${n} 列` : `${id} 整張卡`;
+    const who = t => t.desk ? `${t.name}（看板管理者，這件事還沒有房間）` : `${t.room} ${t.name}` + (t.to_name ? `，@${t.to_name}` : "（沒有負責人，照房裡的一般規則叫人）");
+    let room = null;
+    if (pre.choose) {
+      const got = await dialog({ title: `開始做：${what}`, pre: true, ok: "送出",
+        text: `這件事連了 ${pre.targets.length} 間房，要送到哪裡？送出後會以你的身分在那間房發這則：\n\n${pre.text}`,
+        pick: { label: "選一間（或全部）", items: [...pre.targets.map(t => ({ text: who(t), value: t.room })), { text: `全部 ${pre.targets.length} 間`, value: "all" }] } });
+      if (!got) return;
+      if (!got.pick) return toast("沒有選房間，沒送出");
+      room = got.pick;
+    } else if (!await dialog({ title: `開始做：${what}`, pre: true, ok: "送出",
+      text: `送到 ${pre.targets.map(who).join("、")}。會以你的身分在那裡發這則：\n\n${pre.text}` })) return;
+    try {
+      const got = await api("POST", "/api/plan/start", { id, row: n || null, room });
+      toast(`已送出到 ${got.sent.map(x => x.room).join("、")}${got.notices.length ? "。" + got.notices.join(" ") : ""}`);
+    } catch (e) { toast("沒送出：" + e.message); }
+    raw = ""; await load();
+  }
   head();
   load();
   const tick = setInterval(load, 3000);                // 看板管理者在另一邊改，開著就看得到
-  return () => { gone = true; clearInterval(tick); };
+  return () => { gone = true; clearInterval(tick); closeMenu(); };
 }
 
 // ── OpenRouter key 總開關：切一次，所有專案一起換（頁面只看得到尾三碼）──────────
@@ -3086,7 +3267,7 @@ const TOUR_TOPICS = [
     { sel: () => document.querySelector(".dialog.accp") || document.querySelector("[data-loosecard]"), where: "（有建議等你決定、而且不屬於畫面上任何對話時，左邊最上面才會出現「等你決定 N」）", demo: { panel: "loose" }, title: "等你決定 N",
       text: "判斷層（本機的 acc 和判官）提出、但掛不到畫面上任何一個點的建議，例如過期的記憶條目、或不在畫面上的對話。點開逐則看原因和依據，每一則按「接受」或「拒絕」，決定後馬上執行。屬於某個成員的建議在那個成員的 acc 裡看。要本機小幫手開著才有。導覽不會按任何一顆。" },
     { sel: () => document.querySelector(".dialog.mep") || document.querySelector("[data-mecard]"), where: "（登入畫面後，左邊會有「個人」）", demo: { panel: "cal" }, title: "個人：行程與待辦", wide: true,
-      text: "導覽替你打開了「個人」，上面兩個分頁。<p><b>行程</b>：各房共用的行程表，卡上的「行程 N」是今天以後還有幾筆。每筆可以「刪除」；底下填日期、時間（可以不填）、行程名稱、備註，按「新增」。全域角色看得到全部；行程標了房間（<code>room cal add … --room R1</code>）的，那間房的成員開口時也看得到。</p><p><b>待辦</b>分兩層。<b>記事本</b>是你自己的草稿，打字停一下就自動存，只有你能改、全域角色看得到；停 30 秒沒再改，就交給看板管理者（預設維修，<code>room plan keeper resident</code> 換成常駐）整理。<b>看板</b>一個專案一張卡，卡上有狀態、相關房間和一列一列的內容；卡可以拖到想要的位置，點狀態換下一個，右上切成依狀態分欄、拖到別欄就改狀態。看板上不改文字，要改回記事本寫。房裡的成員只看得到跟自己房間有關的卡，回報自己那幾列的進度。</p>導覽不會新增、刪除或改動任何一筆。" },
+      text: "導覽替你打開了「個人」，上面兩個分頁。<p><b>行程</b>：各房共用的行程表，卡上的「行程 N」是今天以後還有幾筆。每筆可以「刪除」；底下填日期、時間（可以不填）、行程名稱、備註，按「新增」。全域角色看得到全部；行程標了房間（<code>room cal add … --room R1</code>）的，那間房的成員開口時也看得到。</p><p><b>待辦</b>分兩層。<b>記事本</b>是你自己的草稿，打字停一下就自動存，只有你能改、全域角色看得到；停 30 秒沒再改，就交給看板管理者（預設常駐，<code>room plan keeper maintainer</code> 換成維修）整理。<b>看板</b>一個專案一張卡，卡上有狀態、優先序、相關房間和一列一列的內容；卡可以拖到想要的位置，滾輪或右上的 −／＋ 放大縮小。點狀態、優先序換下一個（卡和每一列都可以），點房間標籤改連到哪間房；按「開始做」確認後，就以你的身分把整張卡或那一列送進它的房間、@ 負責人（沒有房間的送給看板管理者）。右上切成依狀態分欄，每欄照優先序排、拖到別欄就改狀態。看板上不改文字，要改回記事本寫。房裡的成員只看得到跟自己房間有關的卡，回報自己那幾列的進度。</p>導覽不會新增、刪除或改動任何一筆。" },
     { sel: "[data-keycard]", where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：切換",
       text: "卡上列出可用的每一把 key，只顯示名字和尾三碼（像「key1 …7c2」），亮著的是現在用的。點其中一把，會問「全部換成 keyN？」，確認後所有用到 OpenRouter key 的專案一起換；有服務要重啟的，沒人在用才重啟，有人在用就等，每 5 分鐘再試。" },
     { sel: "[data-keycard]", where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：清單與警告",
