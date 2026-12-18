@@ -202,6 +202,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .win .rz[data-dir="nw"] { top: -5px; left: -5px; cursor: nwse-resize; } .win .rz[data-dir="se"] { bottom: -5px; right: -5px; cursor: nwse-resize; }
 .win header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: move;
   user-select: none; }
+.win header .wtools { display: contents; }
+.win header .wtools button { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: currentColor; }
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
 .win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
@@ -1044,6 +1046,7 @@ async function openWin(roomId) {
   const log = el("div", { class: "log" }), notes = el("div", { class: "notes", style: "display:none" });
   const win = el("div", { class: "win", "data-win": roomId, style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
     el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
+      el("span", { class: "wtools" }),
       el("button", { text: "搜尋", title: "搜尋這間房的對話", on: { click: () => openFind(roomId) } }),
       el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
       el("button", { text: "資料夾", title: "用檔案管理員打開這間房的資料夾（附件、成員放的檔）", on: { click: () => openFolder(roomId) } }),
@@ -1053,7 +1056,7 @@ async function openWin(roomId) {
   dragWin(win, roomId);
   const g0 = winGeo(roomId); if (g0) placeWin(win, g0);
   const w = S.wins[roomId] = { el: win, log, notes, last: 0, first: 1, lit: noteText(r) };
-  fillNotes(roomId);
+  fillNotes(roomId); fillWinTools(roomId);
   w.layer = pushLayer(() => closeWin(roomId));
   // 先拿最新的一頁。剛開窗就搜尋或輪詢時，共用這次載入。
   w.initial = api("GET", `/api/rooms/${roomId}/history`, { before: 1e9, limit: 150 }).catch(e => { toast(e.message); return null; });
@@ -1130,8 +1133,20 @@ function closeWin(roomId) {
   S.layers = S.layers.filter(l => l.id !== w.layer);
   render();
 }
+// 對話視窗標題列：這間房接上的工具，點了開窄窗（專屬管道房不在地圖上，只能從這裡看到接了什麼）
+function fillWinTools(roomId) {
+  const w = S.wins[roomId]; if (!w) return;
+  const mine = ((S.ov && S.ov.tools) || []).filter(t => (t.rooms || []).includes(roomId));
+  const key = mine.map(t => t.id + t.name + t.category).join("|");
+  if (key === w.toolKey) return;
+  w.toolKey = key;
+  w.el.querySelector(".wtools").replaceChildren(...mine.map(t => el("button", {
+    text: `◆ ${t.name}`, "data-win-tool": t.id, style: `color:${TOOL_COLOR[t.category] || "var(--accent)"}`,
+    title: `${t.name}（接在這間房的工具）\n${t.note || t.url}\n點一下打開`, on: { click: () => openToolPane(t) } })));
+}
 async function refreshWin(roomId) {
   const w = S.wins[roomId]; if (!w) return;
+  fillWinTools(roomId);
   const r = S.ov && S.ov.rooms.find(x => x.room_id === roomId), lit = r ? noteText(r) : "";
   if (lit !== w.lit) { w.lit = lit; fillNotes(roomId); }      // 提醒自己關掉（之後送到了）或多了一條：上面那塊跟著變
   if (w.initial) await w.initial;

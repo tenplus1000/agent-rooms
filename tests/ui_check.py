@@ -709,6 +709,15 @@ try:
     desk = call("POST", "/api/desk", session="m")["room_id"]
     linked = next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])
     check("拖到職位按鈕接到他的專屬管道房", desk in linked["rooms"] and not linked.get("pos"))
+    js(f"openWin('{desk}')"); settle(1.2)
+    wb = f'.win[data-win="{desk}"] [data-win-tool="{kit["id"]}"]'
+    check("對話視窗右上角有接上的工具", bool(js(f"!!document.querySelector('{wb}')")))
+    js(f"document.querySelector('{wb}').click()"); settle(1)
+    check("點視窗上的工具開窄窗", js("getComputedStyle(document.getElementById('toolpane')).display") == "flex")
+    key("Escape"); settle(0.4)
+    call("POST", "/api/tools/link", id=kit["id"], room_id=desk, on=0); sync(); settle(0.8)
+    check("拿掉之後視窗上的工具也不見", not js(f"!!document.querySelector('{wb}')"))
+    js(f"closeWin('{desk}')"); settle(0.5)
     # 丟在空地：留在那裡；再拖回右邊：回去排隊
     bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
     drag((bx, by), (700, 820)); settle(1.2)
@@ -1020,8 +1029,8 @@ try:
             break
         js(f"openWin({json.dumps(r1)})"); settle(1)
     winbox = lambda: js("(() => { const b = document.querySelector('.win').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()")
-    h0 = js("(() => { const b = document.querySelector('.win header').getBoundingClientRect(); return [b.left, b.top]; })()")
-    hx, hy = h0[0] + 150, h0[1] + 12
+    h0 = js("(() => { const b = document.querySelector('.win header .t').getBoundingClientRect(); return [b.left, b.top]; })()")
+    hx, hy = h0[0] + 20, h0[1] + 8                 # 按在標題字上：標題列右邊是按鈕（工具、搜尋…），按鈕不拖視窗
     drag((hx, hy), (hx + 60, 12))
     check("視窗拖到最上面（在頂列上面）停得住", winbox()[1] <= 1 and winbox()[1] < js("document.getElementById('top').offsetHeight"))
     check("標題列沒有離開畫面", js("document.querySelector('.win header').getBoundingClientRect().top >= 0"))
