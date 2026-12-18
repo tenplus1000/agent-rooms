@@ -76,7 +76,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .hid-h { color: var(--dim); font-size: 12px; margin: 8px 4px 2px; }
 .split { display: inline-flex; }
 .split > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.split > .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 0 6px; }
+.split > .split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding: 0 6px; position: relative; }
+.split > button:hover, .split > button:focus-visible { position: relative; z-index: 1; }   /* 分隔線兩顆共用：滑到哪顆、哪顆的整圈框浮上來 */
 .hid-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 36px; }
 .menu-pop { width: min(300px, calc(100vw - 16px)); }
 .menu-pop button { display: block; width: 100%; text-align: left; margin: 0 0 4px; }
@@ -250,7 +251,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 .pop .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .openacct { display: inline-flex; }
 .openacct > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.openacct > button.acctarrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 6px; }
+.openacct > button.acctarrow { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding: 0 6px; }
+.openacct > button:hover, .openacct > button:focus, .openacct > button.on { position: relative; z-index: 1; }
 .acctmenu { position: fixed; z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px;
   box-shadow: 0 8px 28px rgba(0,0,0,.5); display: flex; flex-direction: column; min-width: 120px; }
 .acctmenu .hint { color: var(--dim); font-size: 12px; padding: 4px 8px; }
