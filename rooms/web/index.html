@@ -247,7 +247,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #suggest div span { color: var(--dim); font-size: 11px; }
 #suggest div { padding: 5px 10px; cursor: pointer; }
 #suggest div.on, #suggest div:hover { background: var(--panel2); color: var(--accent); }
-#toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
+#toast { pointer-events: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
   padding: 6px 12px; border-radius: 8px; z-index: 60; display: none; }
 @media (max-width: 700px) {
   #top { gap: 6px; padding: 0 8px; flex-wrap: wrap; }
@@ -1042,7 +1042,7 @@ async function openWin(roomId) {
   if (!r) return toast("找不到這間房：" + roomId);
   const n = Object.keys(S.wins).length;
   const log = el("div", { class: "log" }), notes = el("div", { class: "notes", style: "display:none" });
-  const win = el("div", { class: "win", style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
+  const win = el("div", { class: "win", "data-win": roomId, style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
     el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
       el("button", { text: "搜尋", title: "搜尋這間房的對話", on: { click: () => openFind(roomId) } }),
       el("button", { text: "白板", on: { click: () => showBoard(roomId) } }),
@@ -2116,7 +2116,7 @@ function drawTools() {
   const dock = $("tooldock"); dock.replaceChildren();
   const tools = (S.ov && S.ov.tools) || [];
   let y = topH() + 14;
-  const bottom = innerHeight - 110;
+  const bottom = innerHeight - $("bar").offsetHeight - 60;          // 小球整顆都在底下輸入列上面，不然被蓋住就點不到、拿不回來
   for (const [kind, label] of Object.entries(toolKinds())) {
     const mine = tools.filter(t => t.category === kind);
     const free = mine.filter(t => !t.pos);
@@ -2159,13 +2159,15 @@ function startToolDrag(e, t, ball) {
     if (!moved) return toolMenu(t, ev.clientX, ev.clientY, ball);
     S.dragging = false;
     ball.style.visibility = "hidden";
-    const cube = document.elementsFromPoint(ev.clientX, ev.clientY).map(n => n.closest && n.closest("[data-room]")).find(Boolean);
+    const rid = await toolDropRoom(ev.clientX, ev.clientY);
     ball.style.visibility = "";
     try {
-      if (cube) {
-        const rid = cube.getAttribute("data-room");
+      if (rid) {
         await api("POST", "/api/tools/link", { id: t.id, room_id: rid, on: 1 });
         toast(`${t.name} 接到 ${rid}`);
+        if (t.pos) await api("POST", "/api/tools", { id: t.id, pos: t.pos });   // 接上之後小球回到原本的位置
+      } else if (ev.clientX > innerWidth - 90) {
+        await api("POST", "/api/tools", { id: t.id, pos: null });             // 拖回右側欄：回去排隊
       } else {
         await api("POST", "/api/tools", { id: t.id, pos: [ball.offsetLeft, ball.offsetTop] });
       }
@@ -2174,9 +2176,22 @@ function startToolDrag(e, t, ball) {
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
+// 小球放下的地方是哪間房：地圖上的房間、某間房的對話視窗、或頂端職位按鈕（接到那個人的專屬管道房，地圖上沒有它）
+async function toolDropRoom(x, y) {
+  const hits = document.elementsFromPoint(x, y);
+  for (const n of hits) {
+    if (!n.closest) continue;
+    const cube = n.closest("[data-room]"); if (cube) return cube.getAttribute("data-room");
+    const win = n.closest("[data-win]"); if (win) return win.getAttribute("data-win");
+    const chip = n.closest(".gchip[data-global]");
+    if (chip && !chip.getAttribute("data-global").startsWith("role:")) return deskRoom(chip.getAttribute("data-global"));
+  }
+  return null;
+}
 function toolMenu(t, x, y, ball) {
   const up = S.toolUp[t.id];
-  const rooms_ = rooms();
+  const desks = globals().map(g => S.ov.rooms.find(r => r.desk === g.sid)).filter(Boolean);
+  const rooms_ = [...rooms(), ...desks];
   const pop = el("div", { class: "pop", style: `left:${Math.min(x, innerWidth - 280)}px;top:${Math.min(y, innerHeight - 320)}px` },
     el("div", { class: "name", text: `${t.name}（${toolKinds()[t.category] || t.category}）` }),
     el("div", { class: "sub", text: `${t.url}${t.repo ? "\n" + t.repo : ""}${up === false ? "\n沒在跑" : ""}` }),
@@ -2187,6 +2202,7 @@ function toolMenu(t, x, y, ball) {
       up === false && t.start && S.local ? el("button", { text: "啟動", on: { click: () => { closeTop(); startTool(t); } } }) : null,
       up && t.start && S.local ? el("button", { text: "重開", on: { click: () => { closeTop(); startTool(t, "restart"); } } }) : null,
       up && t.start && S.local ? el("button", { text: "停止", on: { click: () => { closeTop(); stopTool(t); } } }) : null,
+      t.pos ? el("button", { text: "放回右側欄", on: { click: () => { closeTop(); act(api("POST", "/api/tools", { id: t.id, pos: null }), `${t.name} 放回右側欄`); } } }) : null,
       el("button", { text: "改", on: { click: () => { closeTop(); toolForm(t); } } }),
       el("button", { text: "刪", class: "danger", on: { click: async () => { closeTop();
         if (await dialog({ title: `刪掉 ${t.name}？`, text: "只是從房間拿掉登記，工具本身不受影響。", ok: "刪", danger: true }))
@@ -2194,7 +2210,8 @@ function toolMenu(t, x, y, ball) {
     el("div", { class: "sub", text: "接到房間（再點一次拿掉）：", style: "margin-top:8px" }),
     el("div", { class: "acts" }, ...rooms_.map(r => {
       const on = (t.rooms || []).includes(r.room_id);
-      return el("button", { text: (on ? "✓ " : "") + r.room_id, title: r.name, on: { click: () => { closeTop();
+      const holder = r.desk && globals().find(g => g.sid === r.desk);       // 職位的專屬管道房：用職位的叫法標
+      return el("button", { text: (on ? "✓ " : "") + (holder ? callOf(holder) : r.room_id), title: r.name, on: { click: () => { closeTop();
         act(api("POST", "/api/tools/link", { id: t.id, room_id: r.room_id, on: on ? 0 : 1 }), on ? `${t.name} 從 ${r.room_id} 拿掉` : `${t.name} 接到 ${r.room_id}`); } } });
     })));
   pop.querySelector(".sub").style.whiteSpace = "pre-wrap";

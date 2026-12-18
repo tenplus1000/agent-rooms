@@ -703,6 +703,20 @@ try:
     check("拖到房間上就接上", linked == [r1])
     check("房間底下列出接上的工具", js(f"!!document.querySelector('[data-room-tool=\"{kit['id']}\"]')"))
     check("房裡記一筆接上工具", any(e["type"] == "tool_linked" for e in call("GET", f"/api/rooms/{r1}/history", before=10**9)))
+    # 拖到頂端職位按鈕：接到那個人的專屬管道房（地圖上沒有那間）
+    bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
+    drag((bx, by), center('.gchip[data-role="maintainer"]')); settle(1.5)
+    desk = call("POST", "/api/desk", session="m")["room_id"]
+    linked = next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])
+    check("拖到職位按鈕接到他的專屬管道房", desk in linked["rooms"] and not linked.get("pos"))
+    # 丟在空地：留在那裡；再拖回右邊：回去排隊
+    bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
+    drag((bx, by), (700, 820)); settle(1.2)
+    check("丟在空地記住位置", bool(next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"]).get("pos")))
+    bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
+    drag((bx, by), (js("innerWidth") - 30, by)); settle(1.2)
+    check("拖回右側欄就回去排隊", not next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"]).get("pos")
+          and js(f"document.querySelector('[data-tool=\"{kit['id']}\"]').getBoundingClientRect().left") > js("innerWidth") - 120)
     click(*center('.tool-ball[title="加一個本機工具"] .orb')); settle(0.6)
     check("加工具照分類先填模板", "8772" in (js("document.querySelectorAll('.dialog input')[1].value") or ""))
     js("const i = document.querySelectorAll('.dialog input'); i[0].value = '測試助手'; [...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.5)
