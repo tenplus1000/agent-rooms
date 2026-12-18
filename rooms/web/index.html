@@ -838,7 +838,8 @@ function floatSpot(chip) {
   }
   // 畫面擠滿了：不疊在別的房間上，把地圖往右推開，在左邊騰出一塊放它；收起時推回來
   const k = 0.85, w = FLOAT.w * k, h = FLOAT.h * k;
-  const x = stage.left + gap, y = Math.max(stage.top, bar.bottom) + gap;
+  const side = Math.max(0, ...[...document.querySelectorAll("#quota > *")].map(n => n.getBoundingClientRect().right));
+  const x = Math.max(stage.left, side) + gap, y = Math.max(stage.top, bar.bottom) + gap;   // 左邊額度欄的右邊
   const band = [...document.querySelectorAll("#svg [data-room]")].map(n => n.getBoundingClientRect())
     .filter(b => b.width && b.top < y + h + gap && b.bottom > y - gap);
   const push = band.length ? Math.max(0, x + w + gap - Math.min(...band.map(b => b.left))) : 0;
