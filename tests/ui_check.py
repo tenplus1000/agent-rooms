@@ -709,6 +709,26 @@ try:
     check("拖到房間上就接上", linked == [r1])
     check("房間底下列出接上的工具", js(f"!!document.querySelector('[data-room-tool=\"{kit['id']}\"]')"))
     check("房裡記一筆接上工具", any(e["type"] == "tool_linked" for e in call("GET", f"/api/rooms/{r1}/history", before=10**9)))
+    # 工具一多：右側欄可以上下捲，「＋ 加工具」不蓋住任何一顆
+    many = [call("POST", "/api/tools", name=f"多{i}", category="dashboard", url=BASE + "/")["id"] for i in range(12)]
+    sync(); settle(0.6)
+    check("工具多了右側欄可以捲", js("(() => { const c = document.querySelector('.tool-col'); return c.scrollHeight > c.clientHeight + 20; })()"))
+    js("document.querySelector('.tool-col').scrollTop = 0"); settle(0.2)
+    bx, by = center(f'[data-tool="{many[0]}"] .orb')
+    mouse("mouseMoved", bx, by); ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=bx, y=by, deltaX=0, deltaY=400); settle(0.4)
+    check("在小球上滾滾輪就捲這一欄", js("document.querySelector('.tool-col').scrollTop") > 50)
+    js("document.querySelector('.tool-col').scrollTop = 1e6"); settle(0.3)
+    check("捲到底看得到最後一顆，在輸入列上面", js(f"""(() => {{ const b = document.querySelector('[data-tool="{many[-1]}"]').getBoundingClientRect();
+        return b.bottom <= document.getElementById('bar').getBoundingClientRect().top && b.top >= 0; }})()"""))
+    check("加工具不蓋住任何一顆小球", js("""(() => { const a = document.querySelector('#tooldock > .tool-ball:not([data-tool])').getBoundingClientRect();
+        const col = document.querySelector('.tool-col').getBoundingClientRect();
+        return [...document.querySelectorAll('.tool-col .tool-ball')].every(b => { const r = b.getBoundingClientRect();
+          const shown = Math.min(r.bottom, col.bottom) - Math.max(r.top, col.top) > 0; return !shown || r.bottom <= a.top || r.top >= a.bottom; }); })()"""))
+    sync(); settle(0.6)
+    check("重畫後還停在捲到的地方", js("document.querySelector('.tool-col').scrollTop") > 50)
+    for tid in many:
+        call("POST", "/api/tools/delete", id=tid)
+    sync(); settle(0.5)
     # 拖到頂端職位按鈕：接到那個人的專屬管道房（地圖上沒有那間）
     bx, by = center(f'[data-tool="{kit["id"]}"] .orb')
     drag((bx, by), center('.gchip[data-role="maintainer"]')); settle(1.5)
