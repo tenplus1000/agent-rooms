@@ -564,7 +564,7 @@ class Core:
                 tid = f"K{self.state['seq']['tool']}"
                 tools[tid] = {"id": tid, "rooms": []}
             tool = tools[tid]
-            for key in ("name", "category", "url", "repo", "start", "note"):
+            for key in ("name", "category", "url", "repo", "start", "note", "data"):
                 if key in data:
                     tool[key] = str(data[key] or "").strip()
             if "pos" in data:

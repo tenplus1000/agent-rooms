@@ -2300,7 +2300,8 @@ function toolForm(t) {
   let kind = t ? t.category : "assistant";
   const f = {};
   const fields = [["name", "名字"], ["url", "網址（http://127.0.0.1:埠/）"], ["repo", "repo 資料夾（看程式圖、在這裡啟動）"],
-                  ["start", "啟動指令（在 repo 裡跑，沒有就留空）"], ["note", "說明（給房裡的人看）"]];
+                  ["start", "啟動指令（在 repo 裡跑，沒有就留空）"], ["note", "說明：裡面有什麼（房裡的人和 agent 都看得到）"],
+                  ["data", "agent 怎麼讀資料（一行指令或資料網址，例如 curl -s http://127.0.0.1:8792/api/data；沒有就留空）"]];
   const box = el("div", { class: "dialog wide" }, el("h3", { text: t ? `改 ${t.name}` : "加一個本機工具" }));
   const seg = el("div", { class: "seg" });
   const fill = () => {

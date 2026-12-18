@@ -357,6 +357,8 @@ def hook():
             parts.append((CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL))
         if full and calendar_text(overview):
             parts.append(calendar_text(overview))
+        if full and tools_text(overview, [room["room_id"]]):
+            parts.append(tools_text(overview, [room["room_id"]]))
         if lines:
             parts.append("房間的新訊息：\n" + "\n".join(lines))
         if not parts or (not full and not lines):
@@ -446,11 +448,27 @@ def global_hook(session, event_name, full, overview):
         parts.append(summary_of(overview))
         if calendar_text(overview):
             parts.append(calendar_text(overview))
+        if desk and tools_text(overview, [desk]):
+            parts.append(tools_text(overview, [desk]))
     if lines:
         parts.append("找你的訊息：\n" + "\n".join(lines))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                              "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
     _ack_shown(session, got)
+
+
+def tools_text(overview, room_ids):
+    """這間房接上的本機工具，一個一行：名字、裡面有什麼、agent 怎麼讀。每一輪都帶，讓它知道手邊有哪些資料；
+    什麼時候用由它看工作內容自己判斷。網頁給人看，agent 要的是讀資料的方式，沒登記讀法的就只列網址。"""
+    rows = []
+    for t in (overview or {}).get("tools", []):
+        if not set(t.get("rooms") or []) & set(room_ids):
+            continue
+        how = f"讀資料：`{t['data']}`" if t.get("data") else f"網頁 {t.get('url', '')}（沒有登記資料讀法）"
+        rows.append(f"- {t['name']}（{t['id']}）：{t.get('note') or '沒有說明'}｜{how}")
+    if not rows:
+        return ""
+    return "這間房接上的本機工具（工作用得到裡面的資料就去讀；`tools --map <代號>` 看程式圖）：\n" + "\n".join(rows)
 
 
 def calendar_text(overview):

@@ -107,6 +107,9 @@ class CoreTest(unittest.TestCase):
         other = self.other_room()
         self.core.link_tool(USER, kit["id"], self.room)
         self.assertEqual([t["name"] for t in self.core.room_tools("s-claude", self.room)], ["儀表板"])
+        # agent 怎麼讀資料：登記時一起存，房裡的人用 room tools 拿得到
+        self.core.set_tool(USER, {"id": kit["id"], "data": "curl -s http://127.0.0.1:8790/api/data"})
+        self.assertEqual(self.core.room_tools("s-claude", self.room)[0]["data"], "curl -s http://127.0.0.1:8790/api/data")
         self.assertEqual(self.core.room_tools("s-cx1", other), [])
         self.assertTrue(any(e["type"] == "tool_linked" and not e.get("wake") for e in self.core.history(USER, self.room)))
         moved = self.core.set_tool(USER, {"id": kit["id"], "pos": [10, 20]})

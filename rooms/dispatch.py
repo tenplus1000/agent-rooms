@@ -381,14 +381,16 @@ def user_active(session, last_sent):
 
 def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
-    from rooms.cli import CODEX_RULES as RULES, line_for, maintainer_line
+    from rooms.cli import CODEX_RULES as RULES, line_for, maintainer_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
+    overview = call("GET", "/api/overview")
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
-                         maintainer_line=maintainer_line(call("GET", "/api/overview")))
+                         maintainer_line=maintainer_line(overview))
+    tools = tools_text(overview, [room["room_id"]])
     lines = [line_for(e, room["name"], session) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
-    return REOPEN_MARK + rules + "\n\n房間的新訊息：\n" + "\n".join(lines)
+    return REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + "\n\n房間的新訊息：\n" + "\n".join(lines)
 
 
 class Worker(threading.Thread):
@@ -1320,14 +1322,16 @@ class HeadlessClaudeWorker(Worker):
 
 def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
-    from rooms.cli import RULES, line_for, maintainer_line
+    from rooms.cli import RULES, line_for, maintainer_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
+    overview = call("GET", "/api/overview")
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
-                         room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(call("GET", "/api/overview")))
+                         room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview))
+    tools = tools_text(overview, [room["room_id"]])
     lines = [line_for(e, room["name"], session) for e in events]
     return (rules + "\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。"
-            "\n\n房間的新訊息：\n" + "\n".join(lines))
+            + (f"\n\n{tools}" if tools else "") + "\n\n房間的新訊息：\n" + "\n".join(lines))
 
 
 HINT_EVERY = 120          # 每隔幾秒看一次有沒有新下線、還沒判過的對話
