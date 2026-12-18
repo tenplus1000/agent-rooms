@@ -712,6 +712,7 @@ try:
     js(f"openWin('{desk}')"); settle(1.2)
     wb = f'.win[data-win="{desk}"] [data-win-tool="{kit["id"]}"]'
     check("對話視窗右上角有接上的工具", bool(js(f"!!document.querySelector('{wb}')")))
+    check("搜尋、白板、資料夾都是圖示", js(f"[...document.querySelectorAll('.win[data-win=\"{desk}\"] header button.ico')].map(b => b.dataset.act + (b.querySelector('svg path, svg circle') ? '' : '沒圖')).join()") == "find,board,folder")
     check("視窗窄時工具只剩顏色點", js(f"getComputedStyle(document.querySelector('{wb} .nm')).display") == "none"
           and "測試儀表板" in js(f"document.querySelector('{wb}').title"))
     js(f"document.querySelector('.win[data-win=\"{desk}\"]').style.width = '900px'"); settle(0.3)

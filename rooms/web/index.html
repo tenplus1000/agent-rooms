@@ -1056,7 +1056,7 @@ async function openWin(roomId) {
       el("span", { class: "wtools" }),
       el("button", { class: "ico", "data-act": "find", title: "搜尋這間房的對話", "aria-label": "搜尋", on: { click: () => openFind(roomId) } }, icon("find")),
       el("button", { class: "ico", "data-act": "board", title: "白板", "aria-label": "白板", on: { click: () => showBoard(roomId) } }, icon("board")),
-      el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }),
+      el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
     notes, log, winForm(roomId));
   document.body.append(win);
