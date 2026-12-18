@@ -219,6 +219,20 @@ def repair(path):
     return put, len(lines) - len(keep)
 
 
+def repair_pending(is_open, find, log=print):
+    """還有備份沒放回、而且現在沒程式開著的對話：修回去（舊版刪過帳號紀錄的，關掉後自動補）。find(session) 回對話檔路徑。"""
+    got = 0
+    for b in glob.glob(os.path.join(STATE_DIR, "owner-strip", "*.removed.json")):
+        session = os.path.basename(b).split(".jsonl.")[0]
+        path = find(session)
+        if not path or not os.path.exists(b) or is_open(session):
+            continue
+        put, drop = repair(path)
+        got += 1
+        log("放回帳號紀錄", os.path.basename(path), put, "行", f"、拿掉空白 RC 連線 {drop} 行" if drop else "")
+    return got
+
+
 # bridge-session 行也是「開過 Remote Control」的唯一痕跡：轉送程式重開視窗時照它決定要不要帶
 # --remote-control。拿掉之前先把對話 id 記進這份清單，清單不隨備份過期刪掉。
 RC_FILE = "remote-control-sessions.json"

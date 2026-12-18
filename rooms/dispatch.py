@@ -1633,8 +1633,9 @@ def records_loop():
     while True:
         try:
             claude_records.strip_all(claude_homes(), is_open, log=lambda *a: log(*a))
+            claude_records.repair_pending(is_open, lambda s: (claude_transcript_path(s) or [None])[0], log=lambda *a: log(*a))
         except Exception as error:
-            log("清帳號擁有者紀錄失敗", error)
+            log("帳號擁有者紀錄處理失敗", error)
         try:
             claude_records.clear_codex_creators(ACCOUNTS, log=lambda *a: log(*a))
             claude_records.strip_codex_meta(ACCOUNTS, log=lambda *a: log(*a))

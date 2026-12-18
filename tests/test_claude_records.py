@@ -261,3 +261,25 @@ class RepairTest(unittest.TestCase):
         self.assertIn("session-owner", text)
         self.assertIn("cse_1", text)
         self.assertNotIn("cse_2", text)
+
+
+class RepairPendingTest(unittest.TestCase):
+    def test_closed_conversations_with_backups_are_repaired_once_open_ones_wait(self):
+        tmp = tempfile.mkdtemp()
+        paths = {}
+        for sid in ("s1", "s2"):
+            paths[sid] = os.path.join(tmp, sid + ".jsonl")
+            with open(paths[sid], "w") as fh:
+                fh.write(TALK + OWNER.replace("s1", sid) + TALK)
+            old = time.time() - 3600
+            os.utime(paths[sid], (old, old))
+        with mock.patch.object(cr, "STATE_DIR", os.path.join(tmp, "state")), \
+                mock.patch.dict(os.environ, {"ROOMS_CLEAR_SESSION_OWNER": "1"}):
+            for sid in paths:
+                cr.strip_file(paths[sid], lambda s: False)
+            self.assertEqual(cr.repair_pending(lambda s: s == "s2", paths.get, log=lambda *a: None), 1)
+            self.assertIn("session-owner", open(paths["s1"]).read())
+            self.assertNotIn("session-owner", open(paths["s2"]).read())
+            self.assertEqual(cr.repair_pending(lambda s: False, paths.get, log=lambda *a: None), 1)
+            self.assertEqual(cr.repair_pending(lambda s: False, paths.get, log=lambda *a: None), 0)
+        self.assertIn("session-owner", open(paths["s2"]).read())
