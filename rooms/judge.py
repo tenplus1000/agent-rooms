@@ -121,6 +121,42 @@ RIGHTS = "這則訊息是不是在作業事實之外，另外加上法律上的�
 RIGHTS_THRESHOLD = 0.6
 
 
+# 送到雲端成員的訊息是不是在等它回話（沒回才提醒找它的人）。12-19 配對驗證 12 組全對：
+# 問句／要回報／要確認有沒有標錯 ≥ 0.92；通知、確認好了、道謝、換主持通知 ≤ 0.20。
+REPLY = ("這則訊息是不是在等「{x}」回話：問它問題、要它回報結果、要它確認或做完說一聲？"
+         "只是通知它、告訴它結果或確認事情好了、道謝、轉告、不需要它開口的，不算。")
+
+
+def expects_reply(log_path, speaker, text, x):
+    """回 (機率, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
+    state = f"剛剛「{speaker}」在工作房間裡對 AI 成員「{x}」發了這則訊息：\n「{text}」"
+    questions = {"reply": {"type": "noul", "instructions": REPLY.format(x=x)}}
+    model = os.environ.get("ROOMS_JUDGE_MODEL", "").strip() or MODEL
+    row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": "expects_reply",
+           "requested_model": model, "state": state, "questions": questions}
+    started = time.time()
+    prob, error = None, None
+    try:
+        headers = {"Content-Type": "application/json"}
+        if _key() and "openrouter.ai" in _url():
+            headers["Authorization"] = f"Bearer {_key()}"
+        req = urllib.request.Request(_url(), data=request_body(model, state, questions), method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+            got = json.loads(resp.read().decode("utf-8"))
+        prob = float(got["answers"]["reply"]["noul"])
+        row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
+    except Exception as exc:          # 叫不到：呼叫的一方照舊提醒
+        error = f"{type(exc).__name__}: {exc}"
+        row["error"] = error
+    row["elapsed"] = round(time.time() - started, 2)
+    try:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return prob, error
+
+
 def rights(log_path, speaker, text):
     """回 (機率, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
     state = f"剛剛「{speaker}」在工作房間裡發了這則訊息，要給其他 AI 成員或使用者看：\n「{text}」"

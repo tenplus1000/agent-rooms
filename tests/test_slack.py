@@ -255,6 +255,18 @@ class SlackMemberTest(unittest.TestCase):
         self.assertNotIn("--said-at", args[2])
         self.assertIn("--quote", args[2])
 
+    def test_only_messages_asking_it_can_raise_no_reply(self):
+        """換主持這類通知、沒 @ 它的，送過去沒回也不提醒；@ 它的發言判官叫不到（測試裡關著）就照舊提醒。"""
+        self.core.post("s-a", self.room, "@小點 存好了嗎？")
+        asked = [e for e in self.core.history(USER, self.room) if e["type"] == "post"][-1]
+        self.assertTrue(self.core.expects_reply("dots-x", self.room, asked["seq"])["expects"])
+        self.core.set_owner(USER, self.room, "dots-x")
+        note = [e for e in self.core.history(USER, self.room) if e["type"] != "post"][-1]
+        self.assertFalse(self.core.expects_reply("dots-x", self.room, note["seq"])["expects"])
+        self.core.post("s-a", self.room, "跟大家說一聲，我先下線")
+        other = [e for e in self.core.history(USER, self.room) if e["type"] == "post"][-1]
+        self.assertFalse(self.core.expects_reply("dots-x", self.room, other["seq"])["expects"])
+
     def test_said_with_bad_json_is_told_back(self):
         self.reply("/room said 這不是 JSON")
         self.assertIn("要接 JSON", self.fake.posts[-1][1])

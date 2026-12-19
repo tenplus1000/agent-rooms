@@ -957,6 +957,20 @@ class Core:
             self._require_see(actor, room_id)
             return self._room_view(room_id)
 
+    def expects_reply(self, actor, room_id, seq):
+        """送到它那邊的這則，是不是在等它回話（轉送程式用：沒回才提醒找它的人）。
+        只有 @ 了它的發言才可能是；系統通知（換主持之類）不是。@ 了它的再問判官，叫不到就當作是（照舊提醒）。"""
+        hit = next((e for e in self.history(actor, room_id, since=int(seq) - 1, limit=5) if e.get("seq") == int(seq)), None)
+        if not hit or hit.get("type") != "post" or actor not in (hit.get("mentions") or ()):
+            return {"expects": False, "why": "not_asked"}
+        if not judge.enabled():
+            return {"expects": True, "why": "no_judge"}
+        prob, error = judge.expects_reply(str(self.data / "judge.jsonl"), hit.get("from_name") or self.name_of(hit.get("from")),
+                                          hit.get("text", ""), self.name_of(actor))
+        if prob is None:
+            return {"expects": True, "why": "judge_error", "error": error}
+        return {"expects": prob >= judge.THRESHOLD, "prob": round(prob, 2)}
+
     def history(self, actor, room_id, since=0, limit=200, before=None):
         """這間房的事件。後進房的人一樣看得到全部，一次最多 limit 筆（大家同一個上限）。
         沒給 since：最新的 limit 筆（看紀錄的人要的是最近發生什麼）。since：這一則之後的（接著往下讀）。

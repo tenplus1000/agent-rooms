@@ -269,6 +269,8 @@ def make_handler(core, remote=False):
                                             rooms=a.get("rooms") or ())
             if method == "GET" and path == "/api/deliveries":
                 return core.deliveries(int(a.get("limit", 200)))
+            if path == "/api/expects_reply" and method == "POST":
+                return core.expects_reply(actor, a["room_id"], a["seq"])
             if path == "/api/turns" and method == "POST":
                 return core.turn_put(actor, a.get("text", ""), a.get("said_at", ""), a.get("msg_id", ""), a.get("who", "user"),
                                      relay="" if remote else str(a.get("relay") or ""))   # 代送只有本機的轉送程式能說

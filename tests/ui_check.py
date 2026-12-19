@@ -403,6 +403,36 @@ try:
     drag(lab, (lab[0] - 60, lab[1] + 30))
     check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 + 60) < 2 and js("!!store.get('deskFloat:resident', null)")
           and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
+    # 拖過的位置：收起後地圖移到讓某間房落在那個位置，再打開不能沿用（會擋房），改放空處；記著的位置不被改掉
+    float_hits = """(() => { const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
+        return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
+          return b.width && f.left < b.right && f.right > b.left && f.top < b.bottom && f.bottom > b.top; }).length; })()"""
+    view0 = js("JSON.stringify(S.view)")
+    kept = js("store.get('deskFloat:resident', null)")
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
+        S.view.x += {kept[0]} + 60 - b.left; S.view.y += {kept[1]} + 60 - b.top; applyView(); }})()"""); settle(0.5)
+    check("（重現）收起後地圖把房移到拖過的位置：那裡現在會擋房", js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
+            return {kept[0]} < b.right && {kept[0]} + 290 > b.left && {kept[1]} < b.bottom && {kept[1]} + 330 > b.top; }})()"""))
+    click(*center('#outside [data-global="r"]')); settle(0.8)
+    check("拖過→收起→地圖變化後再打開：不沿用會擋房的位置，浮出的房不擋房", js(float_hits) == 0)
+    check("改放空處時記著的拖過位置不被改掉", js("store.get('deskFloat:resident', null)") == kept)
+    shot("收起再開不擋房")
+    # 打開時拖地圖：把一間房平移到浮出的房底下，放手後浮出的房自己挪到空處
+    start = js("""(() => { const s = document.getElementById('stage').getBoundingClientRect();
+        for (let y = s.top + 20; y < s.bottom - 20; y += 12) for (let x = s.left + 20; x < s.right - 20; x += 12) {
+          const t = document.elementFromPoint(x, y);
+          if (t && (t.id === 'stage' || t.id === 'svg' || t.id === 'world')) return [x, y]; } return null; })()""")
+    delta = js(f"""(() => {{ const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
+        const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
+        return [f.left + f.width / 2 - (b.left + b.width / 2), f.top + f.height / 2 - (b.top + b.height / 2)]; }})()""")
+    x_before = js("[S.floatAt.x, S.floatAt.y]")
+    drag(start, (start[0] + delta[0], start[1] + delta[1])); settle(0.8)
+    check("（重現）拖地圖真的動了地圖、讓房落到浮出的房原本的位置", js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
+        const [x, y] = {x_before}; return x < b.right && x + 290 * S.floatAt.k > b.left && y < b.bottom && y + 330 * S.floatAt.k > b.top; }})()"""))
+    check("打開時拖地圖讓房擋到浮出的房：浮出的房自己挪到不擋房的空處", js(float_hits) == 0)
+    shot("拖地圖後虛線房讓開")
+    js(f"S.view = {view0}; applyView()"); settle(0.5)
     js("store.set('deskFloat:resident', null)")
     js("document.querySelector('#roombar [data-perms=\"resident\"]').click()"); settle(0.5)
     items = js("[...document.querySelectorAll('.menu-pop button')].map(b => b.textContent)") or []

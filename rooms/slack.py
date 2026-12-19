@@ -287,8 +287,13 @@ class SlackWorker(dispatch.Worker):
             if not got["ts"]:
                 self.fail("uncertain", f"#{event['seq']} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", [event])
                 continue
+            try:      # 不是在等它回話的（通知、確認好了、換主持…）沒回也不提醒；問不到就照舊提醒
+                quiet = not call("POST", "/api/expects_reply", room_id=room_id, seq=event["seq"],
+                                 **{"as": self.session}).get("expects", True)
+            except Exception:                   # noqa: BLE001
+                quiet = False
             self.state["sent"][got["ts"]] = {"room_id": room_id, "seq": event["seq"], "from": event.get("from"),
-                                             "at": time.time(), "replied": None, "seen": [], "warned": False}
+                                             "at": time.time(), "replied": None, "seen": [], "warned": quiet}
             self.save()
             self.last_sent = time.time()
             self.sent.append(self.last_sent)

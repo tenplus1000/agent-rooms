@@ -512,6 +512,7 @@ S.view = store.get("view", { x: 0, y: 0, k: 1 });
 function applyView() {
   $("world").style.transform = `translate(${S.view.x}px,${S.view.y}px) scale(${S.view.k})`;
   store.set("view", S.view); placeRoombar();
+  clearTimeout(S.dodgeT); S.dodgeT = setTimeout(floatDodge, 150);   // 平移、縮放停下來後，浮出的專屬管道若被地圖蓋到房間就挪開
 }
 function zoomAt(f, cx, cy) {
   const box = $("stage").getBoundingClientRect();
@@ -885,8 +886,9 @@ function drawDeskFloat() {
   const box = el("div", { id: "deskFloat", class: "deskfloat" + (fresh ? " enter" : ""), "data-desk-float": g.kind });
   if (fresh) {
     const kept = store.get("deskFloat:" + g.kind, null);
+    // 拖過的位置只在還放得進畫面、而且現在不擋到任何房間時沿用（收起後地圖可能移過、房間可能變多）
     const [x, y, k] = kept && kept[0] >= 0 && kept[1] >= 0 && kept[0] + 80 < innerWidth && kept[1] + 80 < innerHeight
-      ? [kept[0], kept[1], kept[2] || 1] : floatSpot(chip);
+      && !floatHitsRoom(kept[0], kept[1], kept[2] || 1) ? [kept[0], kept[1], kept[2] || 1] : floatSpot(chip);
     S.floatAt = { room: desk.room_id, x, y, k };
   }
   const svg = el("svg", { width: FLOAT.w * S.floatAt.k, height: FLOAT.h * S.floatAt.k, viewBox: `0 0 ${FLOAT.w} ${FLOAT.h}` });
@@ -905,13 +907,30 @@ function markFloatOver(box) {
   });
   box.classList.toggle("over", over);
 }
-function floatSpot(chip) {
+function floatHitsRoom(x, y, k) {
+  const w = FLOAT.w * k, h = FLOAT.h * k;
+  return [...document.querySelectorAll("#svg [data-room]")].some(n => {
+    const r = n.getBoundingClientRect();
+    return r.width && x < r.right && x + w > r.left && y < r.bottom && y + h > r.top;
+  });
+}
+// 打開時拖地圖（平移、縮放）讓虛線房擋到房間：用同一套找空處的方法挪到離現在位置最近的空處；
+// 這時不推地圖（會跟正在拖地圖的手打架），真的找不到空處就留在原地墊底卡
+function floatDodge() {
+  const a = S.floatAt;
+  if (!a || S.dragging || !$("deskFloat") || !floatHitsRoom(a.x, a.y, a.k)) return;
+  const spot = floatSpot(null, { left: a.x, bottom: a.y }, false);
+  if (!spot) return;
+  [a.x, a.y, a.k] = spot;
+  drawDeskFloat();
+}
+function floatSpot(chip, near, canPush = true) {
   const stage = $("stage").getBoundingClientRect(), gap = 8;
   const avoid = [...document.querySelectorAll("#svg [data-room], #roombar, #tooldock > *, #quota > *, #toolpane, .win, .bubble, #outside .gchip")]
     .map(n => n.getBoundingClientRect()).filter(b => b.width && b.height);
   const bar = $("roombar").getBoundingClientRect();     // 按鈕底下留給職位的泡泡（它在這之後才畫）
   if (bar.width) avoid.push({ left: bar.left, right: bar.left + 260, top: bar.top, bottom: bar.bottom + 60 });
-  const c = chip ? chip.getBoundingClientRect() : { left: stage.left, bottom: stage.top };
+  const c = near || (chip ? chip.getBoundingClientRect() : { left: stage.left, bottom: stage.top });
   for (const k of [1, 0.85, 0.7]) {      // 再小就看不清，改推開地圖
     const w = FLOAT.w * k, h = FLOAT.h * k;
     const hit = (x, y) => avoid.some(b => x < b.right + gap && x + w > b.left - gap && y < b.bottom + gap && y + h > b.top - gap);
@@ -924,6 +943,7 @@ function floatSpot(chip) {
       }
     if (best) return [best.x, best.y, k];
   }
+  if (!canPush) return null;
   // 畫面擠滿了：不疊在別的房間上，把地圖往右推開，在左邊騰出一塊放它；收起時推回來
   const k = 0.85, w = FLOAT.w * k, h = FLOAT.h * k;
   const side = Math.max(0, ...[...document.querySelectorAll("#quota > *")].map(n => n.getBoundingClientRect().right));
