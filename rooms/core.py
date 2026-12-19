@@ -1303,17 +1303,19 @@ class Core:
 
     TURN_MAX = 20000            # 一則上傳的對話原文最多幾個字（跟本機 hook 記的一樣）
 
-    def turn_put(self, actor, text, said_at="", msg_id="", who="user"):
+    def turn_put(self, actor, text, said_at="", msg_id="", who="user", relay=""):
         """跑在別家主機上的 agent（例如廠商的 app）：使用者在那邊對它說的每一句，由平台那邊的程式原文推過來，
         原話查核和負責人申請才查得到（本機的 Claude／Codex 由 hook 記，不走這條）。
 
         存在 <data>/turns-remote/<session>/YYYY-MM.jsonl，跟個人保管區分開；不提供讀取，只給原話查核用。
         時間以核心收到的時間為準（said_at 只記著參考）；同一個 msg_id 只記一次。
         這份是對方上傳的，查核結果會標 source=uploaded，跟本機 hook 記的分得出來。
-        who：user 是使用者說的；agent 是它自己的回覆（跟本機紀錄一樣成對留著，原話查核只看 user）。"""
+        who：user 是使用者說的；agent 是它自己的回覆（跟本機紀錄一樣成對留著，原話查核只看 user）。
+        relay：連不到核心、由本機轉送程式代收代送的成員（例如只能從 Slack 找的），轉送程式替它上傳時填管道名（slack）；
+        只有本機來的請求能帶（server 擋掉遠端帶的），記在 via，查核一樣標 uploaded。"""
         if who not in ("user", "agent"):
             raise RoomError("who 只能是 user（使用者說的）或 agent（你的回覆）")
-        if not self._is_remote(actor) or actor not in self.state["agents"]:
+        if actor not in self.state["agents"] or not (self._is_remote(actor) or relay):
             raise RoomError("只有登記過鑰匙或公鑰的遠端 agent 能上傳對話原文（本機的對話由 hook 記）", 403)
         text = str(text or "")
         if not text.strip():
@@ -1327,11 +1329,13 @@ class Core:
             if msg_id:
                 for path in folder.glob("*.jsonl"):
                     with open(path, encoding="utf-8") as fh:
-                        if any(json.loads(line).get("msg_id") == msg_id for line in fh if line.strip()):
+                        if any((r.get("msg_id"), r.get("who", "user")) == (msg_id, who)          # 同一則的提問和回覆共用 id 時兩筆都要留
+                               for r in map(json.loads, filter(str.strip, fh))):
                             return {"stored": False, "msg_id": msg_id}
             at = datetime.datetime.now(datetime.timezone.utc)
             row = {"at": at.strftime("%Y-%m-%dT%H:%M:%S%z"), "session": actor, "who": who, "text": text,
-                   "said_at": str(said_at or "")[:40], "msg_id": msg_id, "source": "uploaded"}
+                   "said_at": str(said_at or "")[:40], "msg_id": msg_id, "source": "uploaded",
+                   **({"via": str(relay)[:20]} if relay else {})}
             fd = os.open(folder / (at.strftime("%Y-%m") + ".jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")

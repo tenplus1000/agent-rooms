@@ -47,6 +47,7 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你），"
           "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
           "task list|claim|submit|close、off、on、role、create、hosts、spawn、quota；指令那行不會貼進房間。"
+          "使用者在你 App 裡說的話用 /room said <JSON> 推上來（一筆或一串 {\"text\",\"said_at\",\"msg_id\",\"who\":\"user\"|\"agent\"}），存成你的原話紀錄，原話查核查得到；存好不回話。"
           "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
@@ -126,6 +127,10 @@ def split_commands(text):
             lines.append(line)
             continue
         arg = m.group(2)
+        if m.group(1).lower() == "said":
+            # 推原話：後面整段（含之後的行）都是 JSON 內容，裡面的 - 或 /room 字樣不當指令
+            commands.append(("said", "\n".join([arg] + rows[k + 1:]).strip(), None))
+            break
         at = bare_dash(arg)
         if at is not None:
             # 它那邊有時會把換行壓成空格，內容就跟在 - 後面同一行：- 之後的全部當輸入
@@ -473,6 +478,8 @@ class SlackWorker(dispatch.Worker):
                 call("POST", "/api/move", session=self.session, room_id=target, **{"as": self.session})
                 self.note("slack_command", f"它用指令換到 {target or '不在任何房'}")
                 return
+            if name == "said":
+                return self.said(arg, given)
             room_id = self.here()
             if not room_id:
                 return self.tell(None, "你現在不在任何房間，沒有資料夾可看。")
@@ -500,6 +507,32 @@ class SlackWorker(dispatch.Worker):
             self.tell(room_id, f"不認得的指令 /room {name}；能用的是 move、files、get、" + "、".join(sorted(PASSTHROUGH)) + "。")
         except Exception as error:
             self.tell(self.here() if name != "move" else None, f"/room {name} {arg} 沒做成：{error}")
+
+    def said(self, arg, given):
+        """它把使用者在它自己 App 裡說的話推上來（用排程定時推一批），存成它的原話紀錄，原話查核和申請才查得到。
+        它那邊會把換行壓成空格，所以內容用 JSON：一筆 {"text":…, "said_at":…, "msg_id":…, "who":"user"|"agent"} 或一串這樣的。
+        存好不回話（每回一則都會用掉它一次觸發）；格式不對或存失敗才告訴它。"""
+        raw = (arg + " " + (given or "")).strip().translate(QUOTES)    # 手機會把引號換成彎的
+        try:
+            rows = json.loads(raw)
+        except ValueError as error:
+            return self.tell(None, f"/room said 後面要接 JSON（一筆物件或一串），沒讀懂：{error}。沒有存。")
+        rows = rows if isinstance(rows, list) else [rows]
+        bad, stored = [], 0
+        for i, row in enumerate(rows, 1):
+            if not isinstance(row, dict) or not str(row.get("text") or "").strip():
+                bad.append(f"第 {i} 筆沒有 text")
+                continue
+            try:
+                got = call("POST", "/api/turns", text=str(row["text"]), said_at=str(row.get("said_at") or ""),
+                           msg_id=str(row.get("msg_id") or ""), who=str(row.get("who") or "user"),
+                           relay="slack", **{"as": self.session})
+                stored += bool(got.get("stored"))
+            except Exception as error:          # noqa: BLE001  一筆失敗不擋其他筆
+                bad.append(f"第 {i} 筆：{error}")
+        log(self.session, "原話", f"{len(rows)} 筆，新存 {stored}", "；".join(bad))
+        if bad:
+            self.tell(None, f"/room said 收到 {len(rows)} 筆，新存 {stored} 筆；沒存的：" + "；".join(bad))
 
     def passthrough(self, room_id, name, arg, given):
         """其他房間操作：用它的身分跑同一支 room 指令（本機成員用的那支），權限、檢查全照核心，結果整段回給它。"""

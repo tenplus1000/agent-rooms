@@ -220,6 +220,31 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual(self.fake.uploads[-1]["name"], "報表.csv")
         self.assertEqual(self.put[-1][1], b"a,b")
 
+    def test_said_stores_its_users_words_for_quote_checks(self):
+        """它把使用者在它 App 裡說的話推上來（JSON，換行被壓成空格也能讀），存成它的原話，原話查核查得到。"""
+        import json as _json
+        rows = [{"text": "開一個成員去查 - 補助的截止日", "said_at": "2026-12-19T21:00:00+08:00", "msg_id": "m1", "who": "user"},
+                {"text": "好，我來開", "said_at": "2026-12-19T21:00:05+08:00", "msg_id": "m1", "who": "agent"}]
+        self.reply("/room said " + _json.dumps(rows, ensure_ascii=False))
+        self.assertFalse(any("/room said 收到" in t for _, t in self.fake.posts))  # 存好不回話（省它的觸發次數）
+        saved = [r for f in self.core._turn_files() if "dots-x" in str(f) for r in map(_json.loads, open(f))]
+        self.assertEqual([(r["who"], r["text"], r["via"], r["source"]) for r in saved],
+                         [("user", rows[0]["text"], "slack", "uploaded"), ("agent", "好，我來開", "slack", "uploaded")])
+        posts = [e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual(posts, [])                                    # 不貼進房間
+        self.reply("/room said " + _json.dumps(rows[0], ensure_ascii=False))   # 同一筆再推：不重存
+        self.assertEqual(sum(1 for f in self.core._turn_files() if "dots-x" in str(f) for _ in open(f)), 2)
+
+    def test_said_with_bad_json_is_told_back(self):
+        self.reply("/room said 這不是 JSON")
+        self.assertIn("要接 JSON", self.fake.posts[-1][1])
+
+    def test_a_relay_name_from_the_network_is_refused(self):
+        """遠端連進來的請求不能自稱是轉送程式代送的。"""
+        from rooms.core import RoomError
+        with self.assertRaises(RoomError):
+            self.core.turn_put("dots-x", "冒充", relay="")              # 沒有鑰匙又不是代送：擋
+
     def test_command_errors_are_told_back(self):
         self.reply("/room move R99")
         self.assertIn("沒做成", self.fake.posts[-1][1])

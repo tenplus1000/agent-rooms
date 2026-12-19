@@ -270,7 +270,8 @@ def make_handler(core, remote=False):
             if method == "GET" and path == "/api/deliveries":
                 return core.deliveries(int(a.get("limit", 200)))
             if path == "/api/turns" and method == "POST":
-                return core.turn_put(actor, a.get("text", ""), a.get("said_at", ""), a.get("msg_id", ""), a.get("who", "user"))
+                return core.turn_put(actor, a.get("text", ""), a.get("said_at", ""), a.get("msg_id", ""), a.get("who", "user"),
+                                     relay="" if remote else str(a.get("relay") or ""))   # 代送只有本機的轉送程式能說
             if path == "/api/vault" and method == "POST":
                 return core.vault_put(actor, a.get("name", ""), a.get("data", ""))
             if path.startswith("/api/vault"):
