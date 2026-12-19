@@ -129,6 +129,23 @@ class SlackMemberTest(unittest.TestCase):
             self.worker.deliver(got["room_id"], got["events"])
             self.assertEqual(len(fired), 1)                       # 沒設網址的照舊只發 Slack
 
+    def test_sleeping_member_is_woken_for_command_results_and_told_the_right_cost(self):
+        """靠網址醒來的：頻道新訊息叫不醒它，指令結果發出後也要按門鈴；說明裡不寫頻道觸發額度那句。"""
+        fired = []
+        self.worker.conf["fire"] = "trig_x"
+        self.worker.fire_token = "ft"
+        with mock.patch("rooms.fire.fire", lambda trig, tok, text: fired.append(text) or "cse_1"):
+            self.reply("/room files")
+        self.assertEqual(len(fired), 2)                           # 房裡找它一次、指令結果一次
+        for _, body in self.fake.posts:
+            self.assertNotIn("每回一則都會用掉你一次觸發", body)
+            self.assertIn("回你的那則會再叫醒你一次", body)
+
+    def test_channel_woken_member_keeps_the_trigger_note_and_no_url(self):
+        with mock.patch("rooms.fire.fire", side_effect=AssertionError("沒設網址不該按")):
+            self.reply("/room files")
+        self.assertIn("每回一則都會用掉你一次觸發", self.fake.posts[-1][1])
+
     def test_sleeping_member_wake_failure_is_reported_but_posts_stay(self):
         self.worker.conf["fire"] = "trig_x"
         self.worker.fire_token = "ft"

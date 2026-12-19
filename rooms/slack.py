@@ -59,6 +59,9 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
+# 靠叫醒網址醒來的成員（頻道新訊息叫不醒它）：觸發額度那句不成立，換成這句
+FOOTER_FIRE = FOOTER.replace("（每回一則都會用掉你一次觸發）", "（回你的那則會再叫醒你一次）")
+assert FOOTER_FIRE != FOOTER
 # 轉給 room 指令跑的（它的身分、核心判權限）。不放：host、spawn（要附使用者原話，各自先存原話再申請，見 host()、spawn()）、
 # 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
 PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "quota"}
@@ -269,14 +272,14 @@ class SlackWorker(dispatch.Worker):
                 time.sleep(SEND_GAP)
             first = False
             files = self.sendable(event)
-            text = render(event, room["name"], before, attached=[f["rel"] for f in files], me=self.session)
+            text = self.footed(render(event, room["name"], before, attached=[f["rel"] for f in files], me=self.session))
             board = self.board(room_id)
             if board:
                 text += "\n" + escape(board)
             if len(text) > LONG:
                 name = f"房間訊息-{room_id}-{event['seq']}.md"
                 files = files + [{"name": name, "data": unescape(text).encode("utf-8")}]
-                text = (text[:PREVIEW] + f"…\n\n（這則太長，Slack 會截斷；全文在附檔 {name}，請讀附檔）\n" + FOOTER)
+                text = (text[:PREVIEW] + f"…\n\n（這則太長，Slack 會截斷；全文在附檔 {name}，請讀附檔）\n" + self.footer())
             try:
                 if files:
                     got = {"ts": self.upload(text, files)}
@@ -315,16 +318,11 @@ class SlackWorker(dispatch.Worker):
 
     def wake(self, room_id, posted):
         """設了叫醒網址的：這批發到頻道後按一次門鈴（一批一次，不是一則一次）。"""
-        from rooms import fire
-        trigger = self.conf.get("fire")
-        if not trigger or not posted:
+        if not self.conf.get("fire") or not posted:
             return None
         newest = posted[-1]["seq"]
         try:
-            if not getattr(self, "fire_token", None):
-                with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
-                    self.fire_token = fh.read().strip()
-            run_id = fire.fire(trigger, self.fire_token, f"房間 {room_id} 有人找你（#{newest}），請到 Slack 頻道看")
+            run_id = self.ring("", room_id, newest)
         except Exception as error:
             self.fail("fire_failed", f"訊息發到 Slack 了，但叫醒它的網址打不通（{error}）；它下次醒來看頻道還是看得到",
                       posted)
@@ -708,7 +706,8 @@ class SlackWorker(dispatch.Worker):
         self.tell(room_id, head + out)
 
     def flush(self):
-        """同一則裡的指令結果合成一則送出：每發一則就用掉它一次觸發（平台每小時約 30 次，用完就叫不醒）。"""
+        """同一則裡的指令結果合成一則送出：每發一則就用掉它一次觸發（頻道新訊息會叫醒的平台每小時約 30 次；
+        靠網址叫醒的也是每則按一次門鈴），用完就叫不醒。"""
         batch, self.batch = self.batch, None
         if batch:
             room_id = next((r for r, _, _ in batch if r), None)
@@ -720,13 +719,38 @@ class SlackWorker(dispatch.Worker):
         if getattr(self, "batch", None) is not None:
             self.batch.append((room_id, text, list(files)))
             return
-        body = escape(text) + "\n" + FOOTER
+        body = escape(text) + "\n" + self.footer()
         ts = self.upload(body, files) if files else slack(
             "chat.postMessage", self.get_token(), body={"channel": self.conf["channel"], "text": body})["ts"]
         if ts:
             self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": "指令", "from": None,
                                       "at": time.time(), "replied": None, "seen": [], "warned": True}
             self.save()
+        self.ring("指令的結果發到 Slack 了")       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
+
+    def footer(self):
+        return FOOTER_FIRE if self.conf.get("fire") else FOOTER
+
+    def footed(self, text):
+        return text[:-len(FOOTER)] + self.footer() if text.endswith(FOOTER) else text
+
+    def ring(self, why, room_id=None, newest=None):
+        """設了叫醒網址的才按門鈴；回平台開的那一輪的 id，沒設或失敗回 None（失敗丟例外給呼叫的人處理）。"""
+        from rooms import fire
+        trigger = self.conf.get("fire")
+        if not trigger:
+            return None
+        if not getattr(self, "fire_token", None):
+            with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
+                self.fire_token = fh.read().strip()
+        where = f"房間 {room_id} 有人找你（#{newest}）" if room_id else why
+        try:
+            return fire.fire(trigger, self.fire_token, where + "，請到 Slack 頻道看")
+        except Exception as error:
+            if room_id:
+                raise
+            log(self.session, "指令結果發了但叫不醒它", error)
+            return None
 
     def relay(self, room_id, text, files=()):
         """貼回原本那間房；它已經換房就貼到它現在的房。files：[(名字, 內容或 None)]，
