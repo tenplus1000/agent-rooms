@@ -1024,7 +1024,7 @@ def plan_parser(add, common):
         return group
     statuses = list(PLAN_LABEL)
     p = add("plan", parents=[common], help="看板：一個專案一張卡。不帶參數列出你看得到的卡；add／set／row／rm 改卡（使用者、全域角色）；"
-            "一般成員只能 row <卡號> set <列號> --status/--note 回報自己房間那幾列；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）")
+            "一般成員在卡連到自己房間時能 row <卡號> add 新增列、row <卡號> set <列號> 改自己房或沒標房的列（文字、狀態、備註、任務），不能刪，每次都留紀錄；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）")
     g = sub_of(p, "plan_action")
     s = g.add_parser("add", help="新增一張卡"); s.add_argument("title", help="標題；- 是從 stdin 讀")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help="相關的房（可以寫好幾次；不寫＝還沒有對應的房間）")

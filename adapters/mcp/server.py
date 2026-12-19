@@ -91,10 +91,10 @@ TOOLS = [
          {'card_id': CARD, 'title': TEXT, 'status': PLAN_STATUS, 'rooms': ROOMS, 'rank': PLAN_RANK, 'rank_room': PLAN_RANK_ROOM,
           'after': PLAN_AFTER}, ('card_id',)),
     tool('room_plan_rm', '刪看板的卡（使用者、全域角色）。', {'card_id': CARD}, ('card_id',)),
-    tool('room_plan_row_add', '在卡上加一列（使用者、全域角色）。列的內容自己決定：步驟、交付物、卡住的原因、下一步……',
+    tool('room_plan_row_add', '在卡上加一列（使用者、全域角色；卡連到你的房間時，房裡成員也能加，room 只能標自己的房或不標）。列的內容自己決定：步驟、交付物、卡住的原因、下一步……',
          {'card_id': CARD, 'text': TEXT, 'status': PLAN_STATUS, 'room': PLAN_ROOM, 'task': PLAN_TASK, 'note': NOTE},
          ('card_id', 'text')),
-    tool('room_plan_row_set', '改卡上的一列。一般成員只能改 room 是自己房間那幾列的 status 和 note（回報進度）；'
+    tool('room_plan_row_set', '改卡上的一列。一般成員在卡連到自己房間時，能改自己房或沒標房的列的 text、status、note、task，每次都留紀錄；'
          'room、task、note 給空字串是拿掉。', {'card_id': CARD, 'index': ROW, 'text': TEXT, 'status': PLAN_STATUS,
                                      'room': PLAN_ROOM, 'task': PLAN_TASK, 'note': NOTE},
          ('card_id', 'index')),
