@@ -989,6 +989,9 @@ def _busy(actor):
         return False
 
 
+CLAUDE_MODEL = re.compile(r"^(claude|opus|sonnet|haiku|fable)\b", re.I)
+
+
 def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
@@ -998,6 +1001,8 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     if not os.path.isdir(cwd):
         sys.exit(f"沒有這個資料夾：{cwd}")
     from rooms import dispatch
+    if not account and model and CLAUDE_MODEL.match(model) and dispatch.CLAUDE_NAMES:
+        account = next(iter(dispatch.CLAUDE_NAMES))   # 只給 Claude 的模型名、沒給帳號：開 Claude 成員，不要拿去問 Codex
     claude = account in dispatch.CLAUDE_NAMES
     if mode and not claude:
         sys.exit("--permission-mode 只給 Claude 成員用（Codex 成員一律 workspace-write、核准 never）")

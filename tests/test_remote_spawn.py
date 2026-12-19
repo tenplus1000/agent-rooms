@@ -265,3 +265,28 @@ class DispatchSpawnTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudeModelPicksClaudeAccountTest(unittest.TestCase):
+    """只寫了 Claude 的模型名（haiku…）、沒寫帳號：開 Claude 成員，不要拿去問 Codex 帳號有沒有這個模型。"""
+
+    def run_spawn(self, account, model):
+        from rooms import cli
+        seen = {}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(cli, "spawn_allowed", return_value={"name": "房"}), \
+                mock.patch.dict(dispatch.CLAUDE_NAMES, {"cl-a": "/h/cl"}, clear=True), \
+                mock.patch.object(dispatch, "spawn_claude", side_effect=lambda *a: seen.setdefault("claude", a) and (_ for _ in ()).throw(SystemExit("停"))), \
+                mock.patch.object(dispatch, "spawn", side_effect=lambda *a: seen.setdefault("codex", a) and (_ for _ in ()).throw(SystemExit("停"))):
+            with self.assertRaises(SystemExit):
+                cli.spawn("x", "R1", "新人", "做事", "派工", tmp, account, model)
+        return seen
+
+    def test_claude_model_without_account_opens_claude(self):
+        seen = self.run_spawn(None, "haiku")
+        self.assertIn("claude", seen)
+        self.assertEqual(seen["claude"][1:3], ("cl-a", "haiku"))
+
+    def test_codex_model_without_account_still_opens_codex(self):
+        self.assertIn("codex", self.run_spawn(None, "gpt-6-luna"))
+        self.assertIn("codex", self.run_spawn(None, None))
