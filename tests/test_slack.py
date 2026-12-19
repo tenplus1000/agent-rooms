@@ -235,6 +235,26 @@ class SlackMemberTest(unittest.TestCase):
         self.reply("/room said " + _json.dumps(rows[0], ensure_ascii=False))   # 同一筆再推：不重存
         self.assertEqual(sum(1 for f in self.core._turn_files() if "dots-x" in str(f) for _ in open(f)), 2)
 
+    def test_vault_snapshot_goes_to_its_own_vault_not_the_room(self):
+        self.reply('/room vault MEMORY.md "第一行\\n第二行 - 不是指令"')
+        saved = sorted((self.core.data / "vault" / "dots-x" / "MEMORY.md").iterdir())
+        self.assertEqual(saved[-1].read_text(encoding="utf-8"), "第一行\n第二行 - 不是指令")
+        self.assertEqual([e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"], [])
+
+    def test_host_request_stores_the_quote_first(self):
+        """申請主持時附的原話先存進原話紀錄，再用它的身分送申請（判官在測試裡關著，所以申請本身會被擋）。"""
+        import json as _json
+        target = self.core.create_room(USER, "要顧的房")["room_id"]
+        with mock.patch.object(self.worker, "passthrough") as sent:
+            self.reply(f'/room host {target} --quote "你去當 {target} 的主持" --said-at 2026-12-19T21:30:00+08:00')
+        saved = [r for f in self.core._turn_files() if "dots-x" in str(f) for r in map(_json.loads, open(f))]
+        self.assertEqual([(r["who"], r["text"], r["said_at"], r["via"]) for r in saved],
+                         [("user", f"你去當 {target} 的主持", "2026-12-19T21:30:00+08:00", "slack")])
+        args = sent.call_args[0]
+        self.assertEqual(args[1], "host")
+        self.assertNotIn("--said-at", args[2])
+        self.assertIn("--quote", args[2])
+
     def test_said_with_bad_json_is_told_back(self):
         self.reply("/room said 這不是 JSON")
         self.assertIn("要接 JSON", self.fake.posts[-1][1])

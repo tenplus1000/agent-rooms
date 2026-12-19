@@ -48,6 +48,8 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
           "task list|claim|submit|close、off、on、role、create、hosts、spawn、quota；指令那行不會貼進房間。"
           "使用者在你 App 裡說的話用 /room said <JSON> 推上來（一筆或一串 {\"text\",\"said_at\",\"msg_id\",\"who\":\"user\"|\"agent\"}），存成你的原話紀錄，原話查核查得到；存好不回話。"
+          "使用者叫你當某間房的主持：/room host <房號> --quote \"<他的原話逐字>\" --said-at <他說的時間>（卸任加 --off），原話會先存進紀錄再申請。"
+          "記憶快照：/room vault <檔名> \"<JSON 字串內容>\"，放進你的個人保管區，跟原話分開。"
           "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
@@ -127,9 +129,9 @@ def split_commands(text):
             lines.append(line)
             continue
         arg = m.group(2)
-        if m.group(1).lower() == "said":
+        if m.group(1).lower() in ("said", "vault"):
             # 推原話：後面整段（含之後的行）都是 JSON 內容，裡面的 - 或 /room 字樣不當指令
-            commands.append(("said", "\n".join([arg] + rows[k + 1:]).strip(), None))
+            commands.append((m.group(1).lower(), "\n".join([arg] + rows[k + 1:]).strip(), None))
             break
         at = bare_dash(arg)
         if at is not None:
@@ -480,6 +482,10 @@ class SlackWorker(dispatch.Worker):
                 return
             if name == "said":
                 return self.said(arg, given)
+            if name == "vault":
+                return self.vault(arg)
+            if name == "host":
+                return self.host(arg, given)
             room_id = self.here()
             if not room_id:
                 return self.tell(None, "你現在不在任何房間，沒有資料夾可看。")
@@ -533,6 +539,46 @@ class SlackWorker(dispatch.Worker):
         log(self.session, "原話", f"{len(rows)} 筆，新存 {stored}", "；".join(bad))
         if bad:
             self.tell(None, f"/room said 收到 {len(rows)} 筆，新存 {stored} 筆；沒存的：" + "；".join(bad))
+
+    def vault(self, arg):
+        """它把自己的記憶、設定寫成一份快照放進個人保管區（跟原話分開；同名檔每次存成新版本，沒變就不另存）。
+        格式：/room vault <檔名> <內容>。它那邊會把換行壓成空格，內容可以寫成 JSON 字串（"第一行\\n第二行"）保住換行。"""
+        import base64
+        name, _, body = arg.partition(" ")
+        body = body.strip()
+        if not name or not body:
+            return self.tell(None, "/room vault 要寫成 /room vault <檔名> <內容>，沒有存。")
+        if body.startswith('"'):
+            try:
+                body = json.loads(body.translate(QUOTES))
+            except ValueError as error:
+                return self.tell(None, f"/room vault 的內容以引號開頭，但不是合法的 JSON 字串（{error}），沒有存。")
+        try:
+            got = call("POST", "/api/vault", name=name, data=base64.b64encode(str(body).encode("utf-8")).decode(),
+                       **{"as": self.session})
+            log(self.session, "保管區", name, got)
+        except Exception as error:          # noqa: BLE001
+            self.tell(None, f"/room vault {name} 沒存成：{error}")
+
+    def host(self, arg, given):
+        """申請上任／卸任主持：附的原話先存進它的原話紀錄（它從自己 App 讀到的那句，跟 /room said 同一種），
+        再用它的身分送申請，核心照常查原話、判官判意思。這樣申請當下就同步，不用等排程。"""
+        import hashlib
+        import shlex
+        try:
+            words = shlex.split(arg.translate(QUOTES))
+        except ValueError as error:
+            return self.tell(None, f"/room host {arg} 的引號沒有配對好（{error}），沒有申請。")
+        quote = next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--quote"), "")
+        said_at = next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--said-at"), "")
+        if quote:
+            try:
+                call("POST", "/api/turns", text=quote, said_at=said_at, who="user", relay="slack",
+                     msg_id="quote-" + hashlib.sha256((said_at + quote).encode()).hexdigest()[:16], **{"as": self.session})
+            except Exception as error:      # noqa: BLE001
+                return self.tell(None, f"附的原話存不進原話紀錄（{error}），沒有申請。")
+        keep = [w for i, w in enumerate(words) if w != "--said-at" and (i == 0 or words[i - 1] != "--said-at")]
+        return self.passthrough(self.here(), "host", shlex.join(keep), given)
 
     def passthrough(self, room_id, name, arg, given):
         """其他房間操作：用它的身分跑同一支 room 指令（本機成員用的那支），權限、檢查全照核心，結果整段回給它。"""
