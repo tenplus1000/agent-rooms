@@ -141,6 +141,23 @@ class SlackMemberTest(unittest.TestCase):
             self.assertNotIn("每回一則都會用掉你一次觸發", body)
             self.assertIn("回你的那則會再叫醒你一次", body)
 
+    def test_sleeping_member_is_woken_hourly_to_sync_its_users_words(self):
+        fired = []
+        with mock.patch("rooms.fire.fire", lambda trig, tok, text: fired.append(text) or "cse_1"):
+            self.assertIsNone(self.worker.hourly(now=10_000))     # 沒設網址：不叫
+            self.worker.conf["fire"] = "trig_x"
+            self.worker.fire_token = "ft"
+            self.assertEqual(self.worker.hourly(now=10_000), "cse_1")
+            self.assertIn("/room said", fired[-1])
+            self.assertIsNone(self.worker.hourly(now=10_000 + 1800))   # 一小時內不再叫
+            self.core.post("s-a", self.room, "@小點 有事")              # 房裡找它也算叫過，定時從這裡重算
+            got = self.pending()
+            with mock.patch("time.time", return_value=10_000 + 3000):
+                self.worker.deliver(got["room_id"], got["events"])
+            self.assertIsNone(self.worker.hourly(now=10_000 + 3700))
+            self.assertEqual(self.worker.hourly(now=10_000 + 3000 + 3600), "cse_1")
+        self.assertEqual(len(fired), 3)
+
     def test_channel_woken_member_keeps_the_trigger_note_and_no_url(self):
         with mock.patch("rooms.fire.fire", side_effect=AssertionError("沒設網址不該按")):
             self.reply("/room files")

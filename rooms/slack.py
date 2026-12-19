@@ -38,6 +38,7 @@ FRESH = 600               # 發出後這段時間內還沒回的，每 POLL 秒�
 BUDGET = 30               # 每分鐘最多讀幾次討論串（Slack 對 conversations.replies 約每分鐘 50 次，超過回 429）
 KEEP = 86400              # 沒回的最多看一天
 POLL = 10                 # 多久看一次討論串
+HOURLY = 3600             # 靠網址醒來的：這麼久沒叫過它就定時叫一次（固定同步原話）
 SEND_GAP = 1.2
 CONTEXT = 8              # 前情最多帶幾則
 BOARD_CLIP = 2000         # 白板最多附幾個字
@@ -244,6 +245,7 @@ class SlackWorker(dispatch.Worker):
                 if time.time() - last_poll >= POLL:
                     self.poll()
                     self.watch_channel()
+                    self.hourly()
                     last_poll = time.time()
             except Exception as error:
                 log(self.session, "Slack 成員出錯", error)
@@ -726,13 +728,26 @@ class SlackWorker(dispatch.Worker):
             self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": "指令", "from": None,
                                       "at": time.time(), "replied": None, "seen": [], "warned": True}
             self.save()
-        self.ring("指令的結果發到 Slack 了")       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
+        self.ring("指令的結果發到 Slack 了，請到頻道看")       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
 
     def footer(self):
         return FOOTER_FIRE if self.conf.get("fire") else FOOTER
 
     def footed(self, text):
         return text[:-len(FOOTER)] + self.footer() if text.endswith(FOOTER) else text
+
+    def hourly(self, now=None):
+        """靠網址醒來的：一小時沒叫過它就叫一次，讓它把這段時間使用者在它 App 說的話推上來（固定同步）。
+        它自己的排程每次是另一輪、拿不到存在專案資料夾的 token，只有被叫醒的那個它推得了。"""
+        now = now or time.time()
+        if not self.conf.get("fire") or now - self.state.get("rang", 0) < HOURLY:
+            return None
+        run_id = self.ring("定時叫醒：沒有房間訊息也請把上次之後的原話用 /room said 推上來")
+        self.state["rang"] = now          # 失敗也算，一小時後再試，不要每 10 秒打一次
+        self.save()
+        if run_id:
+            self.note("fired", f"定時叫醒它同步原話（{run_id}）", light=True)
+        return run_id
 
     def ring(self, why, room_id=None, newest=None):
         """設了叫醒網址的才按門鈴；回平台開的那一輪的 id，沒設或失敗回 None（失敗丟例外給呼叫的人處理）。"""
@@ -743,9 +758,12 @@ class SlackWorker(dispatch.Worker):
         if not getattr(self, "fire_token", None):
             with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
                 self.fire_token = fh.read().strip()
-        where = f"房間 {room_id} 有人找你（#{newest}）" if room_id else why
+        where = f"房間 {room_id} 有人找你（#{newest}），請到 Slack 頻道看" if room_id else why
         try:
-            return fire.fire(trigger, self.fire_token, where + "，請到 Slack 頻道看")
+            run_id = fire.fire(trigger, self.fire_token, where)
+            self.state["rang"] = time.time()          # 每次叫醒它都會順手同步原話，定時的從這裡重新算
+            self.save()
+            return run_id
         except Exception as error:
             if room_id:
                 raise
