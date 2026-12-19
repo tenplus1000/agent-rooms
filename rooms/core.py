@@ -98,6 +98,8 @@ SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的�
 HEARTBEAT_SAVE = 30
 # 看板卡片與每一列的狀態（畫面上用中文）
 PLAN_STATUSES = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
+# 卡連到的房的主持能自己改的卡片狀態（使用者 12-19：「除了卡住跟結案，保持我跟全域，其他狀態要開放房間主持來改」）
+PLAN_HOST_STATUSES = ("todo", "doing", "ready")
 PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note")
 # 優先序＝房內排名：卡在它連的每一間房裡各有一個名次（1 最優先），沒連房的卡另成一組「全域」排名。
 # 同一組的名次不重複、從 1 連續排；卡進房排最後，離開房間時後面的往前補。存在 card["rank"] = {房號或 "_": 名次}
@@ -2579,6 +2581,31 @@ class Core:
         if not self._admin(actor):
             raise RoomError(f"只有使用者和全域角色能{what}", 403)
 
+    def _plan_host_status(self, actor, card, fields):
+        """不是使用者或全域角色：只剩卡連到的房的主持改狀態這一條路，而且只在還沒開始、進行中、可以結案之間改；
+        卡住和結案（包括把結案的卡打開）留給使用者和全域角色決定。"""
+        hosted = [r for r in card.get("rooms") or () if self.state["rooms"].get(r, {}).get("owner") == actor]
+        if not hosted or set(k for k, v in fields.items() if v not in (None, "")) != {"status"}:
+            raise RoomError("只有使用者和全域角色能改看板；卡連到的房的主持只能改卡片狀態"
+                            f"（{'、'.join(PLAN_STATUSES[s] for s in PLAN_HOST_STATUSES)}）", 403)
+        after = self._plan_status(fields["status"])
+        if after not in PLAN_HOST_STATUSES or card["status"] not in PLAN_HOST_STATUSES:
+            raise RoomError(f"改成或改離「{PLAN_STATUSES['blocked']}」「{PLAN_STATUSES['done']}」只有使用者和全域角色能做；"
+                            "卡住了請在房裡說一聲，做完了改成「可以結案」", 403)
+
+    def _plan_set_status(self, actor, card, status):
+        """主持改卡片狀態：只動狀態，卡上留一筆紀錄（誰、何時、改前、改後）。"""
+        before = card["status"]
+        card["status"] = self._plan_status(status)
+        if card["status"] != before:
+            card.pop("freed", None)
+            card["log"] = ((card.get("log") or []) + [{"by": self.name_of(actor), "at": _now(), "action": "status",
+                                                       "before": {"status": before}, "after": {"status": card["status"]}}]
+                           )[-PLAN_LOG_KEEP:]
+            self._plan_touch(actor, card)
+            self._commit()
+        return dict(card)
+
     def _plan_visible(self, actor, card):
         return self._admin(actor) or bool(set(card.get("rooms") or ()) & self._my_rooms(actor))
 
@@ -2696,8 +2723,10 @@ class Core:
         rank＋rank_room（在那一組排第幾，同組其他卡自動讓位；rank_room 沒寫時卡只在一組就是那組）、
         after（接在哪張卡後面＝在等它；空的＝拆開，同時清掉「前面那張結案了」的標記）。"""
         with self.cond:
-            self._plan_require_admin(actor)
             card = self._plan_card(card_id)
+            if not self._admin(actor):
+                self._plan_host_status(actor, card, fields)
+                return self._plan_set_status(actor, card, fields["status"])
             if "after" in fields:
                 if str(fields["after"] or "").strip():
                     self._plan_after(card, fields["after"])

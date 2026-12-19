@@ -1040,7 +1040,7 @@ def plan_parser(add, common):
     s = g.add_parser("add", help="新增一張卡"); s.add_argument("title", help="標題；- 是從 stdin 讀")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help="相關的房（可以寫好幾次；不寫＝還沒有對應的房間）")
     s.add_argument("--status", choices=statuses, default="todo")
-    s = g.add_parser("set", help="改卡：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）、接在哪張後面（--after／--no-after）")
+    s = g.add_parser("set", help="改卡（卡連到的房的主持只能改 --status，限 todo／doing／ready）：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）、接在哪張後面（--after／--no-after）")
     s.add_argument("card_id"); s.add_argument("--title", default=None); s.add_argument("--status", choices=statuses, default=None)
     s.add_argument("--rank", nargs="+", default=None, metavar="R# N",
                    help="在那間房排第幾（1 最優先），同房其他卡自動往後讓：--rank R2 1；沒連房的卡寫 --rank _ 1；"

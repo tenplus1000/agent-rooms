@@ -86,7 +86,7 @@ TOOLS = [
     tool('room_calendar_remove', '刪除共用行程。照使用者的話才刪除。', {'id': field('string', '行程編號，例如 C1。')}, ('id',)),
     tool('room_plan', '看板（一個專案一張卡）：使用者與全域角色看全部；一般成員只看得到相關房間含自己房間的卡。'),
     tool('room_plan_add', '新增看板的卡（使用者、全域角色）。', {'title': TEXT, 'rooms': ROOMS, 'status': PLAN_STATUS}, ('title',)),
-    tool('room_plan_set', '改卡的標題、狀態、相關房間、房內排名（使用者、全域角色）。rooms 給了就整串換掉，給空陣列＝還沒有對應的房間；'
+    tool('room_plan_set', '改卡的標題、狀態、相關房間、房內排名（使用者、全域角色；卡連到的房的主持只能改狀態，而且只在 todo、doing、ready 之間，每次留紀錄）。rooms 給了就整串換掉，給空陣列＝還沒有對應的房間；'
          '卡進新房排最後，離開的房後面的卡往前補。rank＋rank_room 改它在那間房排第幾。after 把它接在另一張卡後面（在等那張）。',
          {'card_id': CARD, 'title': TEXT, 'status': PLAN_STATUS, 'rooms': ROOMS, 'rank': PLAN_RANK, 'rank_room': PLAN_RANK_ROOM,
           'after': PLAN_AFTER}, ('card_id',)),

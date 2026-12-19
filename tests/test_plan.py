@@ -873,3 +873,36 @@ class AutoReady(Base):
         done = self.core.plan_set(USER, card["id"], status="done")
         self.core.plan_row_set(USER, card["id"], 3, {"status": "done"})
         self.assertEqual(self.core.plan(USER)["cards"][0]["status"], "done")      # 已結案的不動
+
+class HostStatus(Base):
+    """使用者 12-19：「除了卡住跟結案，保持我跟全域，其他狀態要開放房間主持來改」。"""
+    def setUp(self):
+        super().setUp()
+        self.core.set_owner(USER, self.r1, "m1")
+        self.p = self.card("專案", [self.r1])["id"]
+
+    def test_host_moves_between_todo_doing_ready_and_it_is_logged(self):
+        for st in ("doing", "ready", "todo"):
+            self.assertEqual(self.core.plan_set("m1", self.p, status=st)["status"], st)
+        log = self.core._plan_card(self.p)["log"]
+        self.assertEqual([(e["by"], e["before"]["status"], e["after"]["status"]) for e in log],
+                         [("m1", "todo", "doing"), ("m1", "doing", "ready"), ("m1", "ready", "todo")])
+
+    def test_blocked_and_done_stay_with_user_and_globals(self):
+        for st in ("blocked", "done"):
+            with self.assertRaises(RoomError):
+                self.core.plan_set("m1", self.p, status=st)
+        self.core.plan_set("maint", self.p, status="done")
+        with self.assertRaises(RoomError):          # 結案的卡也不能由主持打開
+            self.core.plan_set("m1", self.p, status="doing")
+
+    def test_host_cannot_touch_other_fields_or_other_rooms_cards(self):
+        with self.assertRaises(RoomError):
+            self.core.plan_set("m1", self.p, status="doing", title="改名")
+        with self.assertRaises(RoomError):
+            self.core.plan_set("m1", self.p, rank=1)
+        other = self.card("別房", [self.r2])["id"]
+        with self.assertRaises(RoomError):
+            self.core.plan_set("m1", other, status="doing")
+        with self.assertRaises(RoomError):          # 房裡的一般成員不是主持
+            self.core.plan_set("m2", other, status="doing")
