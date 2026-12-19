@@ -2094,9 +2094,13 @@ class Core:
             return {"room_id": room_id, "resumed": was}
 
     def user_here(self, session):
-        """使用者在某個成員自己的對話裡講話了：等同他在那個成員所在的房間，互相 @ 的計數歸零、暫停解除。"""
+        """使用者在某個成員自己的對話裡講話了：等同他在那個成員所在的房間，互相 @ 的計數歸零、暫停解除。
+        也算「中間有別人的訊息」：這個成員叫醒自己的次數重算（使用者在它視窗裡一直跟它講話時，
+        房間看不到，背景排程 @自己 會被當成空轉擋掉）。"""
         with self.cond:
             agent = self._agent(session)
+            if agent.pop("self_wakes", None) is not None:
+                self._commit()
             room = self.state["rooms"].get(agent.get("room_id") or "")
             if not room:
                 return {}

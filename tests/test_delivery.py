@@ -99,6 +99,14 @@ class WakeTest(unittest.TestCase):
         self.core.post("s-b", self.room, "@a 我插一句")                          # 有別人說話：重算
         self.assertIn("s-a", self.core.post("s-a", self.room, "@a 排程好了")["wake"])
 
+    def test_user_talking_in_its_own_window_resets_self_wakes(self):
+        # 使用者在它自己的視窗一直跟它講話（房間看不到）：也算中間有別人說話，背景排程 @自己 照樣叫得醒
+        for k in range(3):
+            self.core.post("s-a", self.room, f"@a 排程 {k} 做完了")
+        self.assertNotIn("s-a", self.core.post("s-a", self.room, "@a 又做完了")["wake"])
+        self.core.user_here("s-a")
+        self.assertIn("s-a", self.core.post("s-a", self.room, "@a 新版做完了")["wake"])
+
     def test_hourly_self_wakes_all_night_are_never_blocked(self):
         # 夜間排程每小時 @自己 一次，中間沒有別人說話：間隔超過 30 分鐘，一直叫得醒
         from rooms import core as core_mod
