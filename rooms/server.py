@@ -36,7 +36,7 @@ def _log_rejected(path, token):
 NONCES = sigauth.NonceCache()
 SigError = sigauth.SigError
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 分頁圖示：瀏覽器也會自己來要 /favicon.ico，一併給 SVG
@@ -274,6 +274,11 @@ def make_handler(core, remote=False):
             if path == "/api/turns" and method == "POST":
                 return core.turn_put(actor, a.get("text", ""), a.get("said_at", ""), a.get("msg_id", ""), a.get("who", "user"),
                                      relay="" if remote else str(a.get("relay") or ""))   # 代送只有本機的轉送程式能說
+            if path == "/api/spawn_queue/claim" and method == "POST":
+                return core.spawn_claim()
+            if path == "/api/spawn_queue/done" and method == "POST":
+                return core.spawn_done(a.get("id", ""), a.get("ok") in (True, 1, "1", "true"), a.get("detail", ""),
+                                       a.get("session", ""), a.get("account", ""))
             if path == "/api/vault" and method == "POST":
                 return core.vault_put(actor, a.get("name", ""), a.get("data", ""))
             if path.startswith("/api/vault"):
@@ -317,6 +322,11 @@ def make_handler(core, remote=False):
                 if sub == "host" and method == "POST":
                     return core.host_request(actor, room_id, a.get("quote", ""),
                                              take=a.get("take", True) not in (False, 0, "0", "false"))
+                if sub == "spawn" and method == "POST":
+                    # 雲端成員附原話申請開成員；准了由本機轉送程式代開（/api/spawn_queue）。代送只有本機的轉送程式能說
+                    return core.spawn_request(actor, room_id, a.get("name", ""), a.get("role", ""), a.get("text", ""),
+                                              a.get("quote", ""), a.get("account", ""), a.get("model", ""),
+                                              a.get("tool_id", ""), relay="" if remote else str(a.get("relay") or ""))
                 if sub == "delete" and method == "POST":
                     return core.delete_room(actor, room_id, evict=a.get("evict") in (True, 1, "1", "true"))
                 if sub == "hops" and method == "POST":

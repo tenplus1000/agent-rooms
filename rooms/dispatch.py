@@ -1589,6 +1589,50 @@ def context_loop():
         time.sleep(120)
 
 
+SPAWN_EVERY = 5      # 幾秒看一次有沒有准了、等代開的開成員申請
+
+
+def run_spawn(req):
+    """代開一筆核心准了的開成員申請（雲端成員申請的，它碰不到這台的帳號和對話）：用 room spawn 同一套開，
+    身分記成申請的成員，權限、名字、額度由 cli.spawn 和核心再查一次。回 (成功與否, 說明, cli.spawn 的結果或 None)。"""
+    import contextlib
+    import io
+    from rooms import cli
+    room_id = req["room_id"]
+    cwd = req.get("repo") or os.path.join(cli.data_dir(), "files", room_id)
+    account = req.get("account") or None
+    if account and account not in CLAUDE_NAMES and account not in NAMES.values():
+        return False, (f"這台沒有帳號 {account}（Claude：{'、'.join(CLAUDE_NAMES) or '無'}；"
+                       f"Codex：{'、'.join(NAMES.values()) or '無'}）"), None
+    out = io.StringIO()
+    try:
+        if not req.get("repo"):
+            os.makedirs(cwd, exist_ok=True)
+        with contextlib.redirect_stdout(out):
+            result = cli.spawn(req["by"], room_id, req["name"], req["role"], req["text"], cwd, account, req.get("model"))
+    except SystemExit as error:          # cli 出錯用 sys.exit(訊息)
+        return False, str(error.code if error.code is not None else "room spawn 中途停了"), None
+    except Exception as error:           # noqa: BLE001  任何錯都要回報給申請的人，不能讓這筆卡在代開中
+        return False, f"{type(error).__name__}: {error}", None
+    return True, "；".join(result.get("notes") or ()), result
+
+
+def spawn_loop():
+    """領核心准了的開成員申請，一筆一筆代開，開完回報（核心在房裡記一筆、叫醒申請的人）。"""
+    while True:
+        try:
+            req = call("POST", "/api/spawn_queue/claim")
+            if req:
+                ok, detail, result = run_spawn(req)
+                call("POST", "/api/spawn_queue/done", id=req["id"], ok=ok, detail=detail,
+                     session=(result or {}).get("spawned") or "", account=(result or {}).get("account") or "")
+                log(req["by"], "代開成員", req["id"], req["name"], "開好" if ok else "沒開成", detail)
+                continue
+        except Exception as error:
+            log("spawn", "代開成員時出錯", error)
+        time.sleep(SPAWN_EVERY)
+
+
 def hint_loop():
     """下線、還沒收起來的對話：帶著主機上才有的證據（目標、對話最後一段）請核心問判官該不該收起來。"""
     while True:
@@ -1808,6 +1852,7 @@ def main():
     threading.Thread(target=records_loop, daemon=True).start()
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
+    threading.Thread(target=spawn_loop, daemon=True).start()
     from rooms import fire, slack
     slack_members = slack.members()
     fire_members = fire.members()
@@ -1824,7 +1869,9 @@ def main():
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
                 if session in slack_members:
-                    workers[session] = slack.SlackWorker(session, slack_members[session])
+                    # 兩邊都設了：頻道裡收發，發完再用網址叫醒它（它平時睡著，自己不會去看頻道）
+                    conf = dict(slack_members[session], fire=fire_members.get(session))
+                    workers[session] = slack.SlackWorker(session, conf)
                 elif session in fire_members:
                     workers[session] = fire.FireWorker(session, fire_members[session])
                 else:

@@ -318,3 +318,60 @@ def host(log_path, state, x, room, rid, take):
     except OSError:
         pass
     return prob, error
+
+
+# 遠端成員申請開成員：原話查核只證明使用者講過這句，這句是不是「要它開這個成員、做這件事」由這題判。
+# 配對驗過的案例記在 docs/remote-spawn.md。
+SPAWN = ("{user} 這段話是不是要「{x}」本人開一個新的 AI 成員來做下面申請裡的工作？"
+         "只叫{x}自己做、只是提到或問起要不要開人、說先不要開、要別人去開（包括叫{x}轉告別人去開），"
+         "或要開的人做的是另一件事，都不算。")
+# 第二題只問「要去開的人是不是它」：只靠第一題時，「請別房主持開」會被當成要它開（0.54～0.57 放行）。兩題取低的。
+SPAWN_WHO = ("{user} 這段話裡，要去開新成員的人是不是「{x}」本人？他點名或指的是別人、別間房的主持、別的角色，就不是；"
+             "沒點名、直接對{x}說，或點名的就是{x}（名字或它坐的位置），就是。")
+SPAWN_THRESHOLD = 0.5
+
+
+def spawn_state(speaker, x, room, rid, where, said, member, role, text, context=(), seat="", others=()):
+    """where：這段話在哪說的；member／role／text：申請要開的成員名字、負責什麼、派工內容；context：這段話之前的幾則；
+    seat：x 憑什麼能在這間開成員（「這間房的主持」、「全域角色「常駐」」），讓判官分得出「某某房主持」是不是在說它；
+    others：房間工具裡別的職位（叫法和現任），使用者常用職位叫人，判官不知道這些詞是職位時會當成普通的字讀過去。"""
+    lines = [f"「{x}」是房間工具裡的一個 AI 對話" + (f"，是{seat}" if seat else "") + f"，在房間「{room}」（{rid}）能開新成員。"
+             f"房間工具裡的幫手都是 AI 成員：{speaker} 說派人、找人幫忙、開成員、開個 Codex／Claude，都是開新成員。"]
+    if others:
+        lines.append(f"房間工具裡別的職位（{speaker} 用這些叫法叫的是別人，不是「{x}」）：" + "、".join(others) + "。")
+    if context:
+        lines += ["", f"{where.rstrip('裡')}在這之前的對話："] + [f"- {who}：「{' '.join(t.split())}」" for who, t in context]
+    lines += ["", f"{speaker} 在{where}說了這段話（訊息裡的 @名字 是他點名的對象）：", f"「{said}」",
+              "", f"「{x}」現在申請在房間「{room}」開一個新的 AI 成員：",
+              f"- 名字：{member}", f"- 負責：{role}", f"- 派工內容：「{' '.join(text.split())[:600]}」"]
+    return "\n".join(lines)
+
+
+def spawn(log_path, state, x, room_id):
+    """回 (機率, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。叫不到就擋（開成員等得起，不能放錯）。"""
+    questions = {"spawn": {"type": "noul", "instructions": SPAWN.format(user=USER_NAME, x=x)},
+                 "who": {"type": "noul", "instructions": SPAWN_WHO.format(user=USER_NAME, x=x)}}
+    model = os.environ.get("ROOMS_JUDGE_MODEL", "").strip() or MODEL
+    row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": "spawn",
+           "room_id": room_id, "requested_model": model, "state": state, "questions": questions}
+    started = time.time()
+    prob, error = None, None
+    try:
+        headers = {"Content-Type": "application/json"}
+        if _key() and "openrouter.ai" in _url():
+            headers["Authorization"] = f"Bearer {_key()}"
+        req = urllib.request.Request(_url(), data=request_body(model, state, questions), method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+            got = json.loads(resp.read().decode("utf-8"))
+        prob = min(float(got["answers"][k]["noul"]) for k in questions)
+        row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        row["error"] = error
+    row["elapsed"] = round(time.time() - started, 2)
+    try:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return prob, error

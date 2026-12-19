@@ -1898,6 +1898,133 @@ class Core:
             self._commit()
             return self._room_view(room_id)
 
+    SPAWN_STALE = 900           # 轉送程式領走一筆開成員申請後這麼久沒回報，當成中途斷了（不重開，告訴申請的人）
+
+    def _spawn_log(self, row):
+        with open(self.data / "spawn_requests.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": _now(), **row}, ensure_ascii=False) + "\n")
+
+    def spawn_request(self, actor, room_id, name, role, text, quote, account="", model="", tool_id="", relay=""):
+        """雲端成員（用鑰匙或簽章連進來的，或由本機轉送程式代收代送的，例如只能從 Slack 找的）申請開新成員。
+        本機的 Claude／Codex 照舊直接 room spawn，不走這條（設計見 docs/remote-spawn.md）。
+
+        核心只判准不准：申請的人要是那間房的負責人或全域角色（職位要准開成員；不是它的專屬管道還要准跨房傳訊），
+        附的原話要是使用者 HOST_MAX_AGE 內說的（它跟使用者的對話，含它自己上傳的；或任何一間房裡使用者的發言），
+        判官判這句是要它開這個成員做這件事。准了記成一筆待開的申請，由本機轉送程式領走、用 room spawn 同一套代開
+        （核心可能跑在容器裡，碰不到帳號和對話）。每次申請記在 <data>/spawn_requests.jsonl；過了權限那關的，准或擋都在房裡記一筆。"""
+        quote, name, role, text = (str(v or "").strip() for v in (quote, name, role, text))
+        account, model, tool_id = (str(v or "").strip() for v in (account, model, tool_id))
+        log = {"by": actor, "room_id": room_id, "name": name, "quote": quote[:200], "relay": relay or None}
+        with self.cond:
+            me = self._agent(actor) if actor != USER else None
+            if not me or not (self._is_remote(actor) or relay):
+                raise RoomError("這條是給連不到這台電腦的雲端成員用的；本機的成員直接用 room spawn 開", 403)
+            room = self._room(room_id)
+            if room["owner"] != actor and actor not in self._globals():
+                self._spawn_log({**log, "ok": False, "reason": "不是負責人"})
+                raise RoomError(f"只有 {room_id} 的{OWNER_LABEL}或全域角色能開新成員（現在是 {self.name_of(room['owner'])}）", 403)
+            self._require_perm(actor, "spawn")
+            if room.get("desk") != actor:
+                self._require_perm(actor, "cross_room")
+            if not name or not role or not text:
+                raise RoomError("要寫新成員的名字（name）、它在做什麼（role）、派工內容（text）")
+            self._check_name_free(name, None)
+            repo = None
+            if tool_id:
+                tool = self.state.get("tools", {}).get(tool_id)
+                if not tool or room_id not in tool.get("rooms", []) or not tool.get("repo"):
+                    raise RoomError(f"{room_id} 沒有接上 {tool_id}，或它沒登記 repo（room tools 看這間接了哪些）")
+                repo = tool["repo"]
+            hosting = f"房間「{room['name']}」（{room_id}）的{OWNER_LABEL}" if room["owner"] == actor else \
+                f"全域角色「{self.role_titles().get(self._globals()[actor]['kind'], '')}」"
+            me_name, room_name = me["name"], room["name"]
+            titles = self.role_titles()
+            mine = (self._globals().get(actor) or {}).get("kind")
+            holders = {g["kind"]: self.name_of(s) for s, g in self._globals().items()}
+            others = [f"「{t}」" + (f"（現任：{holders[k]}）" if holders.get(k) and holders[k] != t else "")
+                      for k, t in titles.items() if k != mine]
+
+        def refuse(msg, status, **more):
+            log.update(ok=False, reason=msg, **more)
+            self._spawn_log(log)
+            with self.cond:
+                self._emit(room_id, "notice", actor, text=f"申請開新成員「{name}」被擋下：{msg}", spawn_refused=True,
+                           **({"quote": more["quote_proof"]} if more.get("quote_proof") else {}))
+                self._commit()
+            raise RoomError(msg, status)
+
+        if len(re.sub(r"\s+", "", quote)) < self.QUOTE_MIN:
+            refuse(f"要附 {USER_NAME} 叫你開這個成員的原話（逐字，至少 {self.QUOTE_MIN} 個字）", 400)
+        hit = self._recent_user_words(actor, quote)
+        if not hit:
+            refuse(f"查不到 {USER_NAME} 在 {self.HOST_MAX_AGE // 60} 分鐘內說過這句（找的是你上傳的對話原文、和各房間裡他的發言）；"
+                   f"先把他的話上傳，或請 {USER_NAME} 在房裡講", 403)
+        state = judge.spawn_state(USER_NAME, me_name, room_name, room_id, hit["where"], hit["said"][:1200],
+                                  name, role, text, hit.get("context"), seat=hosting, others=others)
+        prob, err = judge.spawn(str(self.data / "judge.jsonl"), state, me_name, room_id)
+        proof = {"source": hit["source"], "at": hit["at"], "prob": None if prob is None else round(prob, 2)}
+        log.update(source=hit["source"], said_at=hit["at"], prob=prob)
+        if prob is None:
+            refuse(f"判官現在叫不到（{err}），先擋下；稍後再試，或請 {USER_NAME} 開", 503, quote_proof=proof)
+        if prob < judge.SPAWN_THRESHOLD:
+            refuse(f"判官判 {USER_NAME} 這句不是要你開這個成員做這件事（{prob:.2f}）", 403, quote_proof=proof)
+        with self.cond:
+            room = self._room(room_id)
+            if room["owner"] != actor and actor not in self._globals():
+                refuse(f"{room_id} 的{OWNER_LABEL}剛剛換成 {self.name_of(room['owner'])}，這次申請不算", 409)
+            rid = f"S{self.state.get('spawn_seq', 0) + 1}"
+            self.state["spawn_seq"] = int(rid[1:])
+            req = {"id": rid, "room_id": room_id, "by": actor, "name": name, "role": role, "text": text,
+                   "account": account or None, "model": model or None, "tool_id": tool_id or None, "repo": repo,
+                   "quote": proof, "status": "approved", "at": _now()}
+            self.state.setdefault("spawn_requests", {})[rid] = req
+            src = "對方上傳的紀錄" if hit["source"] == "uploaded" else "對話紀錄" if hit["source"] == "conversation" else f"房間 {hit['source']}"
+            self._emit(room_id, "notice", actor, spawn_request=rid, quote=proof,
+                       text=f"申請開新成員「{name}」（{role}）：憑 {USER_NAME} 的原話〔{src}〕，判官 {proof['prob']}，通過，"
+                            f"等本機的轉送程式代開（{rid}）")
+            log.update(ok=True, request=rid)
+            self._spawn_log(log)
+            self._commit()
+            return dict(req)
+
+    def spawn_claim(self):
+        """本機轉送程式領一筆准了、還沒開的申請（領走就改成 spawning，同一筆不會開兩次）；沒有回 None。
+        領走後 SPAWN_STALE 秒還沒回報的當成中途斷了：不重開（可能其實開好了），標失敗並告訴申請的人去看房裡成員。"""
+        with self.cond:
+            reqs = self.state.get("spawn_requests", {})
+            now = time.time()
+            for req in reqs.values():
+                if req["status"] == "spawning" and now - req.get("claimed", now) > self.SPAWN_STALE:
+                    self._spawn_finish(req, False, "轉送程式領走後沒有回報，可能中途斷了；不自動重開，先用 room who 看成員開出來了沒")
+            pick = next((r for r in reqs.values() if r["status"] == "approved"), None)
+            if pick:
+                pick.update(status="spawning", claimed=now)
+            self._commit()
+            return dict(pick) if pick else None
+
+    def spawn_done(self, req_id, ok, detail="", session="", account=""):
+        """轉送程式回報代開的結果：在房裡記一筆、叫醒申請的人（它要知道開好了沒）。"""
+        with self.cond:
+            req = self.state.get("spawn_requests", {}).get(req_id)
+            if not req:
+                raise RoomError(f"沒有這筆開成員申請：{req_id}", 404)
+            if req["status"] != "spawning":
+                raise RoomError(f"{req_id} 現在是 {req['status']}，不是代開中", 409)
+            req.update(session=session or None, account=account or None)
+            event = self._spawn_finish(req, bool(ok), str(detail or "")[:1500])
+            self._commit()
+            return event
+
+    def _spawn_finish(self, req, ok, detail):
+        req.update(status="done" if ok else "failed", done=_now(), detail=detail)
+        self._spawn_log({"request": req["id"], "by": req["by"], "room_id": req["room_id"], "ok": ok, "detail": detail,
+                         "session": req.get("session")})
+        text = (f"已替 {self.name_of(req['by'])} 開好新成員「{req['name']}」" + (f"（帳號 {req['account']}）" if req.get("account") else "")
+                if ok else f"替 {self.name_of(req['by'])} 開新成員「{req['name']}」沒開成") + (f"：{detail}" if detail else "")
+        wake = [req["by"]] if req["by"] in self.state["agents"] else []
+        return self._emit(req["room_id"], "notice", "", from_name="房間", text=f"{text}（{req['id']}）",
+                          spawn_request=req["id"], about=req["by"], wake=wake)
+
     def identity_for_key(self, token):
         """鑰匙 → 身分；對不上回 None。"""
         if not token:

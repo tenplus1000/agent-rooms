@@ -110,6 +110,37 @@ class SlackMemberTest(unittest.TestCase):
         agent = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
         self.assertEqual(agent["delivery"]["action"], "slack_sent")
 
+    def test_sleeping_member_is_woken_once_per_batch_after_posting(self):
+        """同時設了叫醒網址的（平時睡著、不會自己看頻道）：一批發完按一次門鈴，沒設的不按。"""
+        fired = []
+        self.worker.conf["fire"] = "trig_x"
+        self.worker.fire_token = "ft"
+        with mock.patch("rooms.fire.fire", lambda trig, tok, text: fired.append((trig, tok, text)) or "cse_1"):
+            self.core.post("s-a", self.room, "@小點 第一件")
+            self.core.post("s-a", self.room, "@小點 第二件")
+            got = self.pending()
+            self.worker.deliver(got["room_id"], got["events"])
+            self.assertEqual(len(self.fake.posts), 2)
+            self.assertEqual(len(fired), 1)                       # 一批一次
+            self.assertEqual(fired[0][:2], ("trig_x", "ft"))
+            del self.worker.conf["fire"]
+            self.core.post("s-a", self.room, "@小點 第三件")
+            got = self.pending()
+            self.worker.deliver(got["room_id"], got["events"])
+            self.assertEqual(len(fired), 1)                       # 沒設網址的照舊只發 Slack
+
+    def test_sleeping_member_wake_failure_is_reported_but_posts_stay(self):
+        self.worker.conf["fire"] = "trig_x"
+        self.worker.fire_token = "ft"
+        with mock.patch("rooms.fire.fire", side_effect=RuntimeError("HTTP 400")):
+            self.core.post("s-a", self.room, "@小點 第一件")
+            got = self.pending()
+            self.worker.deliver(got["room_id"], got["events"])
+        self.assertEqual(len(self.fake.posts), 1)
+        self.assertEqual(self.pending()["events"], [])
+        agent = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
+        self.assertIn("叫醒", agent["delivery"]["detail"])
+
     def test_reply_in_thread_is_posted_back_once(self):
         self.core.post("s-a", self.room, "@小點 幫看一下")
         got = self.pending()
@@ -254,6 +285,41 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual(args[1], "host")
         self.assertNotIn("--said-at", args[2])
         self.assertIn("--quote", args[2])
+
+    def test_spawn_without_a_quote_is_refused_and_told_how(self):
+        """開成員要附使用者原話：沒附就不申請、不存，告訴它怎麼寫。"""
+        import subprocess
+        self.core.set_owner(USER, self.room, "dots-x")
+        with mock.patch("subprocess.run", side_effect=AssertionError("不該直接跑 room spawn")), \
+                mock.patch("rooms.judge.spawn", side_effect=AssertionError("不該申請")):
+            self.reply('/room spawn 畫圖 "把 K6 畫成圖" --role "畫圖表"')
+        self.assertIn("--quote", self.fake.posts[-1][1])
+        self.assertIn("沒有申請", self.fake.posts[-1][1])
+        self.assertNotIn("spawn_requests", self.core.state)
+
+    def test_spawn_stores_the_quote_then_asks(self):
+        import datetime
+        import json as _json
+        self.core.set_owner(USER, self.room, "dots-x")
+        said_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        with mock.patch("subprocess.run", side_effect=AssertionError("不該直接跑 room spawn")), \
+                mock.patch("rooms.judge.spawn", return_value=(0.9, None)):
+            self.reply(f'/room spawn 畫圖 --role "畫圖表" --quote "你開個人去把 K6 畫成圖" --said-at {said_at} --account acct-b -'
+                       "\n把 K6 的資料抓下來畫成圖")
+        saved = [r for f in self.core._turn_files() if "dots-x" in str(f) for r in map(_json.loads, open(f))]
+        self.assertEqual([(r["who"], r["text"], r["via"]) for r in saved], [("user", "你開個人去把 K6 畫成圖", "slack")])
+        (req,) = self.core.state["spawn_requests"].values()
+        self.assertEqual((req["by"], req["name"], req["role"], req["text"], req["account"], req["status"]),
+                         ("dots-x", "畫圖", "畫圖表", "把 K6 的資料抓下來畫成圖", "acct-b", "approved"))
+
+    def test_spawn_refused_by_the_core_is_told_back(self):
+        import datetime
+        self.core.set_owner(USER, self.room, "dots-x")
+        said_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        with mock.patch("rooms.judge.spawn", return_value=(0.1, None)):
+            self.reply(f'/room spawn 畫圖 "畫圖" --role "畫圖表" --quote "你自己畫就好不用開人" --said-at {said_at}')
+        self.assertIn("沒有申請成", self.fake.posts[-1][1])
+        self.assertIn("判官", self.fake.posts[-1][1])
 
     def test_only_messages_asking_it_can_raise_no_reply(self):
         """換主持這類通知、沒 @ 它的，送過去沒回也不提醒；@ 它的發言判官叫不到（測試裡關著）就照舊提醒。"""

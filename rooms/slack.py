@@ -12,6 +12,9 @@
   ROOMS_SLACK_MEMBERS="<房間身分>=<頻道 ID>:<它的 Slack 使用者 ID>"，多個用逗號分隔
   ROOMS_SLACK_TOKEN_FILE  機器人的 token 檔（預設 ~/.config/agent-rooms/slack-bot.token），
                           需要 chat:write、channels:history、files:write、files:read
+  同一個身分也寫在 ROOMS_FIRE_MEMBERS：它平時睡著、不會自己看頻道（例如 Claude 的 Duet）。
+  每批發到頻道後再打一次它的叫醒網址，它醒來用自己的 Slack 機器人讀頻道、在討論串回；
+  回覆照樣由這裡貼回房間。它自己不用連核心，筆電也不用開入口。
 """
 import html
 import json
@@ -46,16 +49,19 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
           "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你），"
           "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
-          "task list|claim|submit|close、off、on、role、create、hosts、spawn、quota；指令那行不會貼進房間。"
+          "task list|claim|submit|close、off、on、role、create、hosts、quota；指令那行不會貼進房間。"
           "使用者在你 App 裡說的話用 /room said <JSON> 推上來（一筆或一串 {\"text\",\"said_at\",\"msg_id\",\"who\":\"user\"|\"agent\"}），存成你的原話紀錄，原話查核查得到；存好不回話。"
           "使用者叫你當某間房的主持：/room host <房號> --quote \"<他的原話逐字>\" --said-at <他說的時間>（卸任加 --off），原話會先存進紀錄再申請。"
+          "使用者叫你開新成員：/room spawn <名字> \"<派工>\" --role \"<它在做什麼>\" --quote \"<他叫你開的原話逐字>\" --said-at <他說的時間>"
+          "（可加 --account、--model、--tool <工具代號>（在那個 repo 開）、--room <房號>；派工寫成放在最後的 -，內容接在後面或下一行起），"
+          "原話先存進紀錄再申請，判官判過由本機代開，開好房裡會通知你。"
           "記憶快照：/room vault <檔名> \"<JSON 字串內容>\"，放進你的個人保管區，跟原話分開。"
           "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
-# 轉給 room 指令跑的（它的身分、核心判權限）。不放：host（要使用者原話，它拿不出可查證的）、
+# 轉給 room 指令跑的（它的身分、核心判權限）。不放：host、spawn（要附使用者原話，各自先存原話再申請，見 host()、spawn()）、
 # 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
-PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "spawn", "quota"}
+PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "quota"}
 from rooms.identity import USER as _USER_ID
 IDENTITY_FLAGS = {"--session", "--user", "--as", "--" + _USER_ID}      # 換身分的參數（--<使用者 id> 是 --user 的別名）
 QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})   # Slack／手機會把引號換成彎的
@@ -244,7 +250,13 @@ class SlackWorker(dispatch.Worker):
         """叫醒它的訊息一則發一則（不合併），每發成一則就推進游標；沒叫醒它的當成下一則的前情。
         Slack 明確拒絕就停在那一則，之後再試。"""
         room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
-        before, first = [], True
+        before, first, posted = [], True, []
+        try:
+            self._deliver(room_id, room, events, before, first, posted)
+        finally:
+            self.wake(room_id, posted)
+
+    def _deliver(self, room_id, room, events, before, first, posted):
         for k, event in enumerate(events):
             if event.get("from") == self.session:
                 # 它自己的話（回覆裡提到自己的名字會被當成 @自己）：不送回去給它
@@ -284,6 +296,7 @@ class SlackWorker(dispatch.Worker):
             call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
             call("POST", "/api/touch", session=self.session)
             before = []
+            posted.append(event)
             if not got["ts"]:
                 self.fail("uncertain", f"#{event['seq']} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", [event])
                 continue
@@ -299,6 +312,25 @@ class SlackWorker(dispatch.Worker):
             self.sent.append(self.last_sent)
             self.reported = None
             self.note("slack_sent", f"#{event['seq']} 已發到 Slack" + (f"（附 {len(files)} 個檔）" if files else "") + "，等它回覆")
+
+    def wake(self, room_id, posted):
+        """設了叫醒網址的：這批發到頻道後按一次門鈴（一批一次，不是一則一次）。"""
+        from rooms import fire
+        trigger = self.conf.get("fire")
+        if not trigger or not posted:
+            return None
+        newest = posted[-1]["seq"]
+        try:
+            if not getattr(self, "fire_token", None):
+                with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
+                    self.fire_token = fh.read().strip()
+            run_id = fire.fire(trigger, self.fire_token, f"房間 {room_id} 有人找你（#{newest}），請到 Slack 頻道看")
+        except Exception as error:
+            self.fail("fire_failed", f"訊息發到 Slack 了，但叫醒它的網址打不通（{error}）；它下次醒來看頻道還是看得到",
+                      posted)
+            return None
+        self.note("fired", f"#{newest} 已發到 Slack 並叫醒它（{run_id}）")
+        return run_id
 
     def board(self, room_id):
         """這間房的白板：跟上次給它看的不一樣才附上（它沒辦法自己去讀）。"""
@@ -491,6 +523,8 @@ class SlackWorker(dispatch.Worker):
                 return self.vault(arg)
             if name == "host":
                 return self.host(arg, given)
+            if name == "spawn":
+                return self.spawn(arg, given)
             room_id = self.here()
             if not room_id:
                 return self.tell(None, "你現在不在任何房間，沒有資料夾可看。")
@@ -584,6 +618,62 @@ class SlackWorker(dispatch.Worker):
                 return self.tell(None, f"附的原話存不進原話紀錄（{error}），沒有申請。")
         keep = [w for i, w in enumerate(words) if w != "--said-at" and (i == 0 or words[i - 1] != "--said-at")]
         return self.passthrough(self.here(), "host", shlex.join(keep), given)
+
+    SPAWN_USAGE = ('/room spawn <名字> "<派工>" --role "<它在做什麼>" --quote "<使用者叫你開的原話逐字>" --said-at <他說的時間>'
+                   '（可加 --account、--model、--tool <工具代號>、--room <房號>；派工長的話寫成放在最後的 -，內容接在後面或下一行起）')
+
+    def spawn(self, arg, given):
+        """申請開新成員：它是只能從 Slack 找的雲端成員，碰不到這台的帳號，不能像本機成員直接 room spawn。
+        跟 host() 一樣，附的原話先存進它的原話紀錄，再用它的身分送申請；核心查原話、判官判意思，准了由本機轉送程式代開。
+        沒附原話不申請，告訴它怎麼寫。"""
+        import hashlib
+        import shlex
+        try:
+            words = shlex.split(arg.translate(QUOTES))
+        except ValueError as error:
+            return self.tell(None, f"/room spawn {arg} 的引號沒有配對好（{error}），沒有申請。")
+        flags, rest, i = {}, [], 0
+        while i < len(words):
+            w = words[i]
+            if w.startswith("--"):
+                key, eq, val = w[2:].partition("=")
+                if key not in ("role", "quote", "said-at", "account", "model", "tool", "room"):
+                    return self.tell(None, f"/room spawn 不收 --{key}；寫法：{self.SPAWN_USAGE}。沒有申請。")
+                if not eq:
+                    if i + 1 >= len(words):
+                        return self.tell(None, f"/room spawn 的 --{key} 後面沒有值；寫法：{self.SPAWN_USAGE}。沒有申請。")
+                    i, val = i + 1, words[i + 1]
+                flags[key] = val
+            else:
+                rest.append(w)
+            i += 1
+        if len(rest) != 2 or not flags.get("role"):
+            return self.tell(None, f"/room spawn 寫法：{self.SPAWN_USAGE}。沒有申請。")
+        name, text = rest
+        if text == "-":
+            text = (given or "").strip()
+            if not text:
+                return self.tell(None, "/room spawn 的派工寫了 -，但後面沒有內容（下一行起寫），沒有申請。")
+        quote, said_at = flags.get("quote", "").strip(), flags.get("said-at", "").strip()
+        if not quote:
+            return self.tell(None, f"開新成員要附使用者叫你開的原話，核心查得到他說過、判官判過才開：{self.SPAWN_USAGE}。沒有申請。")
+        room_id = (flags.get("room") or "").upper() or self.here()
+        if not room_id:
+            return self.tell(None, "你現在不在任何房間；用 --room <房號> 指定要在哪間開。沒有申請。")
+        try:
+            call("POST", "/api/turns", text=quote, said_at=said_at, who="user", relay="slack",
+                 msg_id="quote-" + hashlib.sha256((said_at + quote).encode()).hexdigest()[:16], **{"as": self.session})
+        except Exception as error:      # noqa: BLE001
+            return self.tell(room_id, f"附的原話存不進原話紀錄（{error}），沒有申請。")
+        try:
+            got = call("POST", f"/api/rooms/{room_id}/spawn", name=name, role=flags["role"], text=text, quote=quote,
+                       account=flags.get("account", ""), model=flags.get("model", ""), tool_id=flags.get("tool", ""),
+                       relay="slack", **{"as": self.session})
+        except Exception as error:      # noqa: BLE001  被擋的原因（查不到原話、判官判不過、權限）要讓它知道
+            log(self.session, "申請開成員", name, "被擋", error)
+            return self.tell(room_id, f"/room spawn {name}：沒有申請成（{error}）")
+        log(self.session, "申請開成員", name, (got or {}).get("id"))
+        # 准了不另外回話：開好或沒開成，房裡會通知、叫醒它（省一次觸發）
 
     def passthrough(self, room_id, name, arg, given):
         """其他房間操作：用它的身分跑同一支 room 指令（本機成員用的那支），權限、檢查全照核心，結果整段回給它。"""
