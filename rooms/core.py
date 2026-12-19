@@ -1239,7 +1239,41 @@ class Core:
 
     # ── 附件：對話框貼的截圖、拖進來的檔案。存在 <data>/files/<房號>/，看得到那間房的人才拿得到 ──
 
-    FILE_LIMIT = 25 * 1024 * 1024
+    FILE_LIMIT = 25 * 1024 * 1024            # 遠端成員、整檔 base64 的舊入口
+    LOCAL_FILE_LIMIT = 2 * 1024 ** 3          # 本機串流上傳（影片之類）：邊收邊寫進檔案，不進記憶體
+
+    def save_file_stream(self, actor, room_id, name, stream, length):
+        """本機入口的串流上傳：讀 length 位元組、一塊一塊寫進房間資料夾。遠端成員一律走 save_file（25MB、限類型）。"""
+        import secrets
+        with self.cond:
+            self._require_see(actor, room_id)
+        if self._is_remote(actor):
+            raise RoomError("遠端成員用 /upload（base64，上限 25 MB）", 403)
+        if length <= 0:
+            raise RoomError("檔案是空的")
+        if length > self.LOCAL_FILE_LIMIT:
+            raise RoomError(f"檔案太大（上限 {self.LOCAL_FILE_LIMIT // 1024 ** 3} GB）")
+        safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
+        rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
+        path = self.data / "files" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        left = length
+        try:
+            with open(part, "wb") as fh:
+                while left:
+                    chunk = stream.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise RoomError("上傳中斷，檔案沒收完整")
+                    fh.write(chunk)
+                    left -= len(chunk)
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
+        import mimetypes
+        meta = {"rel": rel, "name": name or safe, "size": length, "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
+        self._file_log({"op": "put", "by": actor, **meta})
+        return meta
 
     def save_file(self, actor, room_id, name, data_b64):
         import base64
@@ -1295,7 +1329,7 @@ class Core:
         rows = []
         if folder.is_dir():
             for path in sorted(folder.iterdir()):
-                if path.is_file() and not path.is_symlink():
+                if path.is_file() and not path.is_symlink() and not path.name.endswith(".part"):   # .part：還在上傳
                     rel = f"{room_id}/{path.name}"
                     who = by.get(rel)
                     rows.append({"rel": rel, "name": path.name.split("-", 3)[-1], "size": path.stat().st_size,
@@ -1454,6 +1488,20 @@ class Core:
         if kind.startswith("text/") or kind in ("application/json",):
             kind += "; charset=utf-8"      # 沒寫編碼，瀏覽器會用 Latin-1 解，中文變亂碼
         return path.read_bytes(), kind
+
+    def file_for(self, actor, rel):
+        """跟 read_file 一樣查權限，回 (路徑, 類型)，讓伺服器一塊一塊送（大影片不整檔讀進記憶體）。"""
+        room_id = rel.split("/", 1)[0]
+        with self.cond:
+            self._require_see(actor, room_id)
+        path = self._file_path(rel)
+        import mimetypes
+        kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if path.suffix.lower() in (".md", ".markdown"):
+            kind = "text/plain"
+        if kind.startswith("text/") or kind in ("application/json",):
+            kind += "; charset=utf-8"
+        return path, kind
 
     def screen_rights(self, actor, room_id, text):
         """成員的訊息裡有權利合規提醒（授權、同意範圍、補助規定、要先查證權利……）就不收，退回給他。

@@ -58,6 +58,31 @@ def call(method, path, actor=None, **params):
     return payload["result"]
 
 
+def upload_file(room, actor, path):
+    """附檔：本機核心收串流（上限 2 GB，邊讀邊送，不整檔進記憶體）。"""
+    size = os.path.getsize(path)
+    query = urllib.parse.urlencode({"as": actor, "name": os.path.basename(path)})
+    with open(path, "rb") as fh:
+        req = urllib.request.Request(f"{BASE}/api/rooms/{room}/upload_raw?{query}", data=fh, method="POST",
+                                     headers={"Content-Type": "application/octet-stream", "Content-Length": str(size),
+                                              "X-Rooms-Via": "cli"})
+        try:
+            with urllib.request.urlopen(req, timeout=max(70, size // (5 << 20))) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            payload = json.loads(error.read().decode("utf-8") or "{}")
+            if error.code == 403:                 # 連的是遠端入口：收不了串流，改用 base64（上限 25 MB）
+                import base64
+                with open(path, "rb") as again:
+                    return call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
+                                data=base64.b64encode(again.read()).decode())
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            raise CoreDown(f"連不上房間核心 {BASE}：{getattr(error, 'reason', error)}")
+    if not payload.get("ok"):
+        sys.exit(f"錯誤：{payload.get('error')}")
+    return payload["result"]
+
+
 def current_room(actor, given=None):
     if given:
         return given
@@ -1460,12 +1485,7 @@ def main(argv=None):
             print(f"#{event['seq']} {local_time(event['at'], '%Y-%m-%d %H:%M:%S %Z')} " + line_for(event, name))
         return
     if a.cmd == "say":
-        import base64
-        files = []
-        for path in a.file or []:
-            with open(path, "rb") as fh:
-                files.append(call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
-                                  data=base64.b64encode(fh.read()).decode()))
+        files = [upload_file(room, actor, path) for path in a.file or []]
         return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None,
                          in_turn="1" if _busy(actor) else None))
     if a.cmd == "board":

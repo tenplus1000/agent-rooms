@@ -92,10 +92,43 @@ def make_handler(core, remote=False):
                 return {}
             return json.loads(self._raw.decode("utf-8"))
 
+        def _stream_upload(self, room_id, query):
+            """本機入口的大檔上傳：本文是檔案原始位元組，邊讀邊寫，不轉 base64、不整檔進記憶體。
+            遠端入口不開（遠端成員走 /upload，有類型與 25 MB 限制）。"""
+            if remote:
+                raise RoomError("遠端入口不收串流上傳，用 /upload", 403)
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                return core.save_file_stream(query.get("as", ""), room_id, query.get("name", ""), self.rfile, length)
+            except RoomError:
+                self.close_connection = True          # 本文可能沒讀完，這條連線不能再用
+                raise
+
+        def _send_file(self, path, kind):
+            size = path.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "private, no-cache")
+            self.end_headers()
+            with open(path, "rb") as fh:
+                while True:
+                    chunk = fh.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+
         def _dispatch(self, method):
             url = urlparse(self.path)
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
             try:
+                raw = re.fullmatch(r"/api/rooms/([^/]+)/upload_raw", url.path)
+                if method == "POST" and raw:
+                    return self._send(200, {"ok": True, "result": self._stream_upload(raw.group(1), query)})
+                if method == "GET" and url.path.startswith("/api/files/") and not remote:
+                    from urllib.parse import unquote
+                    path, kind = core.file_for(query.get("as", ""), unquote(url.path[len("/api/files/"):]))
+                    return self._send_file(path, kind)
                 body = self._body() if method in ("POST", "PUT") else {}
                 args = {**query, **body}
                 actor = args.get("as", "")

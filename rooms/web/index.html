@@ -3378,9 +3378,20 @@ function drawAttach() {
 function b64(file) {
   return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = bad; r.readAsDataURL(file); });
 }
+// 本機：檔案原樣串流上傳（上限 2 GB，影片也行）；從遠端入口開的頁面收不了串流，改用舊的 base64（上限 25 MB）
+async function uploadOne(roomId, a) {
+  if (!store.get("key", "")) {
+    const q = new URLSearchParams({ as: S.ov.user.id, name: a.name });
+    const resp = await fetch(`/api/rooms/${roomId}/upload_raw?${q}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: a.file });
+    const got = await resp.json().catch(() => ({ ok: false, error: `上傳失敗（HTTP ${resp.status}）` }));
+    if (resp.ok && got.ok) return got.result;
+    if (resp.status !== 403) throw new Error(got.error || `上傳失敗（HTTP ${resp.status}）`);
+  }
+  return api("POST", `/api/rooms/${roomId}/upload`, { name: a.name, data: await b64(a.file) });
+}
 async function uploadAll(roomId) {
   const out = [];
-  for (const a of S.attach) out.push(await api("POST", `/api/rooms/${roomId}/upload`, { name: a.name, data: await b64(a.file) }));
+  for (const a of S.attach) out.push(await uploadOne(roomId, a));
   return out;
 }
 // 送一則訊息到 here（底下那欄和對話視窗的輸入框共用）；withAttach：連同底下那欄附的檔一起送
