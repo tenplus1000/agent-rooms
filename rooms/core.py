@@ -2675,6 +2675,9 @@ class Core:
         plan.setdefault("cards", {})
         if not plan.get("ranked"):
             self._plan_migrate_priority(plan)
+        if not plan.get("done_unranked"):
+            self._plan_rerank(plan)                 # 舊資料：結案的卡還占著名次，拿掉、後面往前補
+            plan["done_unranked"] = True
         return plan
 
     @staticmethod
@@ -2684,16 +2687,19 @@ class Core:
 
     def _plan_group_cards(self, plan, group):
         """這一組的卡，照現在的名次排（沒有名次的排最後，同名次照卡號）。"""
-        cards = [c for c in plan["cards"].values() if group in self._plan_groups(c)]
+        cards = [c for c in plan["cards"].values() if group in self._plan_groups(c) and c.get("status") != "done"]
         return sorted(cards, key=lambda c: ((c.get("rank") or {}).get(group, float("inf")), int(c["id"][1:])))
 
     def _plan_rerank(self, plan, place=None, key=None):
         """把每一組重新排成 1..N（不重複、連續）。place＝(卡, 組, 名次)：先把那張卡插到那個名次，其他卡往後讓。
-        key＝自訂先後（舊資料轉換用）；沒給就照現在的名次。"""
-        groups = {g for c in plan["cards"].values() for g in self._plan_groups(c)}
+        key＝自訂先後（舊資料轉換用）；沒給就照現在的名次。結案的卡不排名（不占名次），重開時排那一組最後。"""
+        live = [c for c in plan["cards"].values() if c.get("status") != "done"]
+        if place and place[0].get("status") == "done":
+            raise RoomError("結案的卡沒有名次；要排先把狀態改回來")
+        groups = {g for c in live for g in self._plan_groups(c)}
         order = {}
         for g in groups:
-            line = [c for c in plan["cards"].values() if g in self._plan_groups(c)]
+            line = [c for c in live if g in self._plan_groups(c)]
             line.sort(key=(lambda c: key(c, g)) if key else
                       (lambda c: ((c.get("rank") or {}).get(g, float("inf")), int(c["id"][1:]))))
             order[g] = line
@@ -2704,7 +2710,7 @@ class Core:
             order[group] = line
         at = {g: {c["id"]: i for i, c in enumerate(line, 1)} for g, line in order.items()}
         for c in plan["cards"].values():
-            c["rank"] = {g: at[g][c["id"]] for g in self._plan_groups(c)}      # 照卡上房間的順序存
+            c["rank"] = {} if c.get("status") == "done" else {g: at[g][c["id"]] for g in self._plan_groups(c)}   # 照卡上房間的順序存
 
     def _plan_migrate_priority(self, plan):
         """舊資料的高／中／低轉成房內排名：每一組照 高→中→低→未定、同級照卡號排成 1..N；列上的優先序拿掉（列的順序就是順序）。"""
@@ -2792,6 +2798,8 @@ class Core:
         card["status"] = self._plan_status(status)
         if card["status"] != before:
             card.pop("freed", None)
+            if "done" in (before, card["status"]):
+                self._plan_rerank(self._plan())
             card["log"] = ((card.get("log") or []) + [{"by": self.name_of(actor), "at": _now(), "action": "status",
                                                        "before": {"status": before}, "after": {"status": card["status"]}}]
                            )[-PLAN_LOG_KEEP:]
@@ -2938,6 +2946,8 @@ class Core:
                     card.pop("freed", None)         # 狀態動了＝有人接手了，「可以動了」的標記就不用再提醒
                     if card["status"] == "done":
                         self._plan_release(card, "done")
+                    if "done" in (before, card["status"]):
+                        self._plan_rerank(self._plan())     # 結案讓出名次、後面往前補；重開排最後
             if fields.get("rooms") is not None:
                 card["rooms"] = self._plan_rooms(fields["rooms"])
                 self._plan_rerank(self._plan())     # 進新房的排最後，離開的房後面往前補
@@ -3087,6 +3097,8 @@ class Core:
     @staticmethod
     def plan_rank_text(card):
         """「R2 第 1 優先、R5 第 3 優先」；沒連房是「全域第 2 優先」。"""
+        if card.get("status") == "done":
+            return "已結案，不排名"
         rank = card.get("rank") or {}
         return "、".join(f"{PLAN_GLOBAL_NAME if g == PLAN_GLOBAL else g} 第 {n} 優先" for g, n in rank.items()) or "還沒排"
 

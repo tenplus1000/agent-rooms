@@ -2428,10 +2428,11 @@ function boardView(host) {
   const setCard = (id, body) => send(`/api/plan/${id}`, body);
   const setRow = (id, n, body) => send(`/api/plan/${id}/rows/${n}`, body);
   const roomName = id => ((rooms.find(x => x.room_id === id) || {}).name || "");
-  const groupSize = g => plan.cards.filter(c => planGroups(c).includes(g)).length;
+  const groupSize = g => plan.cards.filter(c => c.status !== "done" && planGroups(c).includes(g)).length;   // 結案的卡不占名次
   const rankOf = (c, g) => (c.rank || {})[g] || Infinity;
   // 房內排名的標籤：那一組只有這張卡就固定第 1，只顯示、不給選；不只一張才是按鈕，點了選第幾
   function rankChips(c, focus) {
+    if (c.status === "done") return el("div", { class: "pranks" });          // 結案的卡沒有名次
     return el("div", { class: "pranks" }, ...planGroups(c).map(g => {
       const n = (c.rank || {})[g], size = groupSize(g), key = `${c.id}:${g}`;
       const cls = "prank" + (n === 1 ? " top" : "") + (g === focus ? " focus" : "");

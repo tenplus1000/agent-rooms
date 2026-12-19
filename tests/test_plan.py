@@ -309,8 +309,8 @@ class Stacking(Base):
         self.assertEqual(c3["after"], p2["id"])                          # 只放開直接接在後面的
         keeper = cli.keeper_plan_text(self.core.plan("maint"))
         self.assertIn(f"前面那張已結案、可以動了：{p2['id']}", keeper.splitlines()[1])
-        self.assertIn(f"{p2['id']} 看板｜還沒開始｜全域 第 2 優先｜還沒有房間｜0 列｜{p1['id']} 已結案，可以動了", keeper)
-        self.assertIn(f"{p3['id']} 更後面｜還沒開始｜全域 第 3 優先｜還沒有房間｜0 列｜接在 {p2['id']}「看板」後面（等 {p2['id']}）", keeper)
+        self.assertIn(f"{p2['id']} 看板｜還沒開始｜全域 第 1 優先｜還沒有房間｜0 列｜{p1['id']} 已結案，可以動了", keeper)
+        self.assertIn(f"{p3['id']} 更後面｜還沒開始｜全域 第 2 優先｜還沒有房間｜0 列｜接在 {p2['id']}「看板」後面（等 {p2['id']}）", keeper)
         self.core.plan_set(USER, p2["id"], status="doing")
         self.assertNotIn("freed", self.core._plan_card(p2["id"]))
         self.assertNotIn("可以動了", cli.keeper_plan_text(self.core.plan("maint")))
@@ -906,3 +906,25 @@ class HostStatus(Base):
             self.core.plan_set("m1", other, status="doing")
         with self.assertRaises(RoomError):          # 房裡的一般成員不是主持
             self.core.plan_set("m2", other, status="doing")
+
+
+class DoneCardsGiveUpTheirRank(unittest.TestCase):
+    """結案的卡不占名次：後面的往前補；重開排那一組最後；結案的卡不能排名次。"""
+
+    def test_closing_and_reopening(self):
+        import tempfile
+        from rooms.core import Core, RoomError
+        from rooms.identity import USER
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Core(tmp)
+            a, b, c = (core.plan_add(USER, t) for t in ("甲", "乙", "丙"))
+            core.plan_set(USER, b["id"], status="done")
+            cards = {x["id"]: x for x in core._plan()["cards"].values()}
+            self.assertEqual(cards[b["id"]]["rank"], {})
+            self.assertEqual(list(cards[c["id"]]["rank"].values()), [2])          # 丙從 3 補到 2
+            with self.assertRaises(RoomError):
+                core.plan_set(USER, b["id"], rank=1)
+            core.plan_set(USER, b["id"], status="doing")
+            cards = {x["id"]: x for x in core._plan()["cards"].values()}
+            self.assertEqual(list(cards[b["id"]]["rank"].values()), [3])          # 重開排最後
+            self.assertEqual(list(cards[a["id"]]["rank"].values()), [1])
