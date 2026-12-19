@@ -110,6 +110,14 @@ class McpAdminTest(unittest.TestCase):
         self.assertEqual((post[1], post[2]), ("/api/rooms/R9/post", RES))
         self.assertTrue(post[3]["text"].startswith("@研究員 "))
 
+    def test_spawn_brief_marks_the_spawner_in_turn(self):
+        # 交代裡寫「做完 @我」：派工的人正在跑這一輪，核心才不會把這則當成叫醒自己
+        with mock.patch.object(dispatch, "in_turn", return_value=True):
+            got, error = self.call("room_spawn", self.spawn_args(text="做完 @常駐 回報"), meta())
+        self.assertFalse(error, got)
+        post = next(c for c in self.core.calls if c[1].endswith("/post"))
+        self.assertEqual(post[3].get("in_turn"), "1")
+
     def test_spawn_in_a_linked_tool_repo(self):
         got, error = self.call("room_spawn", self.spawn_args(room_id="R1", tool_id="K1"), meta())
         self.assertFalse(error, got)

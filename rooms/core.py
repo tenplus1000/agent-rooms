@@ -1506,7 +1506,7 @@ class Core:
             if desk and actor != desk and desk not in wake:
                 wake.append(desk)                     # 專屬管道：使用者講的話都是給那個全域角色的
             for sid in self._globals():
-                if sid in mentions and sid not in members and sid != actor:
+                if sid in mentions and sid not in members and sid != actor and sid not in wake:
                     wake.append(sid)                  # 全域角色不在房裡，@ 它照樣叫醒
             by_hand = actor != USER or via == "page"
             if actor == USER:

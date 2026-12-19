@@ -980,6 +980,15 @@ def spawn_allowed(actor, room_id):
     return room
 
 
+def _busy(actor):
+    """發言的對話此刻是不是在跑一輪；查不到當作不是（照常叫醒）。"""
+    from rooms import dispatch
+    try:
+        return actor != USER and dispatch.in_turn(actor)
+    except Exception:
+        return False
+
+
 def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
@@ -1002,7 +1011,9 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     call("POST", "/api/register", session=thread_id, kind="claude" if claude else "codex", name=name, spawned_by=actor)
     call("POST", "/api/move", thread_id, session=thread_id, room_id=room_id)
     call("POST", "/api/role", actor, session=thread_id, role=role)
-    posted = call("POST", f"/api/rooms/{room_id}/post", actor, text=f"@{name} {text}")
+    # 派工的交代常寫「做完 @我 回報」：派工的人正在這一輪裡，寫到自己的名字不是要叫醒自己（同 say）
+    posted = call("POST", f"/api/rooms/{room_id}/post", actor, text=f"@{name} {text}",
+                  in_turn="1" if _busy(actor) else None)
     attach = dispatch.claude_member_hint(thread_id, dispatch.claude_member(thread_id)) if claude else dispatch.resume_hint(thread_id, home)
     acc = account if claude else dispatch.account_name(home)
     try:
@@ -1450,13 +1461,8 @@ def main(argv=None):
             with open(path, "rb") as fh:
                 files.append(call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
                                   data=base64.b64encode(fh.read()).decode()))
-        from rooms import dispatch
-        try:
-            busy = actor != USER and dispatch.in_turn(actor)
-        except Exception:
-            busy = False
         return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None,
-                         in_turn="1" if busy else None))
+                         in_turn="1" if _busy(actor) else None))
     if a.cmd == "board":
         if a.set:
             text = sys.stdin.read() if a.set == "-" else open(a.set, encoding="utf-8").read()

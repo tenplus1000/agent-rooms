@@ -665,6 +665,13 @@ class SelfMentionInTurnTest(unittest.TestCase):
         self.assertTrue(ev.get("self_in_turn"))
         self.assertNotIn("self_call", ev)
 
+    def test_user_mentioning_a_global_role_in_its_own_desk_wakes_it_once(self):
+        self.core.register("s-g", kind="claude", name="維修員")
+        self.core.set_global(USER, "s-g", "maintainer")
+        desk, _ = self.core._desk_room(USER, "s-g")
+        ev = self.core.post(USER, desk, "@維修員 看一下")
+        self.assertEqual(ev["wake"], ["s-g"])
+
     def test_a_scheduled_self_call_after_the_turn_still_wakes_you(self):
         ev = self.core.post("s-me", self.room, "@編曲 背景測試跑完了")
         self.assertIn("s-me", ev["wake"])
