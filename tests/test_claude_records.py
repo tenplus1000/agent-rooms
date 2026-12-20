@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import tempfile
@@ -476,19 +477,33 @@ class DetachOnSwitchTest(InPlaceTest):
         data.update(remoteControlChosenLinks=links, replBridgePlaceholders={l: {"pid": 1} for l in links}, keep="me")
         json.dump(data, open(path, "w"))
 
-    def test_switching_closes_the_old_connection_and_forgets_it_in_the_new_account(self):
-        self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
+    def test_switching_removes_every_rc_record_and_forgets_the_link_in_the_new_account(self):
+        cmd = C({"type": "system", "subtype": "local_command", "content": "<command-name>/remote-control</command-name>"})
+        out = C({"type": "system", "subtype": "local_command", "content": "<local-command-stdout></local-command-stdout>"})
+        note = C({"type": "system", "subtype": "informational", "content": "Remote Control doesn't show this conversation's earlier messages on your other devices, because"})
+        other = C({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>ok</local-command-stdout>"})
+        self.write(owner(A1, O1), bridge(A1, O1), RC_ON, note, TALK, cmd, out, RC_OFF, other, TALK)
         self.set_links(self.second, ["cse_1", "cse_other"])
         os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
         got = cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
         self.assertFalse(got["remote_control"])
-        last = json.loads(open(self.path).read().splitlines()[-1])
-        self.assertEqual((last["type"], last["bridgeSessionId"]), ("bridge-session", ""))   # 已斷線
+        text = open(self.path).read()
+        for gone in ("bridge-session", "bridge_status", "earlier messages", "/remote-control", "disconnected"):
+            self.assertNotIn(gone, text)
+        self.assertEqual(text.count('"hi"'), 2)
+        self.assertIn("ok", text)                                   # 別的指令的輸出不動
+        self.assertIn(A2, text)                                     # 帳號已改成新帳號
         data = json.load(open(self.conf(self.second)))
-        self.assertEqual(data["remoteControlChosenLinks"], ["cse_other"])                  # 別段對話的不動
+        self.assertEqual(data["remoteControlChosenLinks"], ["cse_other"])
         self.assertEqual(list(data["replBridgePlaceholders"]), ["cse_other"])
         self.assertEqual(data["keep"], "me")
-        self.assertIsNone(cr.scan(self.path)["bridge"])
+        saved = glob.glob(os.path.join(cr.STATE_DIR, "rc-strip", "*.removed.json"))
+        cr.restore(saved[0])                                        # 拿掉的行放得回去
+        self.assertIn("bridge-session", open(self.path).read())
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(RC_ON)
+        cr.strip_rc(self.path)
+        self.assertTrue(cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)["same_account"])
 
     def test_same_account_leaves_the_connection_alone(self):
         before = self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
@@ -496,12 +511,13 @@ class DetachOnSwitchTest(InPlaceTest):
         cr.prepare(self.path, self.main, self.homes, log=lambda *a: None)
         self.assertEqual(open(self.path, "rb").read(), before)
 
-    def test_already_closed_connection_gets_no_extra_line(self):
-        self.write(owner(A1, O1), bridge(A1, O1), C({"type": "bridge-session", "sessionId": "s1", "bridgeSessionId": ""}), TALK)
-        n = len(open(self.path).read().splitlines())
+    def test_same_account_keeps_rc_after_a_switch(self):
+        self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
         os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
-        cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
-        self.assertEqual(len(open(self.path).read().splitlines()), n)
+        cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)      # 換到第二個帳號：拿光
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(C({"type": "bridge-session", "sessionId": "s1", "bridgeSessionId": "cse_2"}) + RC_ON)   # 在新帳號開了 RC
+        self.assertTrue(cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)["remote_control"])
 
 
 class CredentialOrgTest(unittest.TestCase):

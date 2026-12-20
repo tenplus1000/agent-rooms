@@ -335,25 +335,83 @@ def prepare(path, home, homes=None, log=print):
         if result["skipped"]:
             log("帳號紀錄長度對不上、沒改", os.path.basename(path), "位置", result["skipped"])
         if not same:
-            detach(path, info, home, log)
+            n = strip_rc(path)
+            if mark is not None and os.path.basename(path) in _load(SWITCH_FILE, {}):
+                marks = _load(SWITCH_FILE, {})
+                marks[os.path.basename(path)]["offset"] = 0       # RC 紀錄都拿掉了：之後寫的全是這個帳號的
+                _save(SWITCH_FILE, marks)
+            if n:
+                log("換帳號：拿掉紀錄裡的 RC 連線與開關紀錄", os.path.basename(path), n, "行")
+            forget_links(info.get("bridges") or (), home, log=log, name=os.path.basename(path))
     return result
 
 
-def detach(path, info, home, log=print):
-    """換帳號開之前：不讓 Claude Code 自己接回舊的 RC 連線。連線在伺服器上屬於開它的那個帳號，換帳號接回去
-    會是一條不補舊訊息的連線（紀錄裡標 noHistoryBackfill），手機上看不到之前的對話、還會跳「may be from a different
-    account」。所以：
-    1. 最後一條連線還連著，就在紀錄最後補一行「已斷線」（跟使用者手動關 RC 時 Claude Code 自己寫的一樣）；
-    2. 要開的帳號設定裡記著這段對話的連線（remoteControlChosenLinks、replBridgePlaceholders），拿掉。
-    之後使用者自己開 RC，就開一條新的連線；帳號紀錄已經全部改成這個帳號，新連線會補上舊訊息（2026-12-18 實測）。"""
-    session = os.path.basename(path)[:-len(".jsonl")]
-    if info.get("bridge"):
-        st = os.stat(path)
-        with open(path, "ab") as fh:
-            fh.write(json.dumps({"type": "bridge-session", "sessionId": session, "bridgeSessionId": "",
-                                 "lastSequenceNum": 0}, separators=(",", ":")).encode("utf-8") + b"\n")
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    ids = set(info.get("bridges") or ())
+RC_NOTE = "earlier messages on your other devices"
+
+
+def _rc_record(line, after_rc_command):
+    """這一行是不是 RC 的紀錄：連線（bridge-session）、「RC 已開啟」、「不顯示舊訊息」、使用者打 /remote-control 和它的輸出。"""
+    if line.startswith(b'{"type":"bridge-session"'):
+        return True
+    if b'"type":"system"' not in line[:200] and b'"system"' not in line:
+        return False
+    if (b"bridge_status" not in line and b"remote-control" not in line and b"Remote Control" not in line
+            and not after_rc_command):
+        return False
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(row, dict) or row.get("type") != "system":
+        return False
+    content = row.get("content")
+    content = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    sub = row.get("subtype")
+    if sub == "bridge_status":
+        return True
+    if sub == "informational" and RC_NOTE in content:
+        return True
+    if sub == "local_command" and ("/remote-control" in content or RC_OFF in content
+                                   or (after_rc_command and "local-command-stdout" in content)):
+        return True
+    return False
+
+
+def strip_rc(path):
+    """換帳號開之前：拿掉紀錄裡所有 RC 的紀錄（連線、開關、「不顯示舊訊息」），讓 Claude Code 當成這段對話從沒開過 RC。
+    RC 連線在伺服器上屬於開它的帳號；紀錄裡只要還有別的帳號開的連線，換帳號後開 RC 就是一條不補舊訊息的連線
+    （noHistoryBackfill），手機上看不到之前的對話。2026-12-20 兩個帳號各實測過：拿光之後自己開 RC，舊對話都看得到。
+    逐塊讀寫、不留快取；拿掉的行連同行號存在 rc-strip/，可以用 restore() 放回。不改修改時間。回拿掉幾行。"""
+    st = os.stat(path)
+    removed, tmp, after_cmd = [], path + ".rc-strip.tmp", False
+    with open(path, "rb") as src, open(tmp, "wb") as out:
+        for no, line in enumerate(src, 1):
+            if len(line) <= LINE_LIMIT and _rc_record(line, after_cmd):
+                removed.append([no, line.decode("utf-8", "replace")])
+                after_cmd = b"/remote-control" in line and b"command-name" in line
+                continue
+            after_cmd = False
+            out.write(line)
+        _drop_cache(src.fileno())
+        out.flush()
+        _drop_cache(out.fileno())
+    if not removed:
+        os.remove(tmp)
+        return 0
+    os.makedirs(os.path.join(STATE_DIR, "rc-strip"), exist_ok=True)
+    keep = os.path.join(STATE_DIR, "rc-strip", f"{os.path.basename(path)}.{int(time.time())}.removed.json")
+    with open(keep, "w", encoding="utf-8") as fh:
+        json.dump({"path": path, "removed": removed}, fh, ensure_ascii=False)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.replace(tmp, path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return len(removed)
+
+
+def forget_links(bridges, home, log=print, name=""):
+    """要開的帳號設定裡記著這段對話的 RC 連線（remoteControlChosenLinks、replBridgePlaceholders）就拿掉：
+    記著的話，Claude Code 不帶 --remote-control 也會自己接回那條連線。"""
+    ids = set(bridges)
     if not ids:
         return
     places = [os.path.join(home.rstrip("/"), ".claude.json")]
@@ -378,7 +436,7 @@ def detach(path, info, home, log=print):
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.chmod(tmp, os.stat(conf).st_mode & 0o777)
         os.replace(tmp, conf)
-        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", os.path.basename(path), sorted(ids))
+        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", name, sorted(ids))
         return
 
 
