@@ -69,3 +69,46 @@ class BigUploadTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as got:
             urllib.request.urlopen(req)
         self.assertIn(got.exception.code, (401, 403))
+
+
+class RemoteDownloadTest(unittest.TestCase):
+    """遠端入口下載房間資料夾的大檔：一塊一塊送、收 Range 續傳；權限照舊（看不到那間房就拿不到）。
+    起因 2026-12-20：雲端成員下載 69 MB 影片每次到約 45 MB 就斷，Range 也接不起來。"""
+
+    setUp_base = BigUploadTest.setUp
+    serve = BigUploadTest.serve
+    tearDown = BigUploadTest.tearDown
+
+    def setUp(self):
+        self.setUp_base()
+        self.blob = os.urandom(1 << 20) * 3 + b"tail"
+        self.rel = self.core.save_file_stream("s-a", self.room, "片.mp4", io.BytesIO(self.blob), len(self.blob))["rel"]
+        self.remote = self.serve(remote=True)
+        self.key = self.core.issue_key(USER, "s-a")["key"]        # 甲之後算遠端成員（雲端助理那樣）
+
+    def get(self, rng=None, key=None):
+        req = urllib.request.Request(f"{self.remote}/api/files/{urllib.request.quote(self.rel)}",
+                                     headers={"Authorization": f"Bearer {key or self.key}", **({"Range": rng} if rng else {})})
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as error:
+            return error.code, dict(error.headers), error.read()
+
+    def test_whole_file_streams_over_the_remote_entry(self):
+        status, headers, body = self.get()
+        self.assertEqual((status, headers["Accept-Ranges"], body), (200, "bytes", self.blob))
+
+    def test_range_resumes_where_it_broke(self):
+        cut = 45 * 1024 + 7
+        status, headers, body = self.get(f"bytes={cut}-")
+        self.assertEqual((status, headers["Content-Range"], body), (206, f"bytes {cut}-{len(self.blob) - 1}/{len(self.blob)}", self.blob[cut:]))
+        self.assertEqual(self.get("bytes=0-9")[2], self.blob[:10])
+        self.assertEqual(self.get("bytes=-4")[2], b"tail")
+        self.assertEqual(self.get(f"bytes={len(self.blob)}-")[0], 416)
+
+    def test_permission_and_key_still_checked(self):
+        self.assertEqual(self.get(key="wrong")[0], 401)
+        self.core.register("s-b", "claude", "乙")
+        other = self.core.issue_key(USER, "s-b")["key"]
+        self.assertEqual(self.get(key=other)[0], 403)                 # 乙不在那間房

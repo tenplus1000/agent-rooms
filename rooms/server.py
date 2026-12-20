@@ -105,18 +105,46 @@ def make_handler(core, remote=False):
                 raise
 
         def _send_file(self, path, kind):
+            """一塊一塊送，不整檔進記憶體；收 Range（bytes=a-b、a-、-n），斷了可以從斷的地方接著下載。
+            連線的 30 秒逾時是「一次送出要在 30 秒內送完」：對方慢時 1 MB 一塊會超過，大檔送到一半被切斷，
+            所以送檔時改成 64 KB 一塊、每塊放寬到 120 秒。"""
             size = path.stat().st_size
-            self.send_response(200)
+            start, end = 0, size - 1
+            want = self.headers.get("Range", "")
+            m = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", want) if want else None   # 多段、看不懂的照整檔回
+            if m and m.group(1) == m.group(2) == "":
+                m = None
+            if m:
+                a, b = m.group(1), m.group(2)
+                if a == "":
+                    start, end = max(0, size - int(b)), size - 1
+                else:
+                    start, end = int(a), min(int(b), size - 1) if b else size - 1
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            else:
+                self.send_response(200)
             self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "private, no-cache")
             self.end_headers()
+            self.connection.settimeout(120)
+            left = end - start + 1
             with open(path, "rb") as fh:
-                while True:
-                    chunk = fh.read(1 << 20)
+                fh.seek(start)
+                while left:
+                    chunk = fh.read(min(left, 1 << 16))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+                    left -= len(chunk)
 
         def _dispatch(self, method):
             url = urlparse(self.path)
@@ -125,9 +153,10 @@ def make_handler(core, remote=False):
                 raw = re.fullmatch(r"/api/rooms/([^/]+)/upload_raw", url.path)
                 if method == "POST" and raw:
                     return self._send(200, {"ok": True, "result": self._stream_upload(raw.group(1), query)})
-                if method == "GET" and url.path.startswith("/api/files/") and not remote:
+                if method == "GET" and url.path.startswith("/api/files/") and url.path != "/api/files/delete":
                     from urllib.parse import unquote
-                    path, kind = core.file_for(query.get("as", ""), unquote(url.path[len("/api/files/"):]))
+                    actor = self._remote_actor(url.path, dict(query)) if remote else query.get("as", "")
+                    path, kind = core.file_for(actor, unquote(url.path[len("/api/files/"):]))
                     return self._send_file(path, kind)
                 body = self._body() if method in ("POST", "PUT") else {}
                 args = {**query, **body}
