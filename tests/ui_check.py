@@ -54,7 +54,8 @@ local.serve(8797)
 data = tempfile.mkdtemp(prefix="rooms-ui-")
 OUT = os.path.join(data, "shot")
 print("暫存資料與截圖：", data)
-env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_JUDGE="off", ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
+REMOTE = 8796
+env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
            PYTHONPATH=ROOT)
 core = subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.2)
@@ -1646,6 +1647,21 @@ try:
     js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); settle(0.3)
     check("窄窗：最後一個看得到", last_chip_ok())
     shot("頂列窄窗")
+
+    # 從網路入口（要鑰匙）打開：每 2.5 秒的更新都拿到 401，問鑰匙的視窗只能有一個，不能一層層疊上來蓋住貼好的那層
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    good = call("POST", "/api/keys", identity="user", label="手機")["key"]
+    ws.cdp("Page.navigate", url=f"http://127.0.0.1:{REMOTE}/"); time.sleep(8)
+    dialogs = "document.querySelectorAll('.layer .dialog').length"
+    check("網路入口沒鑰匙：問鑰匙的視窗只有一個", js(dialogs) == 1)
+    def answer(text):
+        js(f"(() => {{ const f = document.querySelector('.layer .dialog input'); f.value = {json.dumps(text)};"
+           " [...document.querySelectorAll('.layer .dialog button')].find(b => b.textContent === '記住').click(); })()")
+    answer("wrong-key"); time.sleep(1.5)
+    check("鑰匙不對：再問一次並說不對，還是只有一個", js(dialogs) == 1 and "不對" in js("document.querySelector('.layer .dialog').textContent"))
+    answer("  " + good[:20] + " " + good[20:] + "\n"); time.sleep(4)
+    check("貼上時夾到空白也收：視窗關掉、讀得到房間", js(dialogs) == 0 and js("!!(S.ov && S.ov.rooms.length)"))
+    shot("網路入口貼好鑰匙")
     shot("結束")
 finally:
     chrome.terminate(); core.terminate()

@@ -589,7 +589,10 @@ async function api(method, path, params = {}) {
   const cached = overview && overviewCache?.url === url && overviewCache.key === key && overviewCache.value === S.ov ? overviewCache : null;
   if (cached?.tag) headers["If-None-Match"] = cached.tag;
   const resp = await fetch(url, { method, headers, body, cache: overview ? "no-store" : "default" });
-  if (resp.status === 401) { await askKey(); return api(method, path, params); }
+  if (resp.status === 401) {
+    if (!(await askKey(!!key))) throw new Error("沒有鑰匙，連不進這個入口");
+    return api(method, path, params);
+  }
   if (resp.status === 304 && cached) return S.ov;
   const tag = overview && resp.headers.get("ETag");
   const raw = overview && !tag ? await resp.text() : null;
@@ -601,9 +604,15 @@ async function api(method, path, params = {}) {
   if (overview) overviewCache = { url, key, tag, raw, value: data.result };
   return data.result;
 }
-function askKey() {
-  return dialog({ title: "這個入口要鑰匙", text: "從網路連進來要帶鑰匙（room key 發的那一串）。", input: "鑰匙", ok: "記住" })
-    .then(v => { if (v) store.set("key", v.trim()); });
+// 同一時間只問一次：每 2.5 秒的更新、其他請求都可能拿到 401，各開一個對話框會一層層疊上來，
+// 新的那層搶走焦點、蓋住剛貼好鑰匙的那層，按「記住」按到的是空的那層。
+let keyAsking = null;
+function askKey(wrong) {
+  if (keyAsking) return keyAsking;
+  keyAsking = dialog({ title: "這個入口要鑰匙", input: "鑰匙", ok: "記住",
+    text: (wrong ? "這把鑰匙不對，再貼一次。" : "") + "從網路連進來要帶鑰匙（room key 發的那一串）。" })
+    .then(v => { const k = (v || "").replace(/\s+/g, ""); if (k) store.set("key", k); keyAsking = null; return k; });
+  return keyAsking;
 }
 
 // ── 小工具 ───────────────────────────────────────
