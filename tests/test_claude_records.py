@@ -450,6 +450,21 @@ class RemoteControlRuleTest(InPlaceTest):
         self.assertFalse(self.rc(self.second)["remote_control"])                     # 從沒開過 RC
 
 
+class PreCompactOrganizationsTest(InPlaceTest):
+    """自動壓縮那一行記著壓縮前訊息的組織；跟這次登入的不一樣，Remote Control 就不顯示舊訊息，所以也要改。"""
+    def test_compact_boundary_organisations_are_rewritten(self):
+        compact = ('{"parentUuid":null,"type":"system","subtype":"compact_boundary","content":"Conversation compacted",'
+                   '"compactMetadata":{"trigger":"auto","preCompactOrganizations":["%s"]},"uuid":"u1"}\n' % O1)
+        quoted = '{"type":"user","message":{"content":"\\"preCompactOrganizations\\":[\\"%s\\"]"}}\n' % O1
+        before = self.write(owner(A1, O1), compact, quoted, TALK)
+        os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
+        cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
+        lines = open(self.path).read().splitlines()
+        self.assertEqual(json.loads(lines[1])["compactMetadata"]["preCompactOrganizations"], [O2])
+        self.assertIn(O1, lines[2])                        # 對話內容裡引用到的同樣文字不動
+        self.assertEqual(len(open(self.path, "rb").read()), len(before))
+
+
 class CredentialOrgTest(unittest.TestCase):
     """對話裡記著每次登入用的組織；混著別的帳號的組織時，新開的 RC 連線不同步舊訊息，所以也要改。"""
     def test_login_organisation_is_rewritten_too(self):

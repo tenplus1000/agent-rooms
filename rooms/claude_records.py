@@ -155,6 +155,8 @@ SCAN_CHUNK = 1 << 20
 LINE_LIMIT = 65536        # 帳號紀錄、RC 狀態紀錄都是短行；比這長的行（貼圖、工具輸出）不用看，也不留在記憶體
 FIELD = re.compile(rb'"(accountUuid|organizationUuid|ownerAccountUuid|ownerOrganizationUuid)":\s*"([^"\\]*)"')
 CREDENTIAL_ORG = re.compile(rb'"type":\s*"credential_org"\s*,\s*"organizationUuid":\s*"([^"\\]*)"')
+PRE_COMPACT_ORGS = re.compile(rb'"preCompactOrganizations":\s*\[([^\]]*)\]')
+UUID_IN_LIST = re.compile(rb'"([0-9a-f-]{36})"')
 RC_ON = "/remote-control is active"
 RC_OFF = "Remote Control disconnected."
 
@@ -221,6 +223,17 @@ def scan(path, rc_from=0):
                 if m:
                     out["fields"].append((start, [("organizationUuid", start + m.start(1), m.group(1))]))
             return
+        if b'"preCompactOrganizations"' in line:
+            # 自動壓縮那一行記著「壓縮前的訊息屬於哪個組織」。跟這次登入的組織不一樣時，Remote Control 不顯示舊訊息
+            # （跳「may be from a different account or organization」），所以也要改（2026-12-20：只漏這三行就不顯示）
+            try:
+                kind = json.loads(line).get("subtype")
+            except ValueError:
+                kind = None
+            m = PRE_COMPACT_ORGS.search(line) if kind == "compact_boundary" else None
+            if m:
+                out["fields"].append((start, [("organizationUuid", start + m.start(1) + u.start(1), u.group(1))
+                                              for u in UUID_IN_LIST.finditer(m.group(1))]))
         state = _rc_state(line)
         if state is not None and start >= rc_from:
             out["remote_control"] = state
