@@ -125,6 +125,23 @@ class ReopenTest(unittest.TestCase):
             script = (state / ".local/state/agent-rooms/reopen-s-2.sh").read_text()
         self.assertIn(f"export CLAUDE_CONFIG_DIR={shlex.quote(str(other))}", script)
 
+    def test_shared_transcript_reopens_on_the_account_that_last_opened_it(self):
+        # 兩個帳號資料夾共用同一份紀錄（修改時間一樣）：沒選帳號時照最後一次開它的帳號，不是排第一的主帳號
+        import tempfile
+        other = Path(tempfile.mkdtemp())
+        (other / "projects" / "-work").mkdir(parents=True)
+        with open(other / ".claude.json", "w") as fh:
+            json.dump({"oauthAccount": {"accountUuid": "acc-two", "organizationUuid": "org-two"}}, fh)
+        text = "\n".join(json.dumps(r) for r in [{"type": "session-owner", "accountUuid": "acc-one"},
+                                                  {"type": "user", "cwd": "/srv/e"},
+                                                  {"type": "session-owner", "accountUuid": "acc-two"}])
+        mine, theirs = self.home / "projects" / "-work" / "s-8.jsonl", other / "projects" / "-work" / "s-8.jsonl"
+        mine.write_text(text)
+        theirs.write_text(text)
+        os.utime(theirs, (os.path.getatime(mine), os.path.getmtime(mine)))
+        with mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude2": str(other)}):
+            self.assertEqual(dispatch.claude_transcript("s-8")[3], str(other))
+
     def test_window_that_had_remote_control_reopens_with_it(self):
         # Claude Code 2.1.339 起接回不再自己接上 RC：同帳號接回時照最後的 RC 狀態，開著的要帶 --remote-control
         import tempfile

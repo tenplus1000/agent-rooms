@@ -787,18 +787,26 @@ def claude_transcript(session):
     if not where:
         return None
     found, home = [where[0]], where[1]
-    cwd, mode = None, None
+    cwd, mode, owner = None, None, None
     with open(found[0], encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if '"cwd"' not in line and '"permission-mode"' not in line:
+            if '"cwd"' not in line and '"permission-mode"' not in line and '"session-owner"' not in line:
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
+            if row.get("type") == "session-owner":
+                owner = row.get("accountUuid") or owner
+                continue
             if row.get("type") == "permission-mode":
                 mode = row.get("permissionMode") or mode
             cwd = cwd or row.get("cwd")     # 開始時的資料夾：記憶與專案指示照它載入；中途 cd 去的地方不算
+    # 兩個帳號資料夾共用同一份紀錄檔時（修改時間一樣，分不出最近是誰寫的），照最後一次開它的帳號：
+    # 不然沒選帳號按「開視窗」、自動接回，都會回到排第一的主帳號（2026-12-20：用 claude2 開過，按開視窗又回大帳）
+    if owner:
+        from rooms import claude_records
+        home = next((h for h in claude_homes() if (claude_records.account_of(h) or (None,))[0] == owner), home)
     # 使用者在設定裡定了預設權限模式，就照設定：對話紀錄裡的模式只是它上次被開成什麼，
     # 照紀錄會把使用者後來改的預設蓋掉（2026-12-07：預設改 bypass 了，接回的視窗還是 auto）
     return found[0], cwd or os.path.expanduser("~"), configured_mode(home) or mode, home
