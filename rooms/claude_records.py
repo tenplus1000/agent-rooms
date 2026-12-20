@@ -189,11 +189,12 @@ def _rc_state(line):
     return None
 
 
-def scan(path):
+def scan(path, rc_from=0):
     """逐塊讀過一次對話檔。回 dict：
     fields：[(行開頭位置, [(欄位名, 值的位元組位置, 原本的值 bytes), …])]，session-owner／bridge-session 每行一筆；
     owner：最後一個 session-owner 的 accountUuid（沒有回 None）；
-    remote_control：最後一筆 RC 狀態（開著 True；關掉或從來沒有 False）。WSL 當掉時最後一筆會留在開著。"""
+    remote_control：最後一筆 RC 狀態（開著 True；關掉或從來沒有 False）。WSL 當掉時最後一筆會留在開著。
+    rc_from：只看這個位元組位置之後的 RC 狀態（上次換帳號時記下的檔案長度；換帳號之前那個帳號開的 RC 不算）。"""
     out = {"fields": [], "owner": None, "remote_control": False}
 
     def handle(start, line):
@@ -221,7 +222,7 @@ def scan(path):
                     out["fields"].append((start, [("organizationUuid", start + m.start(1), m.group(1))]))
             return
         state = _rc_state(line)
-        if state is not None:
+        if state is not None and start >= rc_from:
             out["remote_control"] = state
 
     with open(path, "rb") as fh:
@@ -289,15 +290,28 @@ def rewrite(path, info, acct):
     return changed, skipped
 
 
+SWITCH_FILE = "account-switches.json"
+
+
 def prepare(path, home, homes=None, log=print):
     """開這個對話之前：讀一次檔，決定要不要帶 --remote-control，再把帳號紀錄改成 home 登入的帳號。
     回 {"changed": 改了幾行, "skipped": 跳過的行, "remote_control": 要不要帶, "same_account": 是不是同帳號}。
     RC 規則：要開的帳號跟最後一個 session-owner 一樣（或沒有任何 session-owner、或讀不到要開的帳號）算同帳號，
     照最後一筆 RC 狀態；換帳號不帶（Claude Code 換帳號接上 RC 的行為沒把握，讓使用者自己開）。
     判斷用的是改寫之前讀到的帳號。"""
-    info = scan(path)
+    switches = _load(SWITCH_FILE, {})
+    mark = switches.get(os.path.basename(path)) or {}
+    info = scan(path, mark.get("offset", 0))
     acct = account_of(home)
     same = info["owner"] is None or acct is None or info["owner"] == acct[0]
+    if acct and not same:
+        # 換帳號：記下現在的檔案長度。之後用同一個帳號接回時，只看這之後的 RC 狀態——帳號紀錄會被改成新帳號，
+        # 不記的話下次就看不出換過，會拿舊帳號最後開著的 RC 當成這個帳號的（2026-12-20 換帳號後第二次開就帶了 RC）
+        try:
+            switches[os.path.basename(path)] = {"offset": os.path.getsize(path), "account": acct[0]}
+            _save(SWITCH_FILE, switches)
+        except OSError:
+            pass
     result = {"changed": 0, "skipped": [], "remote_control": bool(same and info["remote_control"]), "same_account": same}
     if acct and switch_enabled(homes or [home]):
         result["changed"], result["skipped"] = rewrite(path, info, acct)

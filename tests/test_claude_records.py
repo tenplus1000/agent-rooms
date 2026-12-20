@@ -333,6 +333,9 @@ class InPlaceTest(unittest.TestCase):
         self.homes = [self.main, self.second]
         self.path = os.path.join(self.tmp, "s1.jsonl")
         os.environ.pop("ROOMS_ACCOUNT_SWITCH", None)
+        state = mock.patch.object(cr, "STATE_DIR", os.path.join(self.tmp, "state"))
+        state.start()
+        self.addCleanup(state.stop)
 
     def write(self, *lines):
         with open(self.path, "w", encoding="utf-8") as fh:
@@ -421,7 +424,24 @@ class RemoteControlRuleTest(InPlaceTest):
         got = self.rc(self.main)
         self.assertEqual((got["remote_control"], got["same_account"], got["changed"]), (False, False, 2))
         self.assertNotIn(A2, open(self.path).read())
-        self.assertTrue(self.rc(self.main)["remote_control"])                         # 改完之後再開就是同帳號了
+        # 改完之後再開就是同帳號了，但換帳號之前那個帳號開著的 RC 不算：這個帳號還沒開過 RC，不帶
+        again = self.rc(self.main)
+        self.assertEqual((again["same_account"], again["remote_control"]), (True, False))
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(TALK + RC_ON)                                                    # 換帳號之後自己開了 RC
+        self.assertTrue(self.rc(self.main)["remote_control"])
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(RC_OFF)
+        self.assertFalse(self.rc(self.main)["remote_control"])
+
+    def test_switching_back_counts_only_rc_after_the_latest_switch(self):
+        self.write(owner(A1, O1), RC_ON, TALK)
+        self.assertFalse(self.rc(self.second)["remote_control"])                     # 主帳號 → 第二個
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(RC_ON)
+        self.assertTrue(self.rc(self.second)["remote_control"])
+        self.assertFalse(self.rc(self.main)["remote_control"])                       # 再換回主帳號：不帶
+        self.assertFalse(self.rc(self.main)["remote_control"])                       # 第二個帳號開的 RC 不算主帳號的
 
     def test_no_owner_record_counts_as_same_account(self):
         self.write(TALK, RC_ON)
