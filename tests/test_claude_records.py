@@ -465,6 +465,45 @@ class PreCompactOrganizationsTest(InPlaceTest):
         self.assertEqual(len(open(self.path, "rb").read()), len(before))
 
 
+class DetachOnSwitchTest(InPlaceTest):
+    """換帳號開：不讓 Claude Code 自己接回舊帳號的 RC 連線（那條不補舊訊息），要開的帳號設定裡記的這條連線也拿掉。"""
+    def conf(self, home):
+        return os.path.join(home, ".claude.json")
+
+    def set_links(self, home, links):
+        path = self.conf(home)
+        data = json.load(open(path))
+        data.update(remoteControlChosenLinks=links, replBridgePlaceholders={l: {"pid": 1} for l in links}, keep="me")
+        json.dump(data, open(path, "w"))
+
+    def test_switching_closes_the_old_connection_and_forgets_it_in_the_new_account(self):
+        self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
+        self.set_links(self.second, ["cse_1", "cse_other"])
+        os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
+        got = cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
+        self.assertFalse(got["remote_control"])
+        last = json.loads(open(self.path).read().splitlines()[-1])
+        self.assertEqual((last["type"], last["bridgeSessionId"]), ("bridge-session", ""))   # 已斷線
+        data = json.load(open(self.conf(self.second)))
+        self.assertEqual(data["remoteControlChosenLinks"], ["cse_other"])                  # 別段對話的不動
+        self.assertEqual(list(data["replBridgePlaceholders"]), ["cse_other"])
+        self.assertEqual(data["keep"], "me")
+        self.assertIsNone(cr.scan(self.path)["bridge"])
+
+    def test_same_account_leaves_the_connection_alone(self):
+        before = self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
+        os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
+        cr.prepare(self.path, self.main, self.homes, log=lambda *a: None)
+        self.assertEqual(open(self.path, "rb").read(), before)
+
+    def test_already_closed_connection_gets_no_extra_line(self):
+        self.write(owner(A1, O1), bridge(A1, O1), C({"type": "bridge-session", "sessionId": "s1", "bridgeSessionId": ""}), TALK)
+        n = len(open(self.path).read().splitlines())
+        os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
+        cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
+        self.assertEqual(len(open(self.path).read().splitlines()), n)
+
+
 class CredentialOrgTest(unittest.TestCase):
     """對話裡記著每次登入用的組織；混著別的帳號的組織時，新開的 RC 連線不同步舊訊息，所以也要改。"""
     def test_login_organisation_is_rewritten_too(self):

@@ -197,7 +197,7 @@ def scan(path, rc_from=0):
     owner：最後一個 session-owner 的 accountUuid（沒有回 None）；
     remote_control：最後一筆 RC 狀態（開著 True；關掉或從來沒有 False）。WSL 當掉時最後一筆會留在開著。
     rc_from：只看這個位元組位置之後的 RC 狀態（上次換帳號時記下的檔案長度；換帳號之前那個帳號開的 RC 不算）。"""
-    out = {"fields": [], "owner": None, "remote_control": False}
+    out = {"fields": [], "owner": None, "remote_control": False, "bridges": [], "bridge": None}
 
     def handle(start, line):
         if line.startswith(STRIP_PREFIXES):
@@ -210,6 +210,10 @@ def scan(path, rc_from=0):
                 out["fields"].append((start, found))
             if row.get("type") == "session-owner" and row.get("accountUuid"):
                 out["owner"] = row["accountUuid"]
+            if row.get("type") == "bridge-session":
+                out["bridge"] = row.get("bridgeSessionId") or None      # 空的＝RC 關掉了（斷線時寫的）
+                if out["bridge"] and out["bridge"] not in out["bridges"]:
+                    out["bridges"].append(out["bridge"])
             return
         if b'"credential_org"' in line:
             # 每次登入用的組織也記在對話裡（attachment 的 credential_org）。混著別的帳號的組織時，
@@ -330,7 +334,52 @@ def prepare(path, home, homes=None, log=print):
         result["changed"], result["skipped"] = rewrite(path, info, acct)
         if result["skipped"]:
             log("帳號紀錄長度對不上、沒改", os.path.basename(path), "位置", result["skipped"])
+        if not same:
+            detach(path, info, home, log)
     return result
+
+
+def detach(path, info, home, log=print):
+    """換帳號開之前：不讓 Claude Code 自己接回舊的 RC 連線。連線在伺服器上屬於開它的那個帳號，換帳號接回去
+    會是一條不補舊訊息的連線（紀錄裡標 noHistoryBackfill），手機上看不到之前的對話、還會跳「may be from a different
+    account」。所以：
+    1. 最後一條連線還連著，就在紀錄最後補一行「已斷線」（跟使用者手動關 RC 時 Claude Code 自己寫的一樣）；
+    2. 要開的帳號設定裡記著這段對話的連線（remoteControlChosenLinks、replBridgePlaceholders），拿掉。
+    之後使用者自己開 RC，就開一條新的連線；帳號紀錄已經全部改成這個帳號，新連線會補上舊訊息（2026-12-18 實測）。"""
+    session = os.path.basename(path)[:-len(".jsonl")]
+    if info.get("bridge"):
+        st = os.stat(path)
+        with open(path, "ab") as fh:
+            fh.write(json.dumps({"type": "bridge-session", "sessionId": session, "bridgeSessionId": "",
+                                 "lastSequenceNum": 0}, separators=(",", ":")).encode("utf-8") + b"\n")
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    ids = set(info.get("bridges") or ())
+    if not ids:
+        return
+    places = [os.path.join(home.rstrip("/"), ".claude.json")]
+    if os.path.basename(home.rstrip("/")) == ".claude":
+        places.append(os.path.join(os.path.dirname(home.rstrip("/")), ".claude.json"))
+    for conf in places:
+        try:
+            with open(conf, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not data.get("oauthAccount"):
+            continue
+        links = data.get("remoteControlChosenLinks") or []
+        held = data.get("replBridgePlaceholders") or {}
+        if not (ids & set(links) or ids & set(held)):
+            return
+        data["remoteControlChosenLinks"] = [x for x in links if x not in ids]
+        data["replBridgePlaceholders"] = {k: v for k, v in held.items() if k not in ids}
+        tmp = conf + ".rooms.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.chmod(tmp, os.stat(conf).st_mode & 0o777)
+        os.replace(tmp, conf)
+        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", os.path.basename(path), sorted(ids))
+        return
 
 
 def claim(path, home, homes=None):
