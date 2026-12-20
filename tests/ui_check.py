@@ -650,6 +650,9 @@ try:
     js("[...document.querySelectorAll('.tidy-pop [data-session=\"a5\"] button')].find(b => b.textContent === '收起來').click()"); settle(1.5)
     check("收起來", next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a5")["shelved"])
     key("Escape"); settle(0.4)
+    # 負責人暫時去別間、房裡剩下的都下線：那間還有人顧，不算全部下線
+    js("{ const r = {room_id: 'Rx', name: '顧著的', owner: 'a1', members: [{session: 'zz', name: '下線的', off: {at: 1}}]}; window.__abandoned = roomAbandoned(r) }")
+    check("負責人在別間、還在線：不問刪房", js("window.__abandoned") is False)
     # 房裡的人全部下線：跳確認框，按了就移出並刪房
     for m in call("GET", f"/api/rooms/{r2}")["members"]:
         call("POST", "/api/off", session=m["session"], on=1)

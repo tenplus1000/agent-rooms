@@ -63,7 +63,11 @@ TOOLS = [
         'room_id': ROOM, 'since': field('integer', '只取 seq 大於 since 的事件；不給就是最新的 limit 則。'),
         'before': field('integer', '只取 seq 小於 before 的最新 limit 則（往前翻）。'),
         'limit': field('integer', '事件數量，預設 200。')}),
-    tool('room_say', '向房間發送文字。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
+    tool('room_say', '向房間發送文字，可附檔（交件用）。', {'room_id': ROOM, 'text': TEXT, 'files': {
+        'type': 'array', 'description': '附件，可不填。每個是 {"path": 這台機器上的檔案路徑} 或 {"name": 檔名, "text": 檔案內容}'
+        '（寫不了檔的成員用後者，例如交一份 Markdown）。檔案放進那間房的資料夾、附在這則訊息上。',
+        'items': {'type': 'object', 'properties': {'path': {'type': 'string'}, 'name': {'type': 'string'},
+                                                   'text': {'type': 'string'}}}}}, ('text',)),
     tool('room_whiteboard_get', '讀取白板。', {'room_id': ROOM}),
     tool('room_whiteboard_set', '設定白板。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
     tool('room_neighbor_boards', '讀取畫面上跟這間接上的房的白板（只能看，不能改）。', {'room_id': ROOM}),
@@ -184,6 +188,38 @@ def http(method, path, **params):
     return payload['result']
 
 
+def upload(room_id, f, actor):
+    """room_say 的附件：本機檔案或直接給的文字，串流上傳進那間房的資料夾，回核心給的附件資訊。"""
+    if not isinstance(f, dict):
+        raise ToolError('files 每一項要是 {"path": …} 或 {"name": …, "text": …}')
+    if f.get('path'):
+        path = os.path.expanduser(str(f['path']))
+        if not os.path.isfile(path):
+            raise ToolError(f'找不到檔案：{path}')
+        name, size, body = f.get('name') or os.path.basename(path), os.path.getsize(path), open(path, 'rb')
+    elif f.get('name') and isinstance(f.get('text'), str):
+        data = f['text'].encode('utf-8')
+        name, size, body = str(f['name']), len(data), data
+    else:
+        raise ToolError('files 每一項要是 {"path": …} 或 {"name": …, "text": …}')
+    base = os.environ.get('ROOMS_URL', 'http://127.0.0.1:8775').rstrip('/')
+    query = urllib.parse.urlencode({'name': name, **actor})
+    req = urllib.request.Request(f'{base}/api/rooms/{urllib.parse.quote(room_id, safe="")}/upload_raw?{query}', data=body,
+                                 method='POST', headers={'Content-Type': 'application/octet-stream', 'Content-Length': str(size)})
+    try:
+        with urllib.request.urlopen(req, timeout=max(30, size // (5 << 20))) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        with error:
+            payload = json.load(error)
+    finally:
+        if hasattr(body, 'close'):
+            body.close()
+    if not payload.get('ok'):
+        raise ToolError(payload['error'])
+    return payload['result']
+
+
 def current_room(session, given=None):
     if given:
         return given
@@ -210,8 +246,9 @@ def validate(name, arguments):
         kind = schema['properties'][key]['type']
         if type(value) is not types[kind]:
             raise ToolError(f'{key} 必須是 {kind}')
-        if kind == 'array' and not all(type(v) is str for v in value):
-            raise ToolError(f'{key} 必須是字串陣列')
+        item = (schema['properties'][key].get('items') or {}).get('type', 'string')
+        if kind == 'array' and not all(type(v) is (dict if item == 'object' else str) for v in value):
+            raise ToolError(f'{key} 必須是{"物件" if item == "object" else "字串"}陣列')
 
 
 def trusted_caller(meta):
@@ -293,6 +330,10 @@ def invoke(name, arguments, meta=None):
         path = '/api/rooms/' + urllib.parse.quote(room_id, safe='') + suffix
         if name == 'room_say':
             params['in_turn'] = True        # MCP 工具只在一輪裡面被呼叫：寫到自己的名字不叫醒自己（見 core.post）
+            if params.get('files'):
+                params['files'] = [upload(room_id, f, actor) for f in params['files']]
+            else:
+                params.pop('files', None)
     elif name == 'room_thread_close':
         path = '/api/threads/' + urllib.parse.quote(params.pop('thread_id'), safe='') + '/close'
         method = 'POST'

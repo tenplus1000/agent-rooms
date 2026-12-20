@@ -56,7 +56,8 @@ FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡
           "使用者叫你開新成員：/room spawn <名字> \"<派工>\" --role \"<它在做什麼>\" --quote \"<他叫你開的原話逐字>\" --said-at <他說的時間>"
           "（可加 --account、--model、--tool <工具代號>（在那個 repo 開）、--room <房號>；派工寫成放在最後的 -，內容接在後面或下一行起），"
           "原話先存進紀錄再申請，判官判過由本機代開，開好房裡會通知你。"
-          "記憶快照：/room vault <檔名> \"<JSON 字串內容>\"，放進你的個人保管區，跟原話分開。"
+          "記憶快照：/room vault <檔名> \"<JSON 字串內容>\"，放進你的個人保管區，跟原話分開；"
+          "內容長的話只寫 /room vault <檔名>、把內容附成檔案（.md 等文字檔），/room said 也能只寫指令、附一個 .json 檔。"
           "一則可以寫好幾行指令，照順序做，結果合成一則回你；動作類（換房、改白板、任務認領交件、開房…）成功不另外通知，"
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
@@ -82,6 +83,33 @@ def members():
         if session and channel and user:
             found[session.strip()] = {"channel": channel.strip(), "user": user.strip()}
     return found
+
+
+SPLIT_AT = 3800           # Slack 把超過約 4000 字的訊息拆成好幾則（同一人、同一秒內），每段都接近 4000 字
+SPLIT_GAP = 3.0
+
+
+def rejoin(messages):
+    """把 Slack 拆開的長訊息接回一則：前一則夠長（像是被切斷）、下一則同一人同一串、幾秒內發的，就是同一則的後半。
+    接回時不加任何字（Slack 切的地方沒有吃掉字元）。沒接回的話，長的 /room said、/room vault 只會收到前 4000 字。"""
+    out = []
+    for msg in sorted(messages, key=lambda m: float(m["ts"])):
+        prev = out[-1] if out else None
+        if (prev and msg.get("user") and msg.get("user") == prev.get("user") and not msg.get("subtype")
+                and msg.get("thread_ts") == prev.get("thread_ts") and len(prev.get("_tail", prev.get("text", ""))) >= SPLIT_AT
+                and float(msg["ts"]) - float(prev["_last_ts"]) <= SPLIT_GAP):
+            prev["text"] = prev.get("text", "") + msg.get("text", "")
+            prev["_tail"], prev["_last_ts"] = msg.get("text", ""), msg["ts"]
+            prev["files"] = (prev.get("files") or []) + (msg.get("files") or [])
+            prev.setdefault("_parts", [prev["ts"]]).append(msg["ts"])
+            continue
+        out.append({**msg, "_last_ts": msg["ts"]})
+    return out
+
+
+def still_arriving(msg, now=None):
+    """剛到、又長到像是被切斷的：後半段可能還在路上，先不處理。"""
+    return len(msg.get("_tail", msg.get("text", ""))) >= SPLIT_AT and (now or time.time()) - float(msg["_last_ts"]) < SPLIT_GAP + 2
 
 
 class SlackError(Exception):
@@ -431,8 +459,8 @@ class SlackWorker(dispatch.Worker):
                 log(self.session, "讀不到 Slack 討論串", ts, error)
                 continue
             call("POST", "/api/touch", session=self.session)     # 讀得到 Slack：它在線上
-            for msg in got.get("messages", [])[1:]:
-                if msg.get("user") != self.conf["user"] or msg["ts"] in row["seen"]:
+            for msg in rejoin(got.get("messages", [])[1:]):
+                if msg.get("user") != self.conf["user"] or msg["ts"] in row["seen"] or still_arriving(msg):
                     continue
                 text, commands = split_commands(unescape(msg.get("text", "")))
                 files = []
@@ -442,6 +470,7 @@ class SlackWorker(dispatch.Worker):
                     except Exception as error:
                         log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                         files.append((f.get("name") or "file", None))
+                given_files, files = self.files_for_commands(commands, files)
                 if (text or files) and not self.relay(row["room_id"], text, files):
                     continue                    # 貼不回去：下一輪再試（指令也還沒做）
                 row["seen"].append(msg["ts"])
@@ -450,8 +479,7 @@ class SlackWorker(dispatch.Worker):
                 if text or files:
                     self.note("slack_replied", f"#{row['seq']} 它在 Slack 回了，已貼回房間")
                 self.batch = []
-                for name, arg, given in commands:
-                    self.command(name, arg, given)
+                self.run_commands(commands, given_files)
                 self.flush()
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
@@ -475,17 +503,16 @@ class SlackWorker(dispatch.Worker):
         except Exception as error:
             log(self.session, "讀不到 Slack 頻道", error)
             return
-        rows = sorted(got.get("messages", []), key=lambda m: float(m["ts"]))
+        rows = rejoin(sorted(got.get("messages", []), key=lambda m: float(m["ts"])))
         for msg in rows:
-            self.state["channel_ts"] = msg["ts"]
+            if still_arriving(msg):
+                break                           # 長訊息的後半段可能還沒到：下一圈再讀，游標不往前
+            self.state["channel_ts"] = msg["_last_ts"]
             if msg.get("user") != self.conf["user"] or msg.get("subtype") in ("message_changed", "message_deleted"):
                 continue
             if msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]:
                 continue                        # 回在某一串裡的，由 poll 照那一串處理
             text, commands = split_commands(unescape(msg.get("text", "")))
-            self.batch = []
-            for name, arg, given in commands:
-                self.command(name, arg, given)
             files = []
             for f in msg.get("files") or ():
                 try:
@@ -493,6 +520,9 @@ class SlackWorker(dispatch.Worker):
                 except Exception as error:
                     log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                     files.append((f.get("name") or "file", None))
+            given_files, files = self.files_for_commands(commands, files)
+            self.batch = []
+            self.run_commands(commands, given_files)
             if text or files:
                 room_id = self.here()
                 if not room_id:
@@ -502,6 +532,30 @@ class SlackWorker(dispatch.Worker):
             self.flush()
         if rows:
             self.save()
+
+    def files_for_commands(self, commands, files):
+        """/room vault <檔名>、/room said 沒寫內容、那則又附了檔：附件就是內容（不用轉 JSON 字串、不受 Slack 4000 字拆段影響）。
+        vault 拿第一個文字類附件，said 拿第一個 .json。被指令拿走的附件不貼進房間。回 (每個指令拿到的內容, 剩下的附件)。"""
+        left, given = list(files), []
+        for name, arg, _ in commands:
+            pick = None
+            empty = name == "said" and not arg.strip() or name == "vault" and len(arg.split(None, 1)) == 1
+            if empty:
+                want = (".json",) if name == "said" else (".md", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".csv", ".tsv")
+                for i, (fname, data) in enumerate(left):
+                    if data is not None and os.path.splitext(fname)[1].lower() in want:
+                        pick = left.pop(i)[1].decode("utf-8", errors="replace")
+                        break
+            given.append(pick)
+        return given, left
+
+    def run_commands(self, commands, given_files):
+        for (name, arg, given), attached in zip(commands, given_files):
+            self.attached = attached
+            try:
+                self.command(name, arg, given)
+            finally:
+                self.attached = None
 
     def here(self):
         me = next((a for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), {})
@@ -558,6 +612,8 @@ class SlackWorker(dispatch.Worker):
         它那邊會把換行壓成空格，所以內容用 JSON：一筆 {"text":…, "said_at":…, "msg_id":…, "who":"user"|"agent"} 或一串這樣的。
         存好不回話（每回一則都會用掉它一次觸發）；格式不對或存失敗才告訴它。"""
         raw = (arg + " " + (given or "")).strip().translate(QUOTES)    # 手機會把引號換成彎的
+        if not raw and getattr(self, "attached", None):
+            raw = self.attached                 # 附的 .json 檔就是內容
         try:
             rows = json.loads(raw)
         except ValueError as error:
@@ -583,15 +639,18 @@ class SlackWorker(dispatch.Worker):
         """它把自己的記憶、設定寫成一份快照放進個人保管區（跟原話分開；同名檔每次存成新版本，沒變就不另存）。
         格式：/room vault <檔名> <內容>。它那邊會把換行壓成空格，內容可以寫成 JSON 字串（"第一行\\n第二行"）保住換行。"""
         import base64
-        name, _, body = arg.partition(" ")
+        name, body = (arg.split(None, 1) + ["", ""])[:2]          # 檔名後面空格或換行都算分開
         body = body.strip()
-        if not name or not body:
-            return self.tell(None, "/room vault 要寫成 /room vault <檔名> <內容>，沒有存。")
-        if body.startswith('"'):
+        attached = getattr(self, "attached", None)
+        if name and not body and attached is not None:
+            body = attached                     # 附的檔就是內容，原樣存（不當 JSON 字串解）
+        elif body.startswith('"'):
             try:
                 body = json.loads(body.translate(QUOTES))
             except ValueError as error:
                 return self.tell(None, f"/room vault 的內容以引號開頭，但不是合法的 JSON 字串（{error}），沒有存。")
+        if not name or not body:
+            return self.tell(None, "/room vault 要寫成 /room vault <檔名> <內容>，或只寫 /room vault <檔名> 再附上檔案，沒有存。")
         try:
             got = call("POST", "/api/vault", name=name, data=base64.b64encode(str(body).encode("utf-8")).decode(),
                        **{"as": self.session})

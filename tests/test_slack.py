@@ -306,6 +306,64 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual(saved[-1].read_text(encoding="utf-8"), "第一行\n第二行 - 不是指令")
         self.assertEqual([e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"], [])
 
+    def test_a_long_command_slack_split_into_parts_is_joined_back(self):
+        """Slack 把超過約 4000 字的訊息拆成好幾則：接回一則再做指令，長的記憶快照才存得完整。"""
+        body = "第一行\\n" + "記" * 9000 + "\\n最後一行"
+        whole = f'/room vault MEMORY.md "{body}"'
+        cuts = [whole[:4000], whole[4000:8000], whole[8000:]]
+        self.worker.watch_channel()
+        start = float(self.worker.state["channel_ts"])
+        with mock.patch("time.time", return_value=start + 100):
+            self.fake.channel += [{"ts": f"{start + 1 + i * 0.01:.6f}", "user": "UDOT", "text": part} for i, part in enumerate(cuts)]
+            self.worker.watch_channel()
+        saved = sorted((self.core.data / "vault" / "dots-x" / "MEMORY.md").iterdir())
+        self.assertEqual(saved[-1].read_text(encoding="utf-8"), "第一行\n" + "記" * 9000 + "\n最後一行")
+        self.assertFalse([p for p in self.fake.posts if "不是合法" in p[1]])
+
+    def test_a_long_part_that_just_arrived_waits_for_the_rest(self):
+        self.worker.watch_channel()
+        start = float(self.worker.state["channel_ts"])
+        self.fake.channel += [{"ts": f"{start + 1:.6f}", "user": "UDOT", "text": '/room vault A.md "' + "x" * 4000}]
+        with mock.patch("time.time", return_value=start + 2):
+            self.worker.watch_channel()
+        self.assertEqual(float(self.worker.state["channel_ts"]), start)      # 游標沒動，下一圈再讀
+        self.assertFalse(self.fake.posts)
+
+    def test_vault_and_said_take_an_attached_file_as_the_content(self):
+        """只寫 /room vault <檔名> 或 /room said、內容附成檔案：附件原樣當內容，不貼進房間。"""
+        import json as _json
+        rows = [{"text": "第一句\n換行", "said_at": "2026-12-20T08:00:00Z", "msg_id": "m-file-1", "who": "user"}]
+        with mock.patch.object(slack, "download", side_effect=lambda url, token: {
+                "https://f/mem": "# 記憶\n第二行 \"引號\"".encode(),
+                "https://f/said": _json.dumps(rows, ensure_ascii=False).encode()}[url]):
+            self.reply("/room vault MEMORY.md", files=[{"name": "MEMORY.md", "size": 10, "url_private_download": "https://f/mem"}])
+            self.reply("/room said", files=[{"name": "said.json", "size": 10, "url_private_download": "https://f/said"}])
+        saved = sorted((self.core.data / "vault" / "dots-x" / "MEMORY.md").iterdir())
+        self.assertEqual(saved[-1].read_text(encoding="utf-8"), '# 記憶\n第二行 "引號"')
+        turns = [_json.loads(l) for l in open(next((self.core.data / "turns-remote" / "dots-x").glob("*.jsonl")), encoding="utf-8")]
+        self.assertEqual([t["text"] for t in turns if t.get("msg_id") == "m-file-1"], ["第一句\n換行"])
+        posts = [e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual(posts, [])                                  # 被指令拿走的附件不貼進房間
+        self.assertFalse([p for p in self.fake.posts if "沒有存" in p[1] or "沒讀懂" in p[1]])
+
+    def test_vault_with_text_content_keeps_its_own_file_as_a_room_attachment(self):
+        with mock.patch.object(slack, "download", return_value=b"x"):
+            self.reply('/room vault A.md "內容"', files=[{"name": "圖.png", "size": 1, "url_private_download": "https://f/p"}])
+        saved = sorted((self.core.data / "vault" / "dots-x" / "A.md").iterdir())
+        self.assertEqual(saved[-1].read_text(encoding="utf-8"), "內容")
+        posts = [e for e in self.core.history(USER, self.room) if e["type"] == "post" and e["from"] == "dots-x"]
+        self.assertEqual([f["name"] for f in posts[0]["files"]], ["圖.png"])
+
+    def test_vault_from_the_channel_with_an_attached_file(self):
+        self.worker.watch_channel()
+        start = float(self.worker.state["channel_ts"])
+        self.fake.channel += [{"ts": f"{start + 1:.6f}", "user": "UDOT", "text": "/room vault duet-memory.md",
+                               "files": [{"name": "duet-memory.md", "size": 5, "url_private_download": "https://f/m"}]}]
+        with mock.patch.object(slack, "download", return_value="整份記憶".encode()):
+            self.worker.watch_channel()
+        saved = sorted((self.core.data / "vault" / "dots-x" / "duet-memory.md").iterdir())
+        self.assertEqual(saved[-1].read_text(encoding="utf-8"), "整份記憶")
+
     def test_host_request_stores_the_quote_first(self):
         """申請主持時附的原話先存進原話紀錄，再用它的身分送申請（判官在測試裡關著，所以申請本身會被擋）。"""
         import json as _json

@@ -1268,10 +1268,10 @@ function tidyPanel() {
     for (const a of inRoom) (byRoom[a.room_id] = byRoom[a.room_id] || []).push(a);
     for (const [rid, ms] of Object.entries(byRoom)) {
       const room = S.ov.rooms.find(r => r.room_id === rid);
-      const allOff = room && room.members.every(m => m.off);
+      const allOff = roomAbandoned(room);
       list.append(el("div", { class: "tidy-h" }, document.createTextNode(`${roomName(rid)}（${rid}）下線 ${ms.length}`),
         btn("全部移出", () => call(Promise.all(ms.map(a => api("POST", "/api/move", { session: a.session, room_id: "" }))), `${ms.length} 個移出 ${roomName(rid)}`)),
-        allOff && !room.desk ? btn("移出並刪房", () => { closeTop(); offerCleanup(room); }) : null));
+        allOff ? btn("移出並刪房", () => { closeTop(); offerCleanup(room); }) : null));
       for (const a of ms)
         appendRow(a, () => row(a, canOpen(a) ? openBtn(a) : null,
           btn("叫回來", () => call(api("POST", "/api/off", { session: a.session, on: 0 }), `${a.name} 回到線上`)),
@@ -1891,13 +1891,19 @@ async function newRoom() {
   if (res.pick) await api("POST", "/api/move", { session: res.pick, room_id: room.room_id }).catch(e => toast(e.message));
   toast(`開好了：${room.name}（${room.room_id}）`); S.sel = room.room_id; refresh();
 }
+// 整間房都沒人顧了：房裡的人全部下線，而且負責人（不是使用者的話）也下線或不在了。
+// 負責人暫時去別間房時不在 members 裡，但那間照樣是他的（例如去別間房送東西），不算沒人顧
+function roomAbandoned(r) {
+  if (!r || r.desk || !r.members.length || !r.members.every(m => m.off)) return false;
+  const host = r.owner && r.owner !== S.ov.user.id ? agentBy(r.owner) : null;
+  return !(host && !host.off);
+}
 // 房裡的人全部下線：跳一個確認框問要不要把人移出、刪房（好幾間就一起問一次）；按「留著」的那一組人就不再問
 async function offerCleanup(only) {
   if (S.asking || (!only && (document.querySelector(".dialog") || S.dragging))) return;
   const asked = store.get("cleanupAsked", {});
   const keyOf = r => r.members.map(m => m.session).sort().join(",");
-  const list = (only ? [only] : S.ov.rooms).filter(r => !r.desk && r.members.length && r.members.every(m => m.off)
-    && (only || asked[r.room_id] !== keyOf(r)));
+  const list = (only ? [only] : S.ov.rooms).filter(r => roomAbandoned(r) && (only || asked[r.room_id] !== keyOf(r)));
   if (!list.length) return;
   S.asking = true;
   const one = list.length === 1 && list[0];
