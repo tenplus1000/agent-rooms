@@ -106,6 +106,11 @@ def codex_open(homes, default_home=None):
     return found
 
 
+def codex_running(homes):
+    """背景服務裡正在跑一輪的 Codex 對話 id（房間開的成員沒有視窗，跑的時候也算在線上）。"""
+    return {tid for home in homes for tid, status in _loaded(home).items() if status == "active"}
+
+
 def _open_files(pids):
     """這些程式開著的檔案：[(pid, 路徑)]。"""
     if not pids:

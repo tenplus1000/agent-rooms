@@ -1823,6 +1823,23 @@ def open_windows():
     return windows.claude_open(claude_homes(), background) | windows.codex_open(ACCOUNTS)
 
 
+def running_sessions():
+    """房間在背景替它跑著一輪的對話（Claude 的 claude -p、Codex 背景服務裡 active 的）。
+    它們沒有視窗，但正在工作，畫面要亮綠圈（2026-12-22：剪片二跑了半小時，頁面一直顯示不在線上）。
+    只拿來回報線上狀態；「有沒有視窗」（開視窗、送訊息的判斷）照舊用 open_windows。"""
+    from rooms import windows
+    found = set()
+    for path in glob.glob(os.path.join(CLAUDE_MEMBERS, "running", "*.pid")):
+        try:
+            with open(path) as fh:
+                pid = int(fh.read().strip() or 0)
+        except (OSError, ValueError):
+            continue
+        if procs.alive(pid):
+            found.add(os.path.basename(path)[:-len(".pid")])
+    return found | windows.codex_running(ACCOUNTS)
+
+
 def conversation_names(agents):
     """各成員在 Claude／Codex 裡的對話名稱與工作資料夾：{session: {"title", "cwd"}}（見 rooms/titles.py）。"""
     from rooms import titles
@@ -1875,7 +1892,7 @@ def window_loop():
     """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
         try:
-            call("POST", "/api/windows", sessions=sorted(open_windows()))
+            call("POST", "/api/windows", sessions=sorted(open_windows() | running_sessions()))
         except Exception as error:
             log("回報視窗狀態失敗", error)
         try:

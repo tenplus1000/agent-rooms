@@ -329,3 +329,19 @@ class CodexTurnRunningTest(unittest.TestCase):
             write("task_started", "turn_aborted")
             self.assertFalse(dispatch.codex_turn_running(tid))
             self.assertFalse(dispatch.codex_turn_running("no-such-thread"))
+
+
+class RunningIsOnlineTest(unittest.TestCase):
+    """背景跑著一輪的成員沒有視窗，也要回報成在線上（2026-12-22：Codex 成員跑了半小時，畫面一直沒亮綠圈）。"""
+
+    def test_background_turns_are_reported_online(self):
+        from rooms import windows
+        with tempfile.TemporaryDirectory() as d:
+            running = Path(d) / "running"
+            running.mkdir()
+            (running / "claude-bg.pid").write_text(str(os.getpid()))
+            (running / "claude-dead.pid").write_text("999999999")
+            loaded = {"codex-busy": "active", "codex-idle": "idle"}
+            with mock.patch.object(dispatch, "CLAUDE_MEMBERS", d), mock.patch.object(dispatch, "ACCOUNTS", ["/h"]), \
+                    mock.patch.object(windows, "_loaded", return_value=loaded):
+                self.assertEqual(dispatch.running_sessions(), {"claude-bg", "codex-busy"})
