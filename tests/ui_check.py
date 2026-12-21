@@ -263,6 +263,98 @@ def gesture(*fingers):
     ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
 
 
+def check_deadlines(mobile):
+    import datetime
+    device = "手機" if mobile else "電腦"
+    today = datetime.date.today()
+
+    def due(days):
+        return (today + datetime.timedelta(days=days)).isoformat()
+
+    def press(sel):
+        if mobile:
+            tap(sel)
+        else:
+            click(*center(sel)); settle()
+
+    ids = []
+    for i, (title, status, days) in enumerate([("文化補助申請", "doing", 30), ("展覽企劃", "todo", 14), ("場地確認", "ready", None)]):
+        cid = call("POST", "/api/plan", title=title, rooms=[r1], status=status, pos=dict(x=16+i*290, y=16))["id"]
+        ids.append(cid)
+        if days:
+            call("POST", f"/api/plan/{cid}", deadline=due(days))
+    cid = ids[0]
+    for text, status, date in [("整理作品與展出紀錄", "doing", due(14)), ("確認經費明細", "doing", due(7)),
+                               ("取得合作單位同意書", "blocked", due(3)+"T21:00"), ("核對附件", "todo", ""),
+                               ("下載申請表", "done", due(-1))]:
+        call("POST", f"/api/plan/{cid}/rows", text=text, room=r1, status=status, deadline=date)
+    call("POST", f"/api/plan/{ids[1]}/rows", text="聯絡策展人", status="doing", deadline=due(-2))
+    js("store.set('todoLayer','board'); store.set('boardGroup','room'); store.set('boardMode'," +
+       ("'cols'" if mobile else "'canvas'") + "); mePanel('todo')")
+    until("document.querySelectorAll('.plan-card').length === 3")
+    circle = lambda key: f'[data-deadline="{key}"]'
+    color = lambda key: js(f"""getComputedStyle(document.querySelector('{circle(key)}')).borderTopColor""")
+    keys = [cid, cid+":1", cid+":2", cid+":3"]
+    check(device + "截止日出現在卡及列的狀態鈕正下方", js(f"""(() => {{
+        const keys = {json.dumps(keys)}, dates = {json.dumps([due(d) for d in (30, 14, 7, 3)])};
+        return innerWidth === {412 if mobile else 1400} && keys.every((k,i) => {{
+            const b = document.querySelector('[data-deadline="'+k+'"]');
+            if (!b) return false;
+            const r = b.getBoundingClientRect(), s = document.querySelector('[data-'+(i?'row':'card')+'status="'+k+'"]').getBoundingClientRect();
+            const [,m,d] = dates[i].split('-');
+            const range = document.createRange(); range.selectNodeContents(b);
+            return b.textContent === Number(m)+'/'+Number(d) && range.getClientRects().length === 1 &&
+                range.getBoundingClientRect().width < r.width && r.width > 0 && Math.abs(r.height-r.width)<1 &&
+                r.top >= s.bottom && r.top-s.bottom < 10 && Math.abs(r.left+r.width/2-s.left-s.width/2)<2;
+        }});
+    }})()"""))
+    check(device + "沒填日期的卡與列沒有圓圈", not visible(circle(ids[2])) and not visible(circle(cid+":4")))
+    check(device + "截止日預設綠黃橘紅", [color(k) for k in keys] ==
+          ["rgb(74, 222, 128)", "rgb(250, 204, 21)", "rgb(251, 146, 60)", "rgb(248, 113, 113)"])
+    if visible(circle(cid)):
+        check(device + "結案灰色，過期加刪除線", color(cid+":5") == "rgb(156, 163, 175)" and
+              js(f"""getComputedStyle(document.querySelector('{circle(ids[1]+":1")}')).textDecorationLine === 'line-through'"""))
+        shot(device + "截止日看板")
+        sel = circle(cid+":3")
+        if mobile:
+            x, y = center(sel)
+            ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=x, y=y)])
+            time.sleep(.65)
+        else:
+            mouse("mouseMoved", *center(sel)); settle()
+        check(device + "長按或移入顯示日期時間與剩餘天數", visible("[data-duetip]") and
+              js(f"document.querySelector('[data-duetip]').innerText.includes('{due(3)} 21:00') && document.querySelector('[data-duetip]').innerText.includes('天')"))
+        if mobile:
+            ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
+        else:
+            mouse("mouseMoved", 1, 1); settle()
+        press(sel)
+        check(device + "點小圓編輯日期和時間", visible("[data-dueform]") and js("document.querySelector('[data-dueform] input[type=time]').value") == "21:00")
+        shot(device + "設定截止日")
+        js(f"document.querySelector('[data-dueform] input[type=date]').value='{due(20)}'")
+        press("[data-dueform] [type=submit]")
+        check(device + "修改列截止日", color(cid+":3") == color(cid+":1"))
+        press("[data-duecolors]")
+        shot(device + "截止日顏色")
+        js("""document.querySelector('[data-colorform] input[type=number]').value = 35;
+              document.querySelectorAll('[data-colorform] input[type=color]')[1].value = '#abcdef'""")
+        press("[data-colorform] [type=submit]")
+        check(device + "改門檻與顏色即更新並存回核心", color(cid) == "rgb(171, 205, 239)" and
+              call("GET", "/api/plan")["deadline_colors"]["days"][0] == 35)
+        press("[data-duecolors]"); press("[data-duereset]")
+        check(device + "還原預設色", color(cid) == "rgb(74, 222, 128)")
+        press(f'[data-cardstatus="{cid}"]'); press("[data-cleardue]")
+        check(device + "狀態選單清除截止日", not visible(circle(cid)))
+        press(f'[data-cardstatus="{cid}"]'); press("[data-editdue]")
+        js(f"document.querySelector('[data-dueform] input[type=date]').value='{due(7)}'")
+        press("[data-dueform] [type=submit]")
+        check(device + "狀態選單設定截止日", color(cid) == color(cid+":2"))
+    js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardMode','canvas'); store.set('boardGroup','status')")
+    for key_ in ids:
+        call("POST", f"/api/plan/{key_}/delete")
+    sync()
+
+
 def check_canvas(mobile):
     device = "手機" if mobile else "電腦"
 
@@ -673,6 +765,7 @@ try:
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     call("POST", f"/api/rooms/{gallery_room}/delete"); sync()
     call("POST", "/api/desk", session="m"); sync()
+    check_deadlines(False)
     check_canvas(False)
     check_desk(False)
     click(*center('#outside [data-global="m"]')); settle()
@@ -685,6 +778,7 @@ try:
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_mobile_controls()
+    check_deadlines(True)
     check_canvas(True)
     check_desk(True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)

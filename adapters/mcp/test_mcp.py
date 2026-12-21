@@ -246,6 +246,11 @@ def main():
         assert len(client.tool('room_plan_row_add', card_id=made['id'], text='一列', task=task_id)['rows']) == 1
         row = client.tool('room_plan_row_set', card_id=made['id'], index=1, text='改字', task='')['rows'][0]
         assert row['text'] == '改字' and 'task' not in row, row
+        due = '2027-01-15T21:00'
+        assert client.tool('room_plan_set', card_id=made['id'], deadline=due)['deadline'] == due
+        assert 'deadline' not in client.tool('room_plan_set', card_id=made['id'], deadline='')
+        assert client.tool('room_plan_row_set', card_id=made['id'], index=1, deadline=due)['rows'][0]['deadline'] == due
+        assert 'deadline' not in client.tool('room_plan_row_set', card_id=made['id'], index=1, deadline='')['rows'][0]
         # 房內排名：沒連房的卡排在全域一組，新卡排最後；全域角色插隊後其他卡往後讓，成員不能排；舊的 priority 參數沒了
         assert client.tool('room_plan_set', card_id=made['id'], title='常駐開的卡')['rank'] == {'_': 1}
         second = client.tool('room_plan_add', title='也沒房')

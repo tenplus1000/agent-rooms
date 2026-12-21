@@ -774,6 +774,25 @@ class HttpAndCli(Base):
         status, got = self.req("POST", "/api/plan/start", **{"as": USER, "id": cid})
         self.assertEqual((status, got["result"]["card"]["status"]), (200, "doing"))
 
+    def test_deadline_cli(self):
+        self.core.set_owner(USER, self.r1, "m1")
+        self.card("專案", [self.r1], [{"text": "送件"}])
+        host = ["--session", "m1"]
+        card, row = ["plan", "set", "P1"], ["plan", "row", "P1", "set", "1"]
+        for cmd, due in ((card, "2027-01-15T21:00"), (row, "2027-01-10")):
+            code, out = self.room(*cmd, "--deadline", due, *host)
+            self.assertEqual(code, 0, out)
+            self.assertIn(due, out)
+            self.assertNotEqual(self.room(*cmd, "--deadline", "2027-02-29", *host)[0], 0)
+            self.assertNotEqual(self.room(*cmd, "--deadline", due, "--no-deadline", *host)[0], 0)
+        self.assertNotEqual(self.room(*card, "--title", "改名", "--no-deadline", *host)[0], 0)
+        out = self.room("plan", *host)[1]
+        self.assertIn("2027-01-15T21:00", out)
+        self.assertIn("2027-01-10", out)
+        for cmd in (row, card):
+            self.assertEqual(self.room(*cmd, "--no-deadline", *host)[0], 0)
+        self.assertNotIn("截止", self.room("plan", *host)[1])
+
     def test_cli_commands(self):
         code, out = self.room("plan", "add", "網站改版", "--room", self.r1, "--room", self.r2, "--status", "doing", "--user")
         self.assertEqual(code, 0, out)
@@ -882,6 +901,73 @@ class HostStatus(Base):
         super().setUp()
         self.core.set_owner(USER, self.r1, "m1")
         self.p = self.card("專案", [self.r1])["id"]
+
+    def test_deadline_permissions_and_clear(self):
+        c, p = self.core, self.p
+        c.plan_row_add(USER, p, {"text": "送件", "room": self.r1})
+        c.plan_row_add(USER, p, {"text": "別房", "room": self.r2})
+        due = "2027-01-15T21:00"
+        c.plan_set("m1", p, deadline=due, status="doing")
+        c.plan_row_set("m1", p, 1, {"deadline": "2027-01-14"})
+        for fields in ({"title": "改名"}, {"status": "done"}, {"after": ""}, {"rank": 1}):
+            with self.assertRaises(RoomError):
+                c.plan_set("m1", p, deadline="", **fields)
+        with self.assertRaises(RoomError):
+            c.plan_set("m2", p, deadline=due)
+        with self.assertRaises(RoomError):
+            c.plan_row_set("m1", p, 2, {"deadline": due})
+        card = Core(pathlib.Path(self.tmp.name)).plan(USER)["cards"][0]
+        self.assertEqual((card["title"], card["status"], card["deadline"]), ("專案", "doing", due))
+        self.assertEqual(card["rows"][0]["deadline"], "2027-01-14")
+        self.assertNotIn("deadline", c.plan_set("m1", p, deadline=""))
+        self.assertNotIn("deadline", c.plan_row_set("m1", p, 1, {"deadline": ""})["rows"][0])
+
+    def test_deadline_boundaries_and_omission(self):
+        c, p = self.core, self.p
+        due = "2027-01-15T21:00"
+        c.plan_set("m1", p, deadline=due)
+        self.assertEqual(c.plan_set("m1", p, status="doing")["deadline"], due)
+        c.plan_row_add("m1", p, {"text": "送件", "deadline": "2027-01-15"})
+        self.assertEqual(c.plan_row_set("m1", p, 1, {"note": "已確認"})["rows"][0]["deadline"], "2027-01-15")
+        for when, timed, date_only in (("2027-01-08T21:00", 7, 7), ("2027-01-08T21:01", 6, 7),
+                                       ("2027-01-15T20:59", 0, 0), ("2027-01-15T21:01", -1, 0),
+                                       ("2027-01-16T00:00", -1, -1)):
+            now = datetime.datetime.fromisoformat(when)
+            with mock.patch.object(core_mod, "datetime", wraps=datetime) as clock:
+                clock.datetime.now.return_value = now
+                clock.datetime.fromisoformat.side_effect = datetime.datetime.fromisoformat
+                clock.date.fromisoformat.side_effect = datetime.date.fromisoformat
+                card = c.plan(USER)["cards"][0]
+            self.assertEqual((card["deadline_days"], card["rows"][0]["deadline_days"]), (timed, date_only))
+        self.assertNotIn("deadline_days", c._plan_card(p))
+
+    def test_deadline_validation(self):
+        c, p = self.core, self.p
+        c.plan_row_add(USER, p, {"text": "送件"})
+        for value in ("2027-02-29", "2027-1-1", "20270115", "2027-01-15 12:00", "2027-01-15T24:00",
+                      "2027-01-15T21:60", "2027-01-15T21:00Z", " ", 42, None):
+            with self.assertRaises(RoomError):
+                c.plan_set(USER, p, status="done", deadline=value)
+            with self.assertRaises(RoomError):
+                c.plan_row_set(USER, p, 1, {"deadline": value})
+        self.assertEqual(c._plan_card(p)["status"], "todo")
+
+    def test_deadline_colors(self):
+        c = self.core
+        defaults = c.plan(USER)["deadline_colors"]
+        self.assertEqual(defaults["days"], [30, 14, 7])
+        custom = {"days": [45, 20, 10], "colors": ["#abcdef", "#ffff00", "#ffaa00", "#ff0000"]}
+        for actor in ("m1", "maint"):
+            with self.assertRaises(RoomError):
+                c.set_deadline_colors(actor, custom)
+        for bad in ({"days": [7, 14, 30]}, {"days": [30, 14, 14]}, {"days": [30, 14, 0]},
+                    {"days": [30, 14, True]}, {"colors": ["red"] * 4}, {"colors": []}):
+            with self.assertRaises(RoomError):
+                c.set_deadline_colors(USER, {**custom, **bad})
+        c.set_deadline_colors(USER, custom)
+        self.assertEqual(Core(pathlib.Path(self.tmp.name)).plan(USER)["deadline_colors"], custom)
+        c.set_deadline_colors(USER, None)
+        self.assertEqual(c.plan(USER)["deadline_colors"], defaults)
 
     def test_host_moves_between_todo_doing_ready_and_it_is_logged(self):
         for st in ("doing", "ready", "todo"):

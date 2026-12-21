@@ -208,7 +208,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .plan-stage.canvas { overflow: clip; touch-action: none; }
 .plan-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .mep .me-sub .pzoom { margin-left: auto; display: flex; align-items: center; gap: 4px; }
-.mep .me-sub .pzoom + .me-mode { margin-left: 8px; }
+.mep .me-sub .pzoom ~ .me-mode { margin-left: 8px; }
 .pzoom button { font-size: 12px; padding: 1px 8px; min-width: 26px; }
 .pzoom [data-zoomlevel] { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .plan-empty { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--dim); }
@@ -221,6 +221,27 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .plan-card .phead { display: flex; align-items: flex-start; gap: 6px; }
 .plan-card .ptitle { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; word-break: break-word; }
 .plan-card .pst { font-size: 11px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; border-color: var(--st, var(--line)); color: var(--st, var(--text)); background: transparent; }
+.mep .me-sub [data-duecolors] { font-size: 12px; white-space: nowrap; }
+.plan-card .phead.with-due { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 6px; }
+.phead.with-due .due-stack { grid-area: 1 / 3 / 3; }
+.plan-card .phead.with-due .pranks { grid-column: 1 / 3; align-self: end; margin: 0; }
+.due-stack { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
+.plan-card .due { width: 42px; height: 42px; padding: 0; white-space: nowrap; letter-spacing: -.35px; border-radius: 50%; border: 2px solid var(--due); color: var(--text);
+  background: color-mix(in srgb, var(--due) 15%, var(--bg)); font: 600 11px/1 system-ui; font-variant-numeric: tabular-nums;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.plan-card .due:hover { background: color-mix(in srgb, var(--due) 32%, var(--bg)); }
+.plan-card .due.late { text-decoration: line-through 2px; }
+[data-duetip] { position: fixed; z-index: 61; pointer-events: none; background: var(--panel2); border: 1px solid var(--line);
+  box-shadow: 0 3px 12px #0008; border-radius: 6px; font-size: 13px; padding: 6px 10px; }
+.due-form { color-scheme: dark; overflow: auto; max-height: 94vh; overflow-wrap: anywhere; }
+.due-form .due-fields { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; }
+.due-form label { min-width: 0; }
+.due-form label input { display: block; min-width: 0; margin-top: 5px; min-height: 40px; }
+.due-form .due-band { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+.due-form .due-band input { width: 84px; margin: 0; height: 38px; }
+.due-form .due-band input[type=color] { width: 52px; cursor: pointer; padding: 2px 4px; }
+.due-form .row button:is(.danger, [data-duereset]) { margin-right: auto; }
+.due-form .row [type=submit] { background: var(--accent); color: var(--bg); font-weight: 600; }
 .plan-card .pbar { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 2px; }
 .plan-card .ptags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; cursor: pointer; border-radius: 6px; }
 .plan-card .ptags:hover .ptag, .plan-card button.ptag:hover { border-color: var(--accent); }
@@ -656,6 +677,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .dialog.mep { padding: 10px; }
   .mep .me-head, .mep .me-sub, .dialog .row, .plan-card .phead { flex-wrap: wrap; gap: 6px; }
   .mep .me-sub > span:first-child { flex: 1; min-width: 130px; }
+  .mep .me-sub:has([data-duecolors]) > span:first-child { flex-basis: 100%; }
   .mep .me-tab { padding: 4px 9px; }
   .mep .me-body { min-height: min(230px, 55vh); }
   .mep .me-view { overflow: auto; }
@@ -3274,6 +3296,7 @@ function boardView(host) {
       el("button", { "data-zoom": "in", title: "放大（滑鼠滾輪也可以）", text: "+", on: { click: () => setZoom(zoom * ZOOM_STEP) } }),
       el("button", { "data-zoom": "reset", title: "回到 100%", text: "重設", on: { click: () => setZoom(1) } }),
       el("button", { "data-zoom": "fit", title: "全部看得到", text: "⤢ 全部", on: { click: fitCards } })));
+    if (plan) kids.push(tap("button", { "data-duecolors": 1, text: "截止日顏色" }, editColors));
     const cols = mode() === "cols";
     kids.push(tap("button", { class: "me-mode", "data-boardgroup": "1", title: "分欄：照狀態、房間或優先排",
       text: cols ? `分類：${PLAN_GROUPS[group()]} ▾` : "分類 ▾" }, (e, b) => groupMenu(b)));
@@ -3343,9 +3366,102 @@ function boardView(host) {
     delete flipped[n.dataset.stack];
     setCard(c.id, { after: "", pos: { x: right + 24, y: base.offsetTop } });
   }
+  let dueTip, holdTimer;
+  function hideDueTip() {
+    clearTimeout(holdTimer);
+    dueTip?.remove();
+    dueTip = null;
+  }
+  function statusChip(id, n, item) {
+    const key = n ? id + ":" + n : id;
+    const button = tap("button", { class: (n ? "plabel" : "pst") + " st-" + item.status,
+      [n ? "data-rowstatus" : "data-cardstatus"]: key, title: "選狀態或設定截止日",
+      text: (PLAN_LABEL[item.status] || item.status) + " ▾" }, (e, b) => statusMenu(b, id, n));
+    if (!item.deadline) return button;
+    const { days, colors } = plan.deadline_colors;
+    const left = item.deadline_days, done = item.status === "done";
+    const band = days.findIndex(d => left >= d);
+    const color = done ? "#9ca3af" : colors[band < 0 ? 3 : band];
+    const [, month, day] = item.deadline.slice(0, 10).split("-");
+    const remaining = left < 0 ? "已逾期" + (-left) + " 天" : left ? "剩 " + left + " 天" : "剩不到 1 天";
+    const detail = item.deadline.replace("T", " ") + (item.deadline.includes("T") ? "" : "（當天結束）") +
+      " · " + remaining + (done ? " · 已結案" : "");
+    let held = false;
+    const circle = tap("button", { class: "due" + (!done && left < 0 ? " late" : ""), "data-deadline": key,
+      "aria-label": "修改截止日 " + detail, text: +month + "/" + +day }, () => {
+      if (!held) editDue(id, n, item);
+    });
+    circle.style.setProperty("--due", color);
+    function show() {
+      hideDueTip();
+      if (!circle.isConnected) return;
+      dueTip = el("div", { "data-duetip": 1, role: "tooltip", text: detail });
+      document.body.append(dueTip);
+      placeDropdown(dueTip, circle.getBoundingClientRect());
+    }
+    circle.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") show(); });
+    circle.addEventListener("pointerdown", e => {
+      held = false;
+      if (e.pointerType !== "mouse") holdTimer = setTimeout(() => { held = true; show(); }, 450);
+    });
+    circle.addEventListener("contextmenu", e => e.preventDefault());
+    for (const event of ["pointerleave", "pointercancel", "pointerup"]) circle.addEventListener(event, hideDueTip);
+    return el("div", { class: "due-stack" }, button, circle);
+  }
+  // 日期、顏色共用表單外框，和其他對話框一起支援 Esc、手機返回。
+  function dueForm(attrs, title, content, action, save) {
+    closeMenu();
+    hideDueTip();
+    const close = () => closeLayer(layerId);
+    const form = el("form", { class: "dialog due-form", ...attrs, role: "dialog", "aria-label": title },
+      el("h3", { text: title }), ...content,
+      el("div", { class: "row" }, action, el("button", { type: "button", text: "取消", on: { click: close } }),
+        el("button", { type: "submit", text: "儲存" })));
+    const layer = el("div", { class: "layer", on: { pointerdown: e => { if (e.target === layer) close(); } } }, form);
+    document.body.append(layer);
+    const layerId = pushLayer(() => layer.remove());
+    form.addEventListener("submit", e => { e.preventDefault(); if (save() !== false) close(); });
+    if (!mobileLayout()) form.querySelector("input").focus();
+  }
+  const setDue = (id, n, deadline) => n ? setRow(id, n, { deadline }) : setCard(id, { deadline });
+  function editDue(id, n, item) {
+    const [date, time] = (item.deadline || "").split("T");
+    const day = el("input", { type: "date", required: true, max: "9999-12-31", value: date });
+    const hour = el("input", { type: "time", value: time });
+    const clear = item.deadline && el("button", { type: "button", class: "danger", text: "清除截止日",
+      on: { click: () => { closeTop(); setDue(id, n, ""); } } });
+    dueForm({ "data-dueform": 1 }, "設定截止日", [
+      el("p", { text: (n ? id + " 第 " + n + " 列 · " + item.text : id + " · " + item.title) }),
+      el("div", { class: "due-fields" }, el("label", { text: "日期" }, day), el("label", { text: "時間（選填）" }, hour)),
+      el("p", { text: "以核心當地時間為準，未填時間可用到當天結束。" })
+    ], clear, () => setDue(id, n, day.value + (hour.value ? "T" + hour.value : "")));
+  }
+  function editColors() {
+    const cfg = plan.deadline_colors, path = "/api/plan/deadline-colors";
+    const days = cfg.days.map((d, i) => el("input", { type: "number", min: 1, required: true, value: d, "aria-label": "第 " + (i+1) + " 段天數" }));
+    const colors = cfg.colors.map((c, i) => el("input", { type: "color", value: c, "aria-label": "第 " + (i+1) + " 段顏色" }));
+    const last = el("span");
+    const update = () => {
+      last.textContent = "少於 " + (days[2].value || "…") + " 天，含逾期";
+      days.forEach((d, i) => d.setCustomValidity(i && d.valueAsNumber >= days[i-1].valueAsNumber ? "天數要比上一段少" : ""));
+    };
+    days.forEach(d => d.addEventListener("input", update));
+    update();
+    const reset = el("button", { type: "button", "data-duereset": 1, text: "還原預設",
+      on: { click: () => { closeTop(); send(path, { settings: null }); } } });
+    dueForm({ "data-colorform": 1 }, "截止日顏色", [
+      el("p", { text: "從上往下套用第一個符合的顏色，手機和電腦共用。" }),
+      ...colors.map((input, i) => el("div", { class: "due-band" }, input,
+        ...(i < 3 ? ["至少剩", days[i], "天"] : [last]))),
+      el("p", { text: "逾期加上刪除線，已結案一律顯示灰色。" })
+    ], reset, () => {
+      update();
+      if (!days.every(d => d.reportValidity())) return false;
+      send(path, { settings: { days: days.map(d => d.valueAsNumber), colors: colors.map(c => c.value) } });
+    });
+  }
   function cardEl(c, focus) {
-    const chip = tap("button", { class: "pst st-" + c.status, "data-cardstatus": c.id, title: "點一下選狀態",
-      text: (PLAN_LABEL[c.status] || c.status) + " ▾" }, (e, b) => statusMenu(b, c.id, 0));
+    const chip = statusChip(c.id, 0, c);
     const folded = isFolded(c.id);
     const fold = tap("button", { class: "pfold", "data-cardfold": c.id, title: folded ? "展開" : "收合成一行", text: folded ? "▶" : "▼" }, () => toggleFold(c.id));
     const peek = el("div", { class: "ppeek", "data-cardpeek": c.id, title: "點一下翻到前面看", text: `${c.id} ${c.title}${c.after ? `・等 ${c.after}` : ""}` });
@@ -3365,15 +3481,15 @@ function boardView(host) {
             tap("button", { class: "ptag" + (r.room ? "" : " none"), "data-rowroom": key, title: "點一下改這一列是哪間房的事",
               text: r.room ? `${r.room} ${roomName(r.room)}` : "沒標房間" }, (e, b) => roomMenu(b, c.id, n)),
             tap("button", { class: "pgo", "data-rowstart": key, title: "開始做這一列：送到它的房間", text: "▶ 開始做" }, () => start(c.id, n)))),
-        tap("button", { class: "plabel st-" + r.status, "data-rowstatus": key, title: "點一下選狀態",
-          text: (PLAN_LABEL[r.status] || r.status) + " ▾" }, (e, b) => statusMenu(b, c.id, n)));
+        statusChip(c.id, n, r));
     });
     const last = (c.sent || []).slice(-1)[0];
     const tags = (c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + roomName(r) }))
       : [el("span", { class: "ptag none", text: "還沒有房間" })];
     return el("div", { class: "plan-card st-" + c.status, "data-card": c.id, "data-group": focus || "" },
-      el("div", { class: "phead" }, fold, el("b", { class: "ptitle", text: c.title }), chip),
-      rankChips(c, focus),
+      el("div", { class: c.deadline ? "phead with-due" : "phead" }, fold, el("b", { class: "ptitle", text: c.title }), chip,
+        c.deadline ? rankChips(c, focus) : null),
+      c.deadline ? null : rankChips(c, focus),
       waitBar(c),
       el("div", { class: "pbar" },
         tap("div", { class: "ptags", "data-cardrooms": c.id, role: "button", tabindex: "0", title: "點一下改連到哪幾間房" }, (e, b) => roomMenu(b, c.id, 0), ...tags),
@@ -3385,6 +3501,7 @@ function boardView(host) {
   }
   function sentText(x) { return `已送出：${x.room} ${when(x.at)}${x.row ? `（第 ${x.row} 列）` : ""}`; }
   function draw() {
+    hideDueTip();
     head();
     if (!plan) return;
     const keep = [stage.scrollLeft, stage.scrollTop];        // 重畫（別人改了、自己點了）不要跳回左上
@@ -3784,7 +3901,10 @@ function boardView(host) {
       if (!r) return closeMenu();
       menu.box.replaceChildren(el("div", { class: "pm-head", text: n ? `${id} 第 ${n} 列的狀態` : `${id} 的狀態` }),
         ...PLAN_ST.map(st => menuItem(r.status === st, PLAN_LABEL[st], { "data-pickstatus": st },
-          () => { closeMenu(); if (r.status !== st) (n ? setRow(id, n, { status: st }) : setCard(id, { status: st })); })));
+          () => { closeMenu(); if (r.status !== st) (n ? setRow(id, n, { status: st }) : setCard(id, { status: st })); })),
+        menuItem(false, "設定截止日…", { "data-editdue": 1, style: "border-top-color:var(--line)" }, () => editDue(id, n, r)));
+      if (r.deadline) menu.box.append(menuItem(false, "清除截止日", { "data-cleardue": 1 },
+        () => { closeMenu(); setDue(id, n, ""); }));
     });
   }
   function groupMenu(anchor) {
@@ -3822,7 +3942,7 @@ function boardView(host) {
   head();
   load();
   const tick = setInterval(load, 3000);                // 看板管理者在另一邊改，開著就看得到
-  return () => { gone = true; mobileMedia.removeEventListener("change", draw); clearInterval(tick); closeMenu(); };
+  return () => { gone = true; mobileMedia.removeEventListener("change", draw); clearInterval(tick); closeMenu(); hideDueTip(); };
 }
 
 // ── OpenRouter key 總開關：切一次，所有專案一起換（頁面只看得到尾三碼）──────────

@@ -105,7 +105,8 @@ HEARTBEAT_SAVE = 30
 PLAN_STATUSES = {"todo": "還沒開始", "doing": "進行中", "blocked": "卡住", "ready": "可以結案", "done": "已結案"}
 # 卡連到的房的主持能自己改的卡片狀態（使用者 12-19：「除了卡住跟結案，保持我跟全域，其他狀態要開放房間主持來改」）
 PLAN_HOST_STATUSES = ("todo", "doing", "ready")
-PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note")
+PLAN_ROW_FIELDS = ("text", "status", "room", "task", "note", "deadline")
+PLAN_DEADLINE_COLORS = {"days": [30, 14, 7], "colors": ["#4ade80", "#facc15", "#fb923c", "#f87171"]}
 # 優先序＝房內排名：卡在它連的每一間房裡各有一個名次（1 最優先），沒連房的卡另成一組「全域」排名。
 # 同一組的名次不重複、從 1 連續排；卡進房排最後，離開房間時後面的往前補。存在 card["rank"] = {房號或 "_": 名次}
 PLAN_GLOBAL = "_"
@@ -2863,29 +2864,76 @@ class Core:
         if not self._admin(actor):
             raise RoomError(f"只有使用者和全域角色能{what}", 403)
 
-    def _plan_host_status(self, actor, card, fields):
-        """不是使用者或全域角色：只剩卡連到的房的主持改狀態這一條路，而且只在還沒開始、進行中、可以結案之間改；
-        卡住和結案（包括把結案的卡打開）留給使用者和全域角色決定。"""
-        hosted = [r for r in card.get("rooms") or () if self.state["rooms"].get(r, {}).get("owner") == actor]
-        if not hosted or set(k for k, v in fields.items() if v not in (None, "")) != {"status"}:
-            raise RoomError("只有使用者和全域角色能改看板；卡連到的房的主持只能改卡片狀態"
-                            f"（{'、'.join(PLAN_STATUSES[s] for s in PLAN_HOST_STATUSES)}）", 403)
-        after = self._plan_status(fields["status"])
-        if after not in PLAN_HOST_STATUSES or card["status"] not in PLAN_HOST_STATUSES:
-            raise RoomError(f"改成或改離「{PLAN_STATUSES['blocked']}」「{PLAN_STATUSES['done']}」只有使用者和全域角色能做；"
-                            "卡住了請在房裡說一聲，做完了改成「可以結案」", 403)
+    @staticmethod
+    def _plan_deadline(value):
+        if value == "":
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2})?", value):
+            try:
+                datetime.datetime.fromisoformat(value)
+                return value
+            except ValueError:
+                pass
+        raise RoomError("截止日請填有效日期，例如 2027-01-15 或 2027-01-15T21:00")
 
-    def _plan_set_status(self, actor, card, status):
-        """主持改卡片狀態：只動狀態，卡上留一筆紀錄（誰、何時、改前、改後）。"""
-        before = card["status"]
-        card["status"] = self._plan_status(status)
-        if card["status"] != before:
-            card.pop("freed", None)
-            if "done" in (before, card["status"]):
-                self._plan_rerank(self._plan())
-            card["log"] = ((card.get("log") or []) + [{"by": self.name_of(actor), "at": _now(), "action": "status",
-                                                       "before": {"status": before}, "after": {"status": card["status"]}}]
-                           )[-PLAN_LOG_KEEP:]
+    @staticmethod
+    def _plan_due_days(item, now):
+        """照核心當地時間算，只有日期的整天都算有效。負數表示逾期。"""
+        value = item["deadline"]
+        if "T" in value:
+            return (datetime.datetime.fromisoformat(value) - now).days
+        return (datetime.date.fromisoformat(value) - now.date()).days
+
+    def set_deadline_colors(self, actor, settings):
+        """看板共用一套設定，只有使用者能改。傳 null 還原預設。"""
+        if actor != USER:
+            raise RoomError("只有使用者能改截止日顏色", 403)
+        if settings is not None:
+            days = settings.get("days") if isinstance(settings, dict) else None
+            colors = settings.get("colors") if isinstance(settings, dict) else None
+            if not (isinstance(days, list) and len(days) == 3 and all(type(d) is int for d in days)
+                    and days[0] > days[1] > days[2] > 0):
+                raise RoomError("截止日的三個天數要由大到小，填不重複的正整數")
+            if not (isinstance(colors, list) and len(colors) == 4 and
+                    all(isinstance(c, str) and re.fullmatch("#[0-9a-fA-F]{6}", c) for c in colors)):
+                raise RoomError("截止日要有四種顏色，格式為 #RRGGBB")
+        with self.cond:
+            plan = self._plan()
+            if settings is None:
+                plan.pop("deadline_colors", None)
+            else:
+                plan["deadline_colors"] = {"days": days.copy(), "colors": colors.copy()}
+            self._commit()
+            return plan.get("deadline_colors", PLAN_DEADLINE_COLORS)
+
+    def _plan_host_set(self, actor, card, fields):
+        """主持能改截止日和部分狀態，先驗整筆再寫，改動記在卡上。"""
+        hosted = any(self.state["rooms"].get(r, {}).get("owner") == actor for r in card["rooms"])
+        if not hosted or not fields or set(fields) - {"status", "deadline"}:
+            raise RoomError("只有使用者和全域角色能改看板；卡連到的房的主持只能改截止日和卡片狀態"
+                            f"（{'、'.join(PLAN_STATUSES[s] for s in PLAN_HOST_STATUSES)}）", 403)
+        if "status" in fields:
+            after = self._plan_status(fields["status"])
+            if after not in PLAN_HOST_STATUSES or card["status"] not in PLAN_HOST_STATUSES:
+                raise RoomError(f"改成或改離「{PLAN_STATUSES['blocked']}」「{PLAN_STATUSES['done']}」只有使用者和全域角色能做；"
+                                "卡住了請在房裡說一聲，做完了改成「可以結案」", 403)
+        if "deadline" in fields:
+            self._plan_deadline(fields["deadline"])
+        changes = []
+        for key, value in fields.items():
+            before = card.get(key, "")
+            if value == before:
+                continue
+            if key == "status":
+                card.pop("freed", None)
+            if value:
+                card[key] = value
+            else:
+                card.pop(key, None)
+            changes.append({"by": self.name_of(actor), "at": _now(), "action": key,
+                            "before": {key: before}, "after": {key: value}})
+        if changes:
+            card["log"] = ((card.get("log") or []) + changes)[-PLAN_LOG_KEEP:]
             self._plan_touch(actor, card)
             self._commit()
         return dict(card)
@@ -2897,8 +2945,15 @@ class Core:
         card["by"] = self.name_of(actor)
         card["at"] = _now()
 
+    @staticmethod
+    def _put_deadline(item, deadline):
+        if deadline:
+            item["deadline"] = deadline
+        else:
+            item.pop("deadline", None)
+
     def _plan_row(self, data, actor, row=None):
-        """整理一列：text、status，可選 room、task、note。row 給了就是在改那一列（只動帶來的欄位）。"""
+        """整理一列：text、status，可選 room、task、note、deadline。row 給了就是在改那一列（只動帶來的欄位）。"""
         row = dict(row or {"text": "", "status": "todo"})
         if "text" in data:
             row["text"] = str(data["text"] or "").strip()[:PLAN_TEXT_MAX]
@@ -2906,6 +2961,8 @@ class Core:
             raise RoomError("這一列要有內容")
         if data.get("status") not in (None, ""):
             row["status"] = self._plan_status(data["status"])
+        if "deadline" in data:
+            self._put_deadline(row, self._plan_deadline(data["deadline"]))
         if "room" in data:
             got = self._plan_rooms([data["room"]] if data["room"] else [])
             if got:
@@ -2937,25 +2994,33 @@ class Core:
             plan = self._plan()
             cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
                      if self._plan_visible(actor, c)]
-            for c in cards:                     # 在等的那張：看得到才附標題（一般成員可能看不到別房的卡）
+            now = datetime.datetime.now()
+            for c in cards:
+                for item in (c, *c["rows"]):
+                    if item.get("deadline"):
+                        item["deadline_days"] = self._plan_due_days(item, now)
+                # 在等的那張：看得到才附標題（一般成員可能看不到別房的卡）
                 front = plan["cards"].get(c.get("after") or "")
                 if front and self._plan_visible(actor, front):
                     c["after_title"] = front["title"]
             cards.sort(key=lambda c: int(c["id"][1:]))
-            return {"keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "global_group": PLAN_GLOBAL,
+            return {"deadline_colors": plan.get("deadline_colors", PLAN_DEADLINE_COLORS),
+                    "keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "global_group": PLAN_GLOBAL,
                     "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
 
-    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None):
+    def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None, deadline=""):
         title = str(title or "").strip()
         if not title:
             raise RoomError("卡片要有標題")
         with self.cond:
             self._plan_require_admin(actor, "新增看板的卡")
+            self._plan_deadline(deadline)
             plan = self._plan()
             plan["seq"] += 1
             card = {"id": f"P{plan['seq']}", "title": title[:PLAN_TITLE_MAX], "status": self._plan_status(status or "todo"),
                     "rooms": self._plan_rooms(rooms), "pos": self._plan_pos(pos), "rows": [],
                     "created_at": _now()}
+            self._put_deadline(card, deadline)
             card["rows"] = [self._plan_row(r, actor) for r in rows or ()]
             self._plan_touch(actor, card)
             plan["cards"][card["id"]] = card
@@ -3003,14 +3068,15 @@ class Core:
                 c["freed"] = {"after": front["id"], "at": _now()}
 
     def plan_set(self, actor, card_id, **fields):
-        """改卡：title、status、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）、
+        """改卡：title、status、deadline、rooms（整串換掉，空的＝還沒有對應的房間）、pos（畫面上拖的位置）、
         rank＋rank_room（在那一組排第幾，同組其他卡自動讓位；rank_room 沒寫時卡只在一組就是那組）、
         after（接在哪張卡後面＝在等它；空的＝拆開，同時清掉「前面那張結案了」的標記）。"""
         with self.cond:
             card = self._plan_card(card_id)
             if not self._admin(actor):
-                self._plan_host_status(actor, card, fields)
-                return self._plan_set_status(actor, card, fields["status"])
+                return self._plan_host_set(actor, card, fields)
+            if "deadline" in fields:
+                self._plan_deadline(fields["deadline"])
             if "after" in fields:
                 if str(fields["after"] or "").strip():
                     self._plan_after(card, fields["after"])
@@ -3040,6 +3106,8 @@ class Core:
                 self._plan_rerank(self._plan(), (card, group, n))
             elif fields.get("rank_room"):
                 raise RoomError("寫了 rank_room 也要寫 rank（排第幾）")
+            if "deadline" in fields:
+                self._put_deadline(card, fields["deadline"])
             if "pos" in fields:
                 card["pos"] = self._plan_pos(fields["pos"])
                 if set(fields) == {"pos"}:
@@ -3112,7 +3180,7 @@ class Core:
         return n - 1
 
     def plan_row_set(self, actor, card_id, index, data):
-        """改一列。卡片派到的那間房的成員能改自己房間的列或沒標房間的列（文字、狀態、備註、任務），每次都留紀錄。"""
+        """改一列。卡片派到的那間房的成員能改自己房間的列或沒標房間的列（文字、狀態、備註、任務、截止日），每次都留紀錄。"""
         data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
         with self.cond:
             card = self._plan_card(card_id)
@@ -3120,9 +3188,9 @@ class Core:
             row = card["rows"][i]
             if not self._admin(actor):
                 self._plan_member_may_edit(actor, card, row)
-                extra = set(data) - {"text", "status", "note", "task"}
+                extra = set(data) - {"text", "status", "note", "task", "deadline"}
                 if extra:
-                    raise RoomError("成員能改這一列的文字、狀態、備註和任務（text、status、note、task），房間由使用者或全域角色改", 403)
+                    raise RoomError("成員能改這一列的文字、狀態、備註、任務和截止日（text、status、note、task、deadline），房間由使用者或全域角色改", 403)
             card["rows"][i] = self._plan_row(data, actor, row)
             if card["rows"][i] != row:
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
