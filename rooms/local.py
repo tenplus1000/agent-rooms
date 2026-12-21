@@ -452,8 +452,15 @@ def accounts_view(force=False):
     except Exception:
         agents = []
     where = member_accounts()
+    from rooms import dispatch
+    try:
+        busy = dispatch.running_sessions()
+    except Exception:
+        busy = set()
+    # 「在跑」＝此刻真的在跑一輪的成員（Claude 背景 claude -p 還活著、Codex 背景服務裡 active），
+    # 不是「在房裡、沒標下線」：停了很久沒人標下線的也會被算進去（2026-12-22：標10b32、標10d1 從 12-19 一直列著）
     for row in rows:
-        names = [a["name"] for a in agents if where.get(a["session"]) == row["name"] and a.get("room_id") and not a.get("off")]
+        names = [a["name"] for a in agents if where.get(a["session"]) == row["name"] and a["session"] in busy]
         row.update(running=len(names), running_names=names)
     return rows
 

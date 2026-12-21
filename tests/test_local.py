@@ -265,3 +265,25 @@ class OwnScopeTest(unittest.TestCase):
             self.assertTrue(got[5].startswith("--unit=rooms-tool-K1-"), system)
             with simulate(system), mock.patch.object(local.shutil, "which", return_value=None):
                 self.assertEqual(local._own_scope("K1"), [], system)      # 沒有 systemd 就照舊直接開
+
+
+class RunningCountTest(unittest.TestCase):
+    """帳號的「在跑 N 個」只算此刻真的在跑一輪的成員；在房裡、沒標下線但閒著的不算（2026-12-22）。"""
+
+    def test_only_members_running_a_turn_count(self):
+        from rooms import local, dispatch
+        rows = [{"name": "claude"}]
+        agents = [{"session": "busy", "name": "在跑的", "room_id": "R1"},
+                  {"session": "idle", "name": "閒著的", "room_id": "R1"}]
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps({"result": {"agents": agents}}).encode()
+
+        with mock.patch("rooms.quota.all_usage", return_value=rows), \
+                mock.patch("urllib.request.urlopen", return_value=Resp()), \
+                mock.patch.object(local, "member_accounts", return_value={"busy": "claude", "idle": "claude"}), \
+                mock.patch.object(dispatch, "running_sessions", return_value={"busy"}):
+            got = local.accounts_view()
+        self.assertEqual((got[0]["running"], got[0]["running_names"]), (1, ["在跑的"]))
