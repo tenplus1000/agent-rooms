@@ -13,6 +13,8 @@ import json
 import sys
 import os
 import re
+import selectors
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -35,6 +37,8 @@ def _log_rejected(path, token):
 
 NONCES = sigauth.NonceCache()
 SigError = sigauth.SigError
+SSE_MAX_CONNECTIONS = 16        # 本機、遠端入口分開算
+SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 
 LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
@@ -55,10 +59,12 @@ TASK_ACTIONS = {
 
 
 def make_handler(core, remote=False):
+    event_slots = threading.BoundedSemaphore(SSE_MAX_CONNECTIONS)
+
     class Handler(BaseHTTPRequestHandler):
-        # 連線留著重複用：網頁每 2.5 秒問一次總覽，從 Windows 連進 WSL 時每條新連線都要系統配一塊
+        # 連線留著重複用：從 Windows 連進 WSL 時每條新連線都要系統配一塊
         # 連續的記憶體當轉接緩衝，記憶體碎了就配不到、請求直接失敗（瀏覽器顯示 Failed to fetch）。
-        # 每個回應都帶 Content-Length，閒置 30 秒的連線由這邊關掉，不讓執行緒越積越多。
+        # 一般回應帶 Content-Length，閒置 30 秒的連線由這邊關掉。
         protocol_version = "HTTP/1.1"
         timeout = 30
 
@@ -77,6 +83,8 @@ def make_handler(core, remote=False):
             self.send_response(status)
             if conditional:
                 self.send_header("ETag", etag)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Cache-Control", "private, no-cache" if conditional else "no-cache")
             if status != 304:
                 self.send_header("Content-Type", content_type)
@@ -92,17 +100,53 @@ def make_handler(core, remote=False):
                 return {}
             return json.loads(self._raw.decode("utf-8"))
 
-        def _stream_upload(self, room_id, query):
-            """本機入口的大檔上傳：本文是檔案原始位元組，邊讀邊寫，不轉 base64、不整檔進記憶體。
-            遠端入口不開（遠端成員走 /upload，有類型與 25 MB 限制）。"""
-            if remote:
-                raise RoomError("遠端入口不收串流上傳，用 /upload", 403)
-            length = int(self.headers.get("Content-Length") or 0)
+        def _stream_upload(self, path, room_id, query):
+            """驗完身分才讀原始檔案，直接交給核心分塊寫入。"""
             try:
-                return core.save_file_stream(query.get("as", ""), room_id, query.get("name", ""), self.rfile, length)
-            except RoomError:
+                actor = query.get("as", "")
+                if remote:
+                    if self.headers.get("X-Rooms-Signature"):
+                        raise RoomError("串流上傳不收簽章：簽章須先驗證完整原始本文。使用者請用 Bearer 鑰匙，遠端成員請用 /upload", 403)
+                    actor = self._bearer_actor(path, self._bearer_token(), "串流上傳要帶使用者的 Bearer 鑰匙")
+                    if actor != USER:
+                        raise RoomError("遠端成員請用 /upload（base64，上限 25 MB，限檔案類型）", 403)
+                lengths = self.headers.get_all("Content-Length", [])
+                if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
+                    raise RoomError("串流上傳要帶有效的 Content-Length")
+                return core.save_file_stream(actor, room_id, query.get("name", ""), self.rfile, int(lengths[0]))
+            except (RoomError, ValueError, OSError):
                 self.close_connection = True          # 本文可能沒讀完，這條連線不能再用
                 raise
+
+        def _send_events(self, path):
+            token = self._bearer_token() if remote else None
+            if remote:
+                self._bearer_actor(path, token, "事件串流要帶 Bearer 鑰匙")
+            if not event_slots.acquire(blocking=False):
+                raise RoomError("事件串流連線已滿，請稍後重試", 503)
+            self.close_connection = True
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                with selectors.DefaultSelector() as incoming:
+                    # 這條連線只寫回應；socket 可讀代表對方已關閉或又送了資料。
+                    incoming.register(self.connection, selectors.EVENT_READ)
+                    revision = None
+                    while True:
+                        current = core.wait_for_overview_change(revision, SSE_HEARTBEAT_SECONDS)
+                        if incoming.select(timeout=0) or (remote and not core.identity_for_key(token)):
+                            return
+                        self.wfile.write(b"data: update\n\n" if current != revision else b": heartbeat\n\n")
+                        self.wfile.flush()
+                        revision = current
+            except OSError:    # client 離線或讀得太慢（socket timeout）
+                pass
+            finally:
+                event_slots.release()
 
         def _send_file(self, path, kind):
             """一塊一塊送，不整檔進記憶體；收 Range（bytes=a-b、a-、-n），斷了可以從斷的地方接著下載。
@@ -152,7 +196,9 @@ def make_handler(core, remote=False):
             try:
                 raw = re.fullmatch(r"/api/rooms/([^/]+)/upload_raw", url.path)
                 if method == "POST" and raw:
-                    return self._send(200, {"ok": True, "result": self._stream_upload(raw.group(1), query)})
+                    return self._send(200, {"ok": True, "result": self._stream_upload(url.path, raw.group(1), query)})
+                if method == "GET" and url.path == "/api/events":
+                    return self._send_events(url.path)
                 if method == "GET" and url.path.startswith("/api/files/") and url.path != "/api/files/delete":
                     from urllib.parse import unquote
                     actor = self._remote_actor(url.path, dict(query)) if remote else query.get("as", "")
@@ -174,6 +220,17 @@ def make_handler(core, remote=False):
             except (ValueError, KeyError) as error:
                 self._send(400, {"ok": False, "error": f"參數不對：{error}"})
 
+        def _bearer_token(self):
+            header = self.headers.get("Authorization", "")
+            return header[7:].strip() if header.lower().startswith("bearer ") else ""
+
+        def _bearer_actor(self, path, token, error):
+            actor = core.identity_for_key(token)
+            if not actor:
+                _log_rejected(path, token)
+                raise RoomError(error, 401)
+            return actor
+
         def _remote_actor(self, path, args):
             if self.headers.get("X-Rooms-Signature"):
                 try:
@@ -183,12 +240,8 @@ def make_handler(core, remote=False):
                     print(f"遠端簽章不對：{path}，{error}", file=sys.stderr, flush=True)
                     raise RoomError("簽章不對", 401)
             else:
-                header = self.headers.get("Authorization", "")
-                token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-                actor = core.identity_for_key(token)
-                if not actor:
-                    _log_rejected(path, token)
-                    raise RoomError("要鑰匙：Authorization: Bearer <鑰匙>，或簽章標頭（見 rooms/sigauth.py）", 401)
+                actor = self._bearer_actor(path, self._bearer_token(),
+                                           "要鑰匙：Authorization: Bearer <鑰匙>，或簽章標頭（見 rooms/sigauth.py）")
             if path.startswith(LOCAL_ONLY):
                 raise RoomError("這個只能在本機做", 403)
             if path.startswith(SELF_ONLY) and actor != USER and args.get("session", actor) != actor:
@@ -359,6 +412,14 @@ def make_handler(core, remote=False):
             if method == "GET" and path.startswith("/api/files/"):
                 from urllib.parse import unquote
                 return core.read_file(actor, unquote(path[len("/api/files/"):]))
+            if method == "POST" and path == "/api/tools/ticket":
+                if not remote or self.headers.get("X-Rooms-Signature"):
+                    raise RoomError("請用遠端入口和使用者的 Bearer 鑰匙", 403)
+                return core.tool_ticket(self._bearer_token(), str(a.get("id", "")))
+            if method == "POST" and path == "/api/tools/access":
+                if remote or self.headers.get("X-Rooms-Proxy") != "1":
+                    raise RoomError("只限本機工具轉送程式", 403)
+                return core.tool_access(str(a["kind"]), str(a["token"]), str(a["id"]), int(a["port"]))
             if path == "/api/tools":
                 if method == "POST":
                     return core.set_tool(actor, a)
@@ -457,7 +518,6 @@ def make_handler(core, remote=False):
 def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
     core = Core(data_dir)
     if remote_port:
-        import threading
         remote = ThreadingHTTPServer((host, remote_port), make_handler(core, remote=True))
         remote.daemon_threads = True
         threading.Thread(target=remote.serve_forever, daemon=True).start()

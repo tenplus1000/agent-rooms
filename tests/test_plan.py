@@ -839,8 +839,10 @@ class McpTools(unittest.TestCase):
     def test_mcp_stdio_suite_including_plan_tools(self):
         """adapters/mcp/test_mcp.py：自己開一個暫存核心，逐一呼叫每個工具（含看板）。"""
         env = {k: v for k, v in os.environ.items() if k != "ROOMS_USER_ID"}
-        got = subprocess.run([sys.executable, str(REPO / "adapters/mcp/test_mcp.py")], cwd=REPO, env=env,
-                             capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory() as state:
+            env["ROOMS_STATE_DIR"] = state
+            got = subprocess.run([sys.executable, str(REPO / "adapters/mcp/test_mcp.py")], cwd=REPO, env=env,
+                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(got.returncode, 0, got.stdout[-2000:] + got.stderr[-2000:])
         self.assertIn("PASS plan tools", got.stdout)
 

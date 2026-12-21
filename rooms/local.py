@@ -313,10 +313,22 @@ def core_tools():
         return json.loads(resp.read().decode("utf-8"))["result"]
 
 
-def _tool(tool_id):
+class ToolPortMismatch(ValueError):
+    """主機轉送限定的工具埠與現在的登記不符。"""
+
+
+def _port_matches(tool, expected_port):
+    url = f"http://127.0.0.1:{expected_port}"
+    return tool.get("url") in (url, url + "/")
+
+
+def _tool(tool_id, expected_port=None):
     tool = next((t for t in core_tools() if t["id"] == tool_id), None)
     if not tool:
         raise ValueError(f"沒有這個工具：{tool_id}")
+    # 轉送驗過後，登記還可能被改動。執行時再核對這次取到的同一份資料。
+    if expected_port is not None and not _port_matches(tool, expected_port):
+        raise ToolPortMismatch("工具埠與主機轉送清單不符")
     return tool
 
 
@@ -329,8 +341,9 @@ def _alive(url):
         return False
 
 
-def tool_status():
-    return {t["id"]: _alive(t["url"]) for t in core_tools()}
+def tool_status(ports=None):
+    return {t["id"]: _alive(t["url"]) for t in core_tools()
+            if ports is None or (t["id"] in ports and _port_matches(t, ports[t["id"]]))}
 
 
 def _own_scope(tool_id):
@@ -344,9 +357,9 @@ def _own_scope(tool_id):
     return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}"]
 
 
-def start_tool(tool_id):
+def start_tool(tool_id, expected_port=None):
     """照核心登記的啟動指令，在 repo 資料夾裡背景跑起來（關掉頁面也不會停）；輸出寫進記錄檔。"""
-    tool = _tool(tool_id)
+    tool = _tool(tool_id, expected_port)
     if not tool.get("start"):
         raise ValueError(f"{tool['name']} 沒登記怎麼啟動")
     if _alive(tool["url"]):
@@ -368,11 +381,11 @@ def _listeners(url):
     return sorted({int(p) for p in __import__("re").findall(r"pid=(\d+)", out)})
 
 
-def stop_tool(tool_id):
+def stop_tool(tool_id, expected_port=None):
     """停掉在聽這個工具埠的程式（先禮貌地請它停，兩秒還在就強制）。轉進來的網址（例如 ssh 轉發）不停。"""
     import signal
     import time
-    tool = _tool(tool_id)
+    tool = _tool(tool_id, expected_port)
     if not tool.get("start"):
         raise ValueError(f"{tool['name']} 不是在這台跑的（沒登記啟動指令），不能從這裡停")
     pids = _listeners(tool["url"])
@@ -393,19 +406,19 @@ def stop_tool(tool_id):
     return {"id": tool_id, "stopped": pids}
 
 
-def restart_tool(tool_id):
-    stop_tool(tool_id)
+def restart_tool(tool_id, expected_port=None):
+    stop_tool(tool_id, expected_port)
     import time
     for _ in range(30):
-        if not _alive(_tool(tool_id)["url"]):
+        if not _alive(_tool(tool_id, expected_port)["url"]):
             break
         time.sleep(0.1)
-    return start_tool(tool_id)
+    return start_tool(tool_id, expected_port)
 
 
-def tool_map(tool_id):
+def tool_map(tool_id, expected_port=None):
     from rooms import codemap
-    tool = _tool(tool_id)
+    tool = _tool(tool_id, expected_port)
     if not tool.get("repo"):
         raise ValueError(f"{tool['name']} 沒登記 repo")
     path, text = codemap.write(tool_id, os.path.expanduser(tool["repo"]))
@@ -496,9 +509,10 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/local/session":
                 return self._send(session_view(q.get("sid", "")))
             if url.path == "/local/tools/status":
-                return self._send(tool_status())
+                ports = self.headers.get("X-Rooms-Tool-Ports")
+                return self._send(tool_status(json.loads(ports)) if ports else tool_status())
             if url.path == "/local/tools/map":
-                return self._send(tool_map(q.get("id", "")))
+                return self._send(tool_map(q.get("id", ""), self.headers.get("X-Rooms-Tool-Port")))
             if url.path == "/local/accounts":
                 return self._send(accounts_view(q.get("force") == "1"))
             if url.path == "/local/keys":
@@ -509,6 +523,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/local/badges":
                 return self._send(badges([s for s in q.get("sids", "").split(",") if s]))
             self._send({"error": "not found"}, 404)
+        except ToolPortMismatch as exc:
+            self._send({"error": str(exc)}, 400)
         except Exception as exc:
             self._send({"error": f"{type(exc).__name__}: {exc}"}, 500)
 
@@ -528,7 +544,7 @@ class Handler(BaseHTTPRequestHandler):
             if urlparse(self.path).path == "/local/open_after":
                 return self._send(open_after(data.get("session", "")))
             if urlparse(self.path).path == "/local/tools/start":
-                return self._send(start_tool(data.get("id", "")))
+                return self._send(start_tool(data.get("id", ""), self.headers.get("X-Rooms-Tool-Port")))
             if urlparse(self.path).path == "/local/accounts":
                 from rooms import quota
                 quota.upsert(data)
@@ -548,9 +564,9 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=keyswitch.scan, daemon=True).start()
                 return self._send({"started": True})
             if urlparse(self.path).path == "/local/tools/stop":
-                return self._send(stop_tool(data.get("id", "")))
+                return self._send(stop_tool(data.get("id", ""), self.headers.get("X-Rooms-Tool-Port")))
             if urlparse(self.path).path == "/local/tools/restart":
-                return self._send(restart_tool(data.get("id", "")))
+                return self._send(restart_tool(data.get("id", ""), self.headers.get("X-Rooms-Tool-Port")))
             self._send({"error": "not found"}, 404)
         except (ValueError, KeyError) as exc:
             self._send({"error": str(exc)}, 400)

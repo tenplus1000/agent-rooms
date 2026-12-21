@@ -40,7 +40,7 @@ def decide(d):
     json.dump([x for x in loose([]) if x["id"] != d["id"]], open(LOOSE, "w", encoding="utf-8"))
     return {"id": d["id"], "status": d["choice"] + "ed"}
 local.decide = decide
-local.tool_status = lambda: {}
+local.tool_status = lambda ports=None: {}
 accts = [{"name": "claude", "kind": "claude", "home": "/h/.claude", "warn": 80, "running": 1, "running_names": ["工人A"],
           "usage": {"five_hours": {"used": 85, "resets_at": "2026-10-28T20:00:00+00:00"}, "week": {"used": 30}}},
          {"name": "codex", "kind": "codex", "home": "/h/.codex", "warn": 80, "running": 0, "usage": {"error": "這個帳號沒有登入"}}]
@@ -147,9 +147,9 @@ time.sleep(2.5)
 shot_n = [0]
 
 
-def shot(name):
+def shot(name, **params):
     shot_n[0] += 1
-    png = base64.b64decode(ws.cdp("Page.captureScreenshot")["data"])
+    png = base64.b64decode(ws.cdp("Page.captureScreenshot", **params)["data"])
     path = f"{OUT}-{shot_n[0]}-{name}.png"
     open(path, "wb").write(png)
     print("截圖", path)
@@ -187,8 +187,9 @@ def type_text(text):
 
 
 def key(k):
-    ws.cdp("Input.dispatchKeyEvent", type="keyDown", key=k, code=k, windowsVirtualKeyCode={"Enter": 13, "Escape": 27}[k])
-    ws.cdp("Input.dispatchKeyEvent", type="keyUp", key=k, code=k, windowsVirtualKeyCode={"Enter": 13, "Escape": 27}[k])
+    code = {"Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowRight": 39}[k]
+    for event in ("keyDown", "keyUp"):
+        ws.cdp("Input.dispatchKeyEvent", type=event, key=k, code=k, windowsVirtualKeyCode=code)
 
 
 # ── 等待：等到畫面真的好了就往下，不寫死秒數（原本的秒數當上限，不會比以前慢）──
@@ -252,7 +253,443 @@ def check(name, ok):
     print("✓" if ok else "✗", name)
 
 
+def gesture(*fingers):
+    """每根手指給 (起點 x, y, 位移 dx, dy)，用同一批觸點移動，涵蓋瀏覽器原生手勢搶走 pointer 的情形。"""
+    for step in range(9):
+        points = [dict(id=i, x=x + dx * step / 8, y=y + dy * step / 8)
+                  for i, (x, y, dx, dy) in enumerate(fingers)]
+        ws.cdp("Input.dispatchTouchEvent", type="touchMove" if step else "touchStart", touchPoints=points)
+        time.sleep(0.025)
+    ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
+
+
+def check_canvas(mobile):
+    device = "手機" if mobile else "電腦"
+
+    def inside(stage, items, count):
+        return js(f"""(() => {{
+            const s = document.querySelector('{stage}').getBoundingClientRect();
+            const ns = [...document.querySelectorAll('{items}')];
+            return ns.length === {count} && ns.every(n => {{
+                const b = n.getBoundingClientRect();
+                return b.width > 0 && b.left >= s.left && b.right <= s.right && b.top >= s.top && b.bottom <= s.bottom;
+            }});
+        }})()""")
+
+    def move(x, y, dx, dy):
+        if mobile:
+            gesture((x, y, dx, dy))
+        else:
+            drag((x, y), (x + dx, y + dy))
+
+    def press(selector):
+        point = center(selector)
+        if not point:
+            return False
+        if mobile:
+            ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=point[0], y=point[1])])
+            ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        else:
+            click(*point)
+        settle()
+        return True
+
+    js("fitAll(); zoomAt(.0001, innerWidth/2, innerHeight/2)"); settle()
+    check(device + "地圖可縮至 5%", js("S.view.k") == .05)
+    shot(device + "地圖最小")
+    js("S.view.x += 50000; S.view.y -= 50000; applyView()")
+    check(device + "地圖平移到遠處後一鍵找回所有房間", press("#mobileFit" if mobile else "#fit")
+          and inside("#stage", "#svg [data-room]", "rooms().length"))
+    js("fitAll()")
+
+    def add(title, x, y):
+        return call("POST", "/api/plan", title=title, pos=dict(x=x, y=y))["id"]
+
+    top = add("整理需求", 20, 20)
+    mid = add("安排實測", 20, 200)
+    last = add("驗收", 20, 380)
+    other = add("下次討論", 440, 20)
+    ids = [top, mid, last, other]
+
+    def open_board():
+        js("store.set('todoLayer','board'); store.set('boardMode','canvas'); store.set('boardZoom',1); mePanel('todo')")
+        until("document.querySelectorAll('.plan-world .plan-card').length === 4")
+
+    def box(cid):
+        return js(f"""(() => {{ const n = document.querySelector('[data-card="{cid}"]');
+            return [n.offsetLeft, n.offsetTop, n.offsetHeight]; }})()""")
+
+    def positions():
+        return {c["id"]: c["pos"] for c in call("GET", "/api/plan")["cards"]}
+
+    open_board()
+    # 先往右下拖空白，再把第一張拖過原點。
+    x, y = js("(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect(); return [b.left+8,b.top+8]; })()")
+    move(x, y, 92, 96)
+    move(*center(f'[data-card="{top}"] .ptitle'), -80, -80)
+    saved = positions()[top]
+    ws.cdp("Page.reload"); until("typeof S !== 'undefined' && !!S.ov")
+    open_board()
+    check(device + "拖過原點重新整理後仍在負座標", saved["x"] < 0 and saved["y"] < 0 and box(top)[:2] == [saved["x"], saved["y"]])
+    for i in range(9):
+        call("POST", f"/api/plan/{top}/rows", text=f"確認第 {i+1} 項")
+    until(f"""document.querySelectorAll('[data-card="{top}"] .prows li').length === 9""")
+    a, b, c = map(box, ids[:3])
+    saved = positions()
+    check(device + "加列後連鎖推開、存回核心，旁邊的卡不動", a[1]+a[2] <= b[1] and b[1]+b[2] <= c[1]
+          and saved[mid]["y"] == b[1] > 200 and saved[last]["y"] == c[1] > 380 and saved[other] == dict(x=440, y=20))
+    js(f"""document.querySelector('[data-cardfold="{top}"]').click()"""); settle()
+    check(device + "收合不拉回下面的卡", positions()[mid] == saved[mid])
+    call("POST", f"/api/plan/{mid}", pos=dict(x=20, y=100))
+    js("document.querySelector('[data-todolayer=board]').click()"); settle()
+    js(f"""document.querySelector('[data-cardfold="{top}"]').click()"""); settle()
+    check(device + "展開推開下面的卡", positions()[mid]["y"] == box(mid)[1] >= box(top)[1]+box(top)[2])
+    # 在 5% 時移動 180 像素，相當於跨過 3600 個座標單位，超出原本 1500 的留白。
+    js("for (let i=0; i<20; i++) document.querySelector('[data-zoom=out]').click()"); settle()
+    origin = "document.querySelector('.plan-world').getBoundingClientRect().toJSON()"
+    before = js(origin)
+    move(x, y, 180, 180)
+    after = js(origin)
+    check(device + "看板縮到 5% 仍能向左上平移超過舊邊界", js("store.get('boardZoom')") == .05
+          and all(abs(after[k] - before[k] - 180) < 2 for k in ("left", "top")))
+    check(device + "看板全部看得到", press("[data-zoom=fit]") and inside(".plan-stage", ".plan-world .plan-card", 4))
+    shot(device + "看板全部看得到")
+    call("POST", f"/api/plan/{other}", pos=dict(x=32000, y=-4000))
+    js("document.querySelector('[data-todolayer=board]').click()"); settle()
+    check(device + "看板跨 32000 單位仍可一鍵看全", press("[data-zoom=fit]") and js("store.get('boardZoom')") < .05
+          and inside(".plan-stage", ".plan-world .plan-card", 4))
+    js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardZoom',1)")
+    for cid in ids:
+        call("POST", f"/api/plan/{cid}/delete")
+    sync()
+
+
+def tap(sel):
+    touch_at(*center(sel))
+
+
+def touch_at(x, y):
+    ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+    time.sleep(0.05)
+    ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle(0.8)
+
+
+def visible(sel):
+    return js(f"[...document.querySelectorAll({json.dumps(sel)})].some(n => n.offsetWidth && n.offsetHeight)")
+
+
+def back():
+    js("history.back()")
+    settle()
+
+
+def check_gallery(mobile):
+    device = "手機" if mobile else "電腦"
+    prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
+
+    def press(sel):
+        if not visible(sel):
+            return False
+        if mobile:
+            tap(sel)
+        else:
+            click(*center(sel)); settle()
+        return True
+
+    def at(i, total=3):
+        return (visible(".gallery img") and visible(prev) == (i > 1) and visible(nxt) == (i < total)
+                and js(f"""(() => {{
+                    const img = document.querySelector('.gallery img'), a = document.querySelector('.gallery a[download]');
+                    const thumb = document.querySelector('.att img[alt="地圖{i}.png"]');
+                    return img.naturalWidth && img.src === thumb.src && a.href === img.src && a.download === thumb.alt
+                        && document.querySelector('.gallery').innerText.includes('{i}／{total}');
+                }})()"""))
+
+    js(f"openWin('{gallery_room}')"); settle()
+    depth = js("history.state.roomsDepth")
+    middle = '.att img[alt="地圖2.png"]'
+    js(f"document.querySelector('{middle}').scrollIntoView({{block:'center'}})"); settle()
+    check(device + "：從同一則的第二張開啟，兩側有箭頭、下載對應原圖", press(middle) and at(2))
+    if visible(".gallery"):
+        shot(device + "多圖檢視")
+        check(device + "：點左箭頭到第一張，只剩右箭頭", press(prev) and at(1))
+        check(device + "：點右箭頭到最後一張，只剩左箭頭", press(nxt) and at(2) and press(nxt) and at(3))
+        if mobile:
+            gesture((90, 430, 190, 5))
+            check("手機：右滑上一張", at(2))
+            gesture((280, 430, -190, 5))
+            check("手機：左滑下一張", at(3))
+            check("手機：滑完立刻點箭頭仍可切圖", press(prev) and at(2))
+            gesture((280, 430, -190, 5))
+        else:
+            key("ArrowLeft"); settle()
+            check("電腦：左鍵上一張", at(2))
+            key("ArrowRight"); settle()
+            check("電腦：右鍵下一張", at(3))
+        back()
+        check(device + "：切圖後返回一次只關檢視器", not visible(".gallery") and visible(".win")
+              and js("history.state.roomsDepth") == depth)
+        single = '.att:has(> img:only-child) img'
+        js(f"document.querySelector('{single}').scrollIntoView({{block:'center'}})"); settle()
+        check(device + "：單張沒有箭頭", press(single) and at(1, 1))
+        check(device + "：關閉回對話", press('.gallery [aria-label="關閉"]') and not visible(".gallery") and visible(".win"))
+    js(f"closeWin('{gallery_room}')"); settle()
+
+
+def check_hidden_actions(hidden):
+    row = f'[data-hidden-room="{hidden}"]'
+    for paused, first, second in ((False, "暫停", "顯示"), (True, "啟用", "啟用並顯示")):
+        js(f"document.querySelector('{row}').scrollIntoView({{block:'center'}})")
+        if not visible(row + ".open"):
+            tap(row)
+        js("document.querySelector('.hid-acts').scrollIntoView({block:'center'})")
+        shot("手機隱藏的房間" + ("暫停中" if paused else "運作中"))
+        buttons = js("[...document.querySelectorAll('.hid-acts button')].map(b => b.textContent)")
+        check(f"手機：隱藏房有「{first}」「{second}」兩顆按鈕", buttons[-3:-1] == [first, second]
+              and not visible(".hid-acts .split"))
+        tap(".hid-acts > span:last-of-type > button:last-child")
+        sync()
+        state = call("GET", f"/api/rooms/{hidden}")
+        check(f"手機：點「{second}」一次就顯示，沒有選單", not visible(".menu-pop") and not visible(row)
+              and not state.get("hidden") and not state.get("paused"))
+        if visible(".menu-pop"):
+            back()
+        call("POST", f"/api/rooms/{hidden}/hide", hidden=1, pause=int(paused)); sync()
+        js("document.querySelector('.hid-acts').scrollIntoView({block:'center'})")
+        tap(".hid-acts > span:last-of-type > button:first-child"); sync()
+        state = call("GET", f"/api/rooms/{hidden}")
+        check(f"手機：點「{first}」只切換暫停狀態，房間仍隱藏", state.get("hidden") and bool(state.get("paused")) != paused)
+
+
+def check_mobile_controls():
+    role = '#outside [data-global="m"]'
+
+    def layout(label):
+        rows = []
+        for y in (45, 445):  # 第二個位置的房間會碰到完整按鈕列
+            js(f"S.view = {{x:70, y:{y}, k:.55}}; applyView()"); settle()
+            tap(role)
+            rows.append(js("""(() => {
+                const bar = $('roombar'), tops = new Set([...bar.querySelectorAll('button')].map(b => b.offsetTop));
+                return tops.size === 1 && bar.scrollWidth > bar.clientWidth ? '一排'
+                    : tops.size > 1 && bar.scrollHeight <= bar.clientHeight ? '完整' : '';
+            })()"""))
+            if y == 45:
+                shot("手機按鈕列" + label)
+            tap(role)
+        check("手機：兩個地圖位置都顯示" + label + "按鈕列", rows == [label, label])
+
+    symmetric = """(() => {
+        const [l, i, r, t] = ['clip','input','send','target'].map(id => $(id).getBoundingClientRect());
+        return $('clip').querySelector('svg')?.getBoundingClientRect().width > 0 &&
+            l.width === r.width && l.height === r.height && l.height >= 40 && l.top === r.top &&
+            l.bottom === i.bottom && l.right < i.left && r.left > i.right &&
+            Math.abs(i.left + i.right - innerWidth) <= 1 && t.bottom <= i.top && t.width < i.width;
+    })()"""
+    check("手機：迴紋針和送出在輸入框兩側對稱、同高", js(symmetric))
+    layout("完整")
+    check("手機：工具、＋、問號分三格，設定在問號正上方", js("""(() => {
+        const [t, n, s, h] = ['mobileTools', 'newRoom', 'mobileSettings', 'mobileHelp'].map(id => $(id).getBoundingClientRect());
+        return $('mobileSettings').innerText === '設定' && $('mobileTools').innerText === '工具' &&
+            t.width > 0 && t.right < n.left && n.right < h.left && t.top === n.top && n.top === h.top &&
+            s.bottom < h.top && s.left === h.left &&
+            s.height === h.height && Math.abs(s.width - h.width) < 1;
+    })()"""))
+    if visible("#mobileSettings"):
+        js("fitMobileMap()"); settle()
+        tap("#mobileSettings")
+        shot("手機設定面板")
+        check("手機：設定只有職位按鈕列，預設完整", visible('[data-bar="full"][aria-pressed="true"]')
+              and not visible(".mobilePanel #mobileTools"))
+        tap('[data-bar="compact"]')
+        back()
+        check("手機：返回關設定", not visible(".mobilePanel") and visible("#mobileSettings"))
+        ws.cdp("Page.reload"); until("typeof S !== 'undefined' && !!S.ov")
+        layout("一排")
+        tap("#mobileSettings")
+        tap('[data-bar="full"]')
+        tap(".mobilePanel h3 button")
+
+    # 前一頁用不同網址，確實按到離開，不能靠檢查程式自己的層數判定。
+    ws.cdp("Page.navigate", url=BASE + "/?back-test")
+    until("location.search === '?back-test' && typeof S !== 'undefined' && !!S.ov")
+    tap("#target")
+    tap(f'[data-destination="{r1}"]')
+    check("手機：點送到可換房間", js("targetInfo().room") == r1 and visible("#roombar"))
+    shot("手機輸入區")
+    tap("#viewChat")
+    check("手機：滿版對話也保留對稱輸入區", visible(".activeChat") and js(symmetric))
+    shot("手機滿版對話輸入區")
+    js("""$('input').value = '甲的草稿'; addFiles([new File(['a'], 'a.txt')])""")
+    tap("#target")
+    tap(f'[data-destination="{r2}"]')
+    check("手機：滿版換房不帶走原房草稿和附件", js("targetInfo().room") == r2 and js("!$('input').value && !S.attach.length"))
+    back()
+    check("手機：返回上間對話恢復草稿和附件", js("targetInfo().room") == r1 and
+          js("$('input').value === '甲的草稿' && S.attach[0]?.name === 'a.txt'"))
+    back()
+    check("手機：返回關對話，留下房間按鈕列", js("location.search") == "?back-test"
+          and visible("#roombar") and not visible(".activeChat"))
+    if visible("#roombar"):
+        tap("#roombar [data-gate]")
+        menu = visible(".menu-pop")
+        back()
+        check("手機：返回先收把關下拉", menu and visible("#roombar") and not visible(".menu-pop"))
+        tap("#mobileNotes")
+        tap("#mobileMenu")
+        tap("#quota [data-mecard]")
+        back()
+        check("手機：返回關個人面板後抽屜還在", not visible(".mep") and visible("#quota"))
+        back()
+        check("手機：返回收起抽屜後還在提醒", not visible("#quota") and visible("#mobileRooms"))
+        back()
+        check("手機：返回從提醒回到房間選取", visible("#roombar") and not visible("#mobileRooms"))
+        tap("#mobileSettings")
+        touch_at(30, 250)
+        check("手機：點設定面板外關閉", not visible(".mobilePanel"))
+        tap("#mobileMenu")
+        opened = visible("#quota")
+        tap("#mobileMenu")
+        check("手機：用同一顆按鈕收起抽屜", opened and not visible("#quota"))
+        back()
+        check("手機：抽屜收起後返回直接關按鈕列", js("location.search") == "?back-test" and not visible("#roombar"))
+        back()
+        until("location.search === '' && typeof S !== 'undefined' && !!S.ov")
+        check("手機：全部關完再返回才離開", js("location.href") == BASE + "/")
+    if js("location.search"):
+        ws.cdp("Page.navigate", url=BASE + "/")
+        until("location.search === '' && typeof S !== 'undefined' && !!S.ov")
+
+
+def check_desk(mobile):
+    device = "手機" if mobile else "電腦"
+    role = '#outside [data-global="m"]'
+    def press(selector):
+        x, y = center(selector)
+        if mobile:
+            ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=x, y=y)])
+            time.sleep(.05)
+            ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        else:
+            click(x, y)
+        settle()
+
+    # 手機兩間房排在右側，左側還有空位，但不足以放 0.7 倍的虛線房。
+    if mobile:
+        js("S.view = {x:144, y:10, k:.49}; applyView()"); settle()
+    snapshot = """[S.view, store.get('view'), $('world').style.transform,
+        [...document.querySelectorAll('#svg [data-room]')].map(n => n.getBoundingClientRect().toJSON())]"""
+    clear = """(() => {
+        const f = $('deskFloat').getBoundingClientRect(), s = $('stage').getBoundingClientRect();
+        return f.width > 0 && f.left >= s.left && f.right <= s.right && f.top >= s.top && f.bottom <= s.bottom &&
+          [...document.querySelectorAll('#svg [data-room], #roombar')].every(n => {
+            const b = n.getBoundingClientRect();
+            return f.right <= b.left || f.left >= b.right || f.bottom <= b.top || f.top >= b.bottom;
+          });
+    })()"""
+    before = js(snapshot)
+    press(role)
+    check(device + "：開職位後視角及每間房的畫面位置不變，虛線房不擋房", before == js(snapshot) and js(clear))
+    shot(device + "點維修")
+    rect = js("$('roombar').getBoundingClientRect().toJSON()")
+    shot(device + "維修按鈕列", clip={k: rect[k] for k in ("x", "y", "width", "height")} | {"scale": 2})
+    labels = js("[...$('roombar').querySelectorAll('button')].map(b => b.textContent)")
+    check(device + "：專屬管道同時提供職位與房間操作", all(t in labels for t in
+          ("看對話", "白板", "資料夾", "管理", "暫停", "互相 @ 上限", "改房名", "改職位", "改名", "卸任"))
+          and all(any(b.startswith(t) for b in labels) for t in ("工具把關：", "工具把關（全域）"))
+          and not {"刪除", "隱藏", "多選"} & set(labels))
+    if mobile:
+        press("#roombar button:first-child")
+        check("手機：專屬管道對話收起頂列，跟一般房同樣滿版", js("""(() => {
+            const win = document.querySelector('.activeChat'), b = win.getBoundingClientRect();
+            return !$('top').offsetHeight && b.top === 0 && b.width === innerWidth &&
+                Math.abs(b.bottom - $('bar').getBoundingClientRect().top) < 2 &&
+                ['find','board','folder','manage'].every(k => win.querySelector('[data-act=' + k + ']').offsetWidth);
+        })()"""))
+        shot("手機專屬管道滿版對話")
+        press(".activeChat header > button:last-child")
+    x, y = center("#deskFloat [data-roof]")
+    tx, ty = center("#svg [data-room] [data-roof]")
+    for i in range(9):
+        px, py = x + (tx-x)*i/8, y + (ty-y)*i/8
+        if mobile:
+            ws.cdp("Input.dispatchTouchEvent", type="touchMove" if i else "touchStart", touchPoints=[dict(x=px, y=py)])
+        else:
+            mouse("mouseMoved" if i else "mousePressed", px, py)
+        time.sleep(.03)
+    check(device + "：放手前確實拖到房間上", js("""(() => {
+        const f = $('deskFloat').getBoundingClientRect(), r = document.querySelector('#svg [data-room]').getBoundingClientRect();
+        return S.dragging && f.left < r.right && f.right > r.left && f.top < r.bottom && f.bottom > r.top;
+    })()"""))
+    if mobile:
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+    else:
+        mouse("mouseReleased", tx, ty)
+    settle()
+    saved = "mobileFloat:maintainer" if mobile else "deskFloat:maintainer"
+    check(device + "：放開後虛線房自己避開，記住落點", js(clear) and before == js(snapshot)
+          and js(f"store.get('{saved}')") == js("[S.floatAt.x, S.floatAt.y, S.floatAt.k]"))
+    check(device + "：落在最近的左側空位", js("""(() => {
+        const f = $('deskFloat').getBoundingClientRect(), r = document.querySelector('#svg [data-room]').getBoundingClientRect();
+        return f.right <= r.left && r.left - f.right <= 6;
+    })()"""))
+    shot(device + "拖虛線房放開")
+    if "管理" in labels:
+        press("#roomManage")
+        check(device + "：管理可改專屬管道設定，不提供換主持", js("""(() => {
+            const p = document.querySelector('.mobilePanel');
+            return p && !p.innerText.includes('換' + OWNER()) && p.querySelector('[data-hops]') && p.querySelector('[data-gate]') &&
+                ['改職位', '卸任', '改房名'].every(t => p.innerText.includes(t));
+        })()"""))
+        shot(device + "專屬管道管理")
+        key("Escape"); settle()
+    press(role)
+    js(f"store.set('{saved}', null)")
+    if mobile:
+        # 放大到一個房間完全填滿地圖，確實沒有空位。
+        js("S.view = {x:-110, y:-180, k:2.5}; applyView()"); settle()
+        packed = js(snapshot)
+        press(role)
+        check("手機：沒空位才暫時縮圖，不寫回原視角", js(clear) and js("S.view.k") < 2.5 and js("store.get('view')") == packed[1])
+        press(role)
+        check("手機：收起虛線房還原擠滿時的視角", js(snapshot) == packed)
+
+
 try:
+    gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]
+    sync(); js("fitAll()"); settle()
+    images = []
+    for i, scale in enumerate((.5, .8, 1), 1):
+        png = ws.cdp("Page.captureScreenshot", clip=dict(x=0, y=0, width=1400, height=900, scale=scale))["data"]
+        images.append(call("POST", f"/api/rooms/{gallery_room}/upload", name=f"地圖{i}.png", data=png))
+    note = call("POST", f"/api/rooms/{gallery_room}/upload", name="說明.txt", data="YWJj")
+    call("POST", f"/api/rooms/{gallery_room}/post", text="單張", files=images[:1])
+    call("POST", f"/api/rooms/{gallery_room}/post", text="三張", files=[images[0], note, *images[1:]])
+    check_gallery(False)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
+    check_gallery(True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
+    call("POST", f"/api/rooms/{gallery_room}/delete"); sync()
+    call("POST", "/api/desk", session="m"); sync()
+    check_canvas(False)
+    check_desk(False)
+    click(*center('#outside [data-global="m"]')); settle()
+    click(*center('#roombar button:first-child')); settle()
+    check("電腦：從職位打開對話", visible(".win"))
+    back()
+    check("電腦：返回關對話，保留職位選項與虛線房", not visible(".win") and visible("#roombar") and visible("#deskFloat"))
+    back()
+    check("電腦：再返回同時收職位選項與虛線房", not visible("#roombar, #deskFloat") and js("!!S.ov && !S.mode"))
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
+    check_mobile_controls()
+    check_canvas(True)
+    check_desk(True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
+    js("fitAll()"); settle()
     call("POST", f"/api/rooms/{r1}/post", text="@主持甲 我做完第一份了", **{"as": "a2"})   # 打開之後才來的才冒泡泡
     sync()
     shot("初始")
@@ -360,6 +797,7 @@ try:
     # 點常駐 → 模式；送出 → 專屬管道
     click(*center('#outside [data-global="r"]')); settle(0.8)
     check("點總管進入常駐模式", "總管" in js("document.getElementById('targetName').textContent"))
+    check("首次點職位就浮出專屬管道", js("!!document.querySelector('#deskFloat [data-desk-room]')"))
     js("document.getElementById('input').focus()"); type_text("今天先做哪一件？"); key("Enter"); settle(1.8)
     desk = next(r for r in call("GET", "/api/overview")["rooms"] if r.get("desk") == "r")
     check("訊息進總管的專屬管道且叫醒它", any(e.get("text") == "今天先做哪一件？" and e.get("wake") == ["r"]
@@ -401,8 +839,9 @@ try:
     shot("浮出房的成員選單")
     key("Escape"); settle(0.4)
     lab = center('#deskFloat .room-label'); x0 = js("S.floatAt.x")
-    drag(lab, (lab[0] - 60, lab[1] + 30))
-    check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 + 60) < 2 and js("!!store.get('deskFloat:resident', null)")
+    dx = -10 if x0 >= 16 else 10  # 在原本空位內微調，拖到房間的情形另測
+    drag(lab, (lab[0] + dx, lab[1] + 30))
+    check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 - dx) < 2 and js("!!store.get('deskFloat:resident', null)")
           and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
     # 拖過的位置：收起後地圖移到讓某間房落在那個位置，再打開不能沿用（會擋房），改放空處；記著的位置不被改掉
     float_hits = """(() => { const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
@@ -725,7 +1164,20 @@ try:
         return [b.left + b.width / 2, b.top + b.height / 2]; }})()""")
     click(*pa); settle(0.6)
     check("點一間：選了那一間", js("S.sel") == ra)
-    shot("相連前")
+    def set_hops(panel, rid, limit):
+        pos = center(f'{panel} [data-hops="{rid}"]')
+        if not pos:
+            return False
+        click(*pos); settle()
+        if not js("document.querySelector('.dialog h3')?.textContent === '互相 @ 上限'"):
+            return False
+        js("document.querySelector('.dialog input').select()")
+        type_text(str(limit))
+        click(*center(".dialog .row button:last-child")); sync()
+        return call("GET", f"/api/rooms/{rid}").get("max_hops") == limit
+
+    shot("電腦房間功能列")
+    check("電腦：選房後從功能列設定互相 @ 上限", js("innerWidth") == 1400 and set_hops("#roombar", ra, 17))
     btn = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent === '連同相連的');
         if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()""")
     check("有「連同相連的」", bool(btn))
@@ -738,7 +1190,7 @@ try:
     gb = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')); return b && b.textContent; })()""")
     check("工具把關是一顆按鈕、寫出現在的模式", gb == "工具把關：關 ▾")
     order = js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent.split('：')[0])")
-    check("按鈕順序：看對話、改名…工具把關、隱藏▾、刪除", order and order[:2] == ["看對話", "改名"] and order[-4:] == ["工具把關", "隱藏", "▾", "刪除"])
+    check("按鈕順序：看對話、互相 @ 上限、改名…工具把關、隱藏▾、刪除", order and order[:3] == ["看對話", "互相 @ 上限", "改名"] and order[-4:] == ["工具把關", "隱藏", "▾", "刪除"])
     js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')).click()"); settle(0.4)
     check("點開工具把關有三個選項", js("document.querySelectorAll('.menu-pop button').length") == 3)
     shot("工具把關")
@@ -761,12 +1213,14 @@ try:
     check("選單裡是那間房的縮圖（同一套畫法）", js("document.querySelectorAll('[data-hidden-room=" + json.dumps(ra) + "] .hid-thumb polygon').length") >= 5)
     check("照常運作的排在上面那組", group() == "照常運作")
     js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.4)
-    check("上面那組的操作：看對話、改名、工具把關、暫停▾、刪除", acts() == ["看對話", "改名", "工具把關", "暫停", "▾", "刪除"])
+    check("上面那組的操作：看對話、改名、工具把關、互相 @ 上限、暫停▾、刪除", acts() == ["看對話", "改名", "工具把關", "互相 @ 上限", "暫停", "▾", "刪除"])
     shot("隱藏的房間（運作中）")
+    check("電腦：從隱藏的房間設定互相 @ 上限", set_hops(".hid-acts", ra, 19))
     js("[...document.querySelectorAll('.hid-acts button')].find(b => b.textContent === '暫停').click()"); sync()
     check("按暫停：核心記成暫停、還隱藏著", room().get("paused") and room().get("hidden"))
     check("暫停的移到下面那組", group() == "暫停中")
-    check("下面那組的操作是啟用▾", "啟用" in (acts() or []))
+    check("電腦：下面那組的操作是啟用▾", acts()[-3:-1] == ["啟用", "▾"] and visible(".hid-acts .split-arrow"))
+    check("電腦：暫停中的隱藏房也有互相 @ 上限", bool(center(f'.hid-acts [data-hops="{ra}"]')))
     shot("隱藏的房間（暫停中）")
     js(f"""fetch('/api/rooms/{ra}/post', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{as: 'user', text: '隱藏又暫停時說話'}})}}).then(r => r.status)"""); sync()   # 從頁面送才算使用者親手說的
     check("在隱藏又暫停的房說話：恢復運作、還留在隱藏", room().get("hidden") and not room().get("paused") and group() == "照常運作")
@@ -995,7 +1449,7 @@ try:
     check("記事本有存好的提示", "已存" in (js("document.querySelector('[data-notesaved]').textContent") or ""))
     shot("個人：記事本")
     # 看板：卡照 pos 擺、沒有 pos 的找空位；拖動存位置；點狀態換狀態；看板上沒有能改字的地方
-    # 前面刪掉了專案乙（房號 R2 後來給了維修的專屬管道）：看板另開一間使用者負責的房當第二間
+    # 前面刪掉了專案乙：看板另開一間使用者負責的房當第二間
     rd = call("POST", "/api/rooms", name="專案丁")["room_id"]
     p1 = call("POST", "/api/plan", title="網站改版", rooms=[r1], pos={"x": 30, "y": 30})["id"]
     for text, st, room in (("畫草圖", "done", r1), ("寫文案", "blocked", rd), ("等法務回覆", "todo", None)):
@@ -1069,7 +1523,7 @@ try:
     check("按＋放大到 120%", js("document.querySelector('[data-zoomlevel]').textContent") == "120%"
           and "scale(1.2)" in (js("document.querySelector('.plan-world').style.transform") or ""))
     check("縮放比例記在瀏覽器", js("localStorage.getItem('rooms.boardZoom')") == "1.2")
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 * 1.2 - 12; s.scrollTop = 1500 * 1.2 - 12"); settle(0.3)   # 捲到卡片那邊（四周留白 1500）
+    js("document.querySelector('[data-todolayer=board]').click()"); settle()
     before = js(f"(() => {{ const n = document.querySelector('[data-card=\"{p2}\"]'), b = n.getBoundingClientRect(); return [n.offsetLeft, n.offsetTop, b.left, b.top]; }})()")
     a = center(f'[data-card="{p2}"] .ptitle')
     drag(a, (a[0] + 120, a[1] + 60)); settle(1)
@@ -1078,20 +1532,19 @@ try:
     check("放大後拖卡：存的位置照縮放換算", pos and abs(pos["x"] - (before[0] + 100)) < 3 and abs(pos["y"] - (before[1] + 50)) < 3)
     check("放大後拖卡：卡跟著游標走", abs(after[0] - before[2] - 120) < 4 and abs(after[1] - before[3] - 60) < 4)
     shot("個人：看板放大 120%")
-    # 拖畫布本身：按住空白處拖，整張看板跟著捲（放大後畫布比畫面大，捲得動）
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 80; s.scrollTop = 60"); settle(0.3)
-    sb = js("(() => { const s = document.querySelector('.plan-stage'), b = s.getBoundingClientRect(); return [b.right - 30, b.bottom - 30, s.scrollLeft, s.scrollTop]; })()")
-    hit_card = js(f"!!document.elementFromPoint({sb[0]}, {sb[1]}).closest('.plan-card')")
-    drag((sb[0], sb[1]), (sb[0] - 70, sb[1] - 40)); settle(0.5)
-    sa = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
-    check("拖空白處移動整張看板", not hit_card and sa[0] - sb[2] > 50 and sa[1] - sb[3] > 25)
-    # 100% 時也要拖得動（四周有留白），而且往左上也拖得動
-    js("document.querySelector('[data-zoom=\"reset\"]') && document.querySelector('[data-zoom=\"reset\"]').click()"); settle(0.4)
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)   # 卡片在左上角的位置（開啟時的樣子）
-    s0 = js("(() => { const s = document.querySelector('.plan-stage'), b = s.getBoundingClientRect(); return [b.right - 30, b.bottom - 30, s.scrollLeft, s.scrollTop]; })()")
-    drag((s0[0], s0[1]), (s0[0] + 90, s0[1] + 70)); settle(0.5)
-    s1 = js("(() => { const s = document.querySelector('.plan-stage'); return [s.scrollLeft, s.scrollTop]; })()")
-    check("100% 時拖空白處也能往左上移", s0[2] - s1[0] > 60 and s0[3] - s1[1] > 40)
+    # 量畫布原點在螢幕上的位移，縮放後和 100% 都能往兩個方向拖。
+    origin = "(() => { const b = document.querySelector('.plan-world').getBoundingClientRect(); return [b.left, b.top]; })()"
+    for scale, dx, dy in ((120, -70, -40), (100, 90, 70)):
+        if scale == 100:
+            js("document.querySelector('[data-zoom=reset]').click()"); settle()
+        point = js("""(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect();
+            for (let y = b.bottom - 90; y > b.top + 90; y -= 50)
+                for (let x = b.right - 100; x > b.left + 100; x -= 50)
+                    if (!document.elementFromPoint(x,y).closest('.plan-card')) return [x,y]; })()""")
+        x, y = js(origin)
+        drag(point, (point[0]+dx, point[1]+dy))
+        u, v = js(origin)
+        check(f"{scale}% 拖空白處平移整張看板", abs(u-x-dx) < 2 and abs(v-y-dy) < 2)
     # 已結案的卡平常不在看板上；「已結案 N」只看它們，再按回來
     done_id = js("(() => { const n = document.querySelector('.plan-card[data-card]'); return n && n.dataset.card; })()")
     call("POST", f"/api/plan/{done_id}", status="done"); settle(0.3)
@@ -1109,7 +1562,9 @@ try:
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("關掉再開，縮放比例還在", js("document.querySelector('[data-zoomlevel]').textContent") == "120%")
     sb = js("(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect(); return [b.left + 220, b.top + 160]; })()")
-    probe = "(() => { const s = document.querySelector('.plan-stage'), z = parseFloat(document.querySelector('[data-zoomlevel]').textContent) / 100; return [(s.scrollLeft + 220) / z, (s.scrollTop + 160) / z, z]; })()"
+    probe = """(() => { const s = document.querySelector('.plan-stage').getBoundingClientRect(),
+        b = document.querySelector('.plan-world').getBoundingClientRect(), z = store.get('boardZoom');
+        return [(s.left + 220 - b.left) / z, (s.top + 160 - b.top) / z, z]; })()"""
     w0 = js(probe)
     ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=sb[0], y=sb[1], deltaX=0, deltaY=-100); settle(0.5)
     w1 = js(probe)
@@ -1195,7 +1650,6 @@ try:
     for cid, xy in ((p1, (30, 30)), (p7, (30, 380)), (p2, (360, 380)), (p3, (690, 380))):
         call("POST", f"/api/plan/{cid}", pos={"x": xy[0], "y": xy[1]})
     js("localStorage.removeItem('rooms.boardFolded')"); reopen()
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
     tall = box(p1)[3]
     js(f"document.querySelector('[data-cardfold=\"{p1}\"]').click()"); settle(0.6)
     line = js(f"document.querySelector('[data-card=\"{p1}\"]').innerText") or ""
@@ -1213,13 +1667,13 @@ try:
     check("點一下展開", not js(f"document.querySelector('[data-card=\"{p1}\"]').classList.contains('folded')")
           and json.loads(js("localStorage.getItem('rooms.boardFolded')") or "{}") == {})
     js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas'))"); reopen()
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
     # 疊卡：路過不算；停一下才出現提示，放開才接上
     a, t = center(f'[data-card="{p3}"] .ptitle'), center(f'[data-card="{p7}"] .ptitle')
     drag(a, t)
     check("拖過別張卡沒停：不會接上", "after" not in card_of(p3) and not js("!!document.querySelector('[data-drophint]')"))
-    call("POST", f"/api/plan/{p3}", pos={"x": 690, "y": 380}); reopen()
-    js("const s = document.querySelector('.plan-stage'); s.scrollLeft = 1500 - 12; s.scrollTop = 1500 - 12"); settle(0.3)
+    # 暫時放在同一點時，兩張其中一張會往下讓位。疊卡測試前兩張都放回原位。
+    call("POST", f"/api/plan/{p3}", pos={"x": 690, "y": 380})
+    call("POST", f"/api/plan/{p7}", pos={"x": 30, "y": 380}); reopen()
     a, t = center(f'[data-card="{p2}"] .ptitle'), center(f'[data-card="{p7}"] .ptitle')
     seen = hold_drag(a, t, 0.8)
     check("拖到別張上停一下：出現「放開：接在 P# 後面」的提示", seen and seen[0] == p7 and f"{p2} 接在 {p7} 後面" in seen[1] and seen[2])
@@ -1404,7 +1858,6 @@ try:
     check("Claude 只有一個帳號：沒有小箭頭", js("!document.querySelector('.pop .acctarrow') && [...document.querySelectorAll('.pop button')].some(b => b.textContent === '開視窗')"))
     key("Escape"); settle(0.4)
     js("S.local.open = false")
-    fake.terminate()
     # 「?」：如何使用（導覽）
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
     ws.cdp("Network.enable")
@@ -1614,7 +2067,7 @@ try:
     drag(center('.win .rz[data-dir="se"]'), (b2[0] + 700, b2[1] + 600))
     b3 = winbox()
     check("拉大的尺寸記在這個瀏覽器", js("Object.keys(JSON.parse(localStorage.getItem('rooms.winGeo') || '{}')).length") >= 1 and b3[2] > 600)
-    js("document.querySelectorAll('.win').forEach(w => w.querySelector('header button:last-child').click())"); settle(0.5)
+    js("Object.keys(S.wins).forEach(closeWin)"); settle(0.5)
     # 上面那排人再多，最後新開的也看得到、拖得動
     def spawn(a, b):
         for i in range(a, b):
@@ -1622,34 +2075,592 @@ try:
             call("POST", "/api/touch", session=f"n{i}")
         sync()
     def last_chip_ok():
-        return js("""(() => { const c = [...document.querySelectorAll('#outside .lchip')].pop(), o = document.getElementById('outside');
+        return js("""(() => { const c = [...document.querySelectorAll('#loose .lchip')].pop(), o = document.getElementById('loose');
             const b = c.getBoundingClientRect(), v = o.getBoundingClientRect();
-            return b.left >= v.left && b.right <= v.right + 1 && b.top >= v.top && b.bottom <= v.bottom + 1 && b.right <= innerWidth; })()""")
+            return b.left >= v.left - 1 && b.right <= v.right + 1 && b.top >= v.top - 1 && b.bottom <= v.bottom + 1 && b.right <= innerWidth; })()""")
+    def to_end():
+        js("(() => { const o = document.getElementById('loose'); o.scrollTop = o.scrollHeight; o.scrollLeft = o.scrollWidth; })()"); settle(0.3)
+    # 上面那排：職位鈕、下線、「沒進房：」固定在左邊，捲沒進房那塊時它們不動、看得到、點得到
+    def fixed_ok():
+        return js("""(() => { const ns = [...document.querySelectorAll('#outfix > *')].filter(n => n.offsetWidth && !n.classList.contains('sep'));
+            return ns.length >= 3 && ns.every(n => { const b = n.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && t && n.contains(t); }); })()""")
+    # 手機：依目前可見的晶片中線分群
+    ROWS = """(() => { const o = document.getElementById('outside'), v = document.getElementById('loose').getBoundingClientRect();
+        const ns = [...document.querySelectorAll('#outfix > *, #loose .lchip')].filter(n => n.offsetWidth && !n.classList.contains('sep')).map(n => n.getBoundingClientRect())
+            .filter(b => b.bottom > v.top && b.top < v.bottom);
+        const ys = ns.map(b => (b.top + b.bottom) / 2).sort((a, b) => a - b);
+        return ys.filter((y, i) => i === 0 || y - ys[i - 1] > 8).length; })()"""   # 中線相差 8px 以上算另一行
+    # 前面留下的對話視窗、工具窄窗會蓋住頂列左邊和房間：先收掉，這段只看頂列
+    js("Object.keys(S.wins).forEach(closeWin)")
+    for _ in range(3):
+        if js("getComputedStyle(document.getElementById('toolpane')).display") == "none":
+            break
+        key("Escape"); settle(0.4)
+
+    # 用實際位置分行，也點測晶片兩端，避免邊界正確但被遮住。
+    def check_top(count, width):
+        ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+        settle()
+        js("$('loose').scrollTop = 0"); settle()
+        label = f"電腦 {width} 寬 {count} 人"
+        layout = js("""(() => {
+            const rect = n => n.getBoundingClientRect(), mid = b => b.top + b.height / 2;
+            const fixed = [...document.querySelectorAll('#top .title, #newRoom, #hiddenRooms, #fit, #outfix > :not(.sep)')];
+            const boxes = fixed.map(rect), first = boxes[0], list = $('loose'), v = rect(list);
+            const chips = [...list.querySelectorAll('.lchip')].map(rect), rows = [];
+            for (const b of chips) {
+                if (!rows.length || Math.abs(rows.at(-1)[0].top - b.top) > 1) rows.push([]);
+                rows.at(-1).push(b);
+            }
+            const right = v.left + list.clientWidth;
+            return {
+                width: innerWidth,
+                three: rows.filter(([b]) => b.top < v.bottom).length === 3 && rect($('top')).height <= 108,
+                fixed: first.left < 24 && fixed.at(-1).id === 'nameSwitch' &&
+                    [...boxes, chips[0]].every((b,i) => Math.abs(mid(b)-mid(first)) < 5 &&
+                        (!i || (b.left >= boxes[i-1].right && b.left - boxes[i-1].right < 30))),
+                aligned: rows.slice(1).every(([b]) => Math.abs(b.left - first.left) < 1),
+                packed: rows.every((row,i) => row.at(-1).right <= right + 1 &&
+                    (!i || right - rows[i-1].at(-1).right < row[0].width + 8)),
+            };
+        })()""")
+        check(label + "：頂列正好三行", layout["width"] == width and layout["three"])
+        check(label + "：固定鈕依序排，第一顆緊接全名", layout["fixed"])
+        check(label + "：從第二行起每行左緣對齊房間", layout["aligned"])
+        check(label + "：每行放不下下一顆（含 8px 間距）才換行", layout["packed"])
+        visible = """(() => {
+            const rect = n => n.getBoundingClientRect(), v = rect($('loose'));
+            const hit = n => {
+                const b = rect(n), y = b.top + b.height / 2;
+                return [b.left+2, b.right-2].every(x => n.contains(document.elementFromPoint(x,y)));
+            };
+            const chips = [...document.querySelectorAll('#loose .lchip')].filter(n => {
+                const b = rect(n);
+                // 已經捲到固定首行背後的晶片不在可見範圍。
+                return b.bottom > v.top && b.top < v.bottom && (n.closest('.chip-head') || b.bottom > v.top + 28);
+            });
+            const fixed = [...document.querySelectorAll('#newRoom, #hiddenRooms, #fit, #outfix .gchip, #outfix .tchip, #nameSwitch')];
+            return new Set(chips.map(n => Math.round(rect(n).top))).size === 3 && fixed.every(hit) &&
+                chips.every(n => rect(n).top >= v.top && rect(n).bottom <= v.bottom && hit(n));
+        })()"""
+        check(label + "：頂端晶片完整、固定鈕可點", js(visible))
+        if width == 1400:
+            shot(f"電腦頂列{count}人")
+        js("$('loose').scrollTop = ($('loose').scrollHeight - $('loose').clientHeight) / 2"); settle()
+        check(label + "：捲到中間晶片完整、固定鈕可點", js(visible))
+        if width == 1400 and count == 300:
+            shot("電腦頂列300人捲到中間")
+        to_end()
+        check(label + "：捲到底看見最後一顆、晶片完整、固定鈕可點", last_chip_ok() and js(visible))
+
     spawn(0, 60)
-    check("60 人：最後一個完整看得到", last_chip_ok())
-    check("60 人：不用捲", js("(() => { const o = document.getElementById('outside'); return o.scrollHeight <= o.clientHeight + 1; })()"))
+    check_top(60, 1400)
+    check_top(60, 1100)
     check("畫面跟著頂列往下讓", js("Math.abs(document.getElementById('stage').getBoundingClientRect().top - document.getElementById('top').offsetHeight) < 1 && document.getElementById('top').offsetHeight > 44"))
-    shot("頂列60人")
     spawn(60, 300)
-    check("300 人：頂列不超過畫面四成多", js("document.getElementById('top').offsetHeight <= innerHeight * 0.45"))
-    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); settle(0.3)
-    check("300 人：捲到底看得到最後一個", last_chip_ok())
+    check_top(300, 1100)
+    check_top(300, 1400)
+    js("$('loose').scrollTop = 0"); settle()
+    lx, ly = center("#loose .lchip")
+    ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=lx, y=ly, deltaX=0, deltaY=120); settle(0.5)
+    check("電腦：滾輪在晶片區直著捲", js("document.getElementById('loose').scrollTop") > 0)
+    to_end()
     sync()
     check("300 人：更新後不會捲回去", last_chip_ok())
-    shot("頂列300人")
+    shot("電腦頂列300人捲到底")
     js("document.getElementById('fit').click()"); settle(0.6)
     goal = js("""(() => { const g = document.querySelector('[data-room]'); const ps = g.querySelectorAll('polygon'); const p = ps[ps.length - 1];
         const b = p.getBoundingClientRect(); return [g.dataset.room, b.left + b.width / 2, b.top + b.height / 2]; })()""")
     check("全部看得到：房間在頂列底下", goal[2] > js("document.getElementById('top').offsetHeight"))
     drag(center('#outside [data-session="n299"]'), goal[1:]); settle(1.5)
     check("最後一個拖得進房", next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "n299")["room_id"] == goal[0])
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=420, height=800, deviceScaleFactor=1, mobile=False); settle(1)
-    js("(() => { const o = document.getElementById('outside'); o.scrollTop = o.scrollHeight; })()"); settle(0.3)
-    check("窄窗：最後一個看得到", last_chip_ok())
-    shot("頂列窄窗")
+    count_visible = """(() => { const s = $('stage').getBoundingClientRect();
+        return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
+            return b.right > s.left && b.left < s.right && b.bottom > s.top && b.top < s.bottom; }).length; })()"""
+    js("S.view.x = -100000; applyView()")
+    check("壞視角：畫面內一間房都沒有", js(count_visible) == 0)
+    sync()
+    check("更新時自動找回畫面外的房間", js(count_visible) > 0)
+    # 桌面小視窗擠滿，虛線房借的位移不能存進下次開啟的視角。
+    call("POST", "/api/desk", session="m"); sync()
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=740, height=460, deviceScaleFactor=1, mobile=False)
+    js("store.set('deskFloat:maintainer', null); fitAll()"); settle()
+    old_view = js("store.get('view')")
+    click(*center('[data-global="m"]')); settle()
+    check("電腦：小視窗浮出專屬管道不擋房也不寫入暫時視角", js(float_hits) == 0 and js("store.get('view')") == old_view)
+    click(*center('[data-global="m"]')); settle()
+    check("電腦：收起專屬管道後房間還在", js(count_visible) > 0 and js("!$('deskFloat')"))
+    # 手機首頁（含 300 個沒進房的對話）：點清單進房，底下的輸入列跟著房間走。
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True); settle(1)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    hidden = call("POST", "/api/rooms", name="手機隱藏測試")["room_id"]
+    call("POST", f"/api/rooms/{hidden}/hide", hidden=1)
+    call("POST", "/api/move", session="hid-x", room_id=r1)
+    call("POST", "/api/touch", session="hid-x")
+    call("POST", f"/api/rooms/{r1}/post", text="@user 首頁和對話都看得到嗎？", **{"as": "hid-x"}); sync()
+    js("$('toast').style.display = 'none'")
+    mobile_room = f'[data-chat="{r1}"]'
+    check("手機：首頁收起左欄", not visible("#quota"))
+    centered = """(() => {
+        const rs = [...document.querySelectorAll('#svg [data-room]')].map(n => n.getBoundingClientRect());
+        const l = Math.min(...rs.map(r => r.left)), t = Math.min(...rs.map(r => r.top));
+        const r = Math.max(...rs.map(r => r.right)), b = Math.max(...rs.map(r => r.bottom));
+        const top = $('top').getBoundingClientRect().bottom, bottom = $('bar').getBoundingClientRect().top;
+        return rs.length === rooms().length && l >= 0 && r <= innerWidth && t >= top && b <= bottom &&
+            Math.abs(l + r - innerWidth) < 6 && Math.abs(t + b - top - bottom) < 30 &&
+            Math.max((r-l)/innerWidth, (b-t)/(bottom-top)) > .7;
+    })()"""
+    check("手機：預設地圖，收起清單和工具小球", visible("#stage") and not visible("#mobileRooms, #tooldock, #toolpane"))
+    check("手機：進入地圖時全部房間置中", js(centered))
+    shot("手機首頁")
+    tap("#fit")
+    check("手機：可切清單", visible(mobile_room) and not visible("#stage"))
+    tap("#fit")
+    check("手機：清單切回地圖時房間置中", visible("#stage") and js(centered))
+    shot("手機切回地圖")
+    roof = f'#svg [data-room="{r1}"] polygon:last-of-type'
+    x, y = center(roof)
+    pos = call("GET", f"/api/rooms/{r1}").get("pos")
+    scale = js("S.view.k")
+    gesture((x - 12, y, -18, 0), (x + 12, y, 18, 0))
+    check("手機：雙指落在房間也能放大，不搬房、不開窗", js("S.view.k") > scale * 2 and not visible(".win")
+          and call("GET", f"/api/rooms/{r1}").get("pos") == pos)
+    x, y = center(roof)
+    view = js("S.view")
+    gesture((x, y, 32, -40))
+    check("手機：單指從房間平移地圖", abs(js("S.view.x") - view["x"] - 32) < 2 and abs(js("S.view.y") - view["y"] + 40) < 2)
+    tap("#fit"); tap("#fit")
+    check("手機：平移縮放後再切回會重新置中", js(centered))
+    def hold_touch(start, end, photo=None, cancel=False):
+        x, y = start
+        def finger(kind, x, y):
+            ws.cdp("Input.dispatchTouchEvent", type=kind, touchPoints=[dict(x=x, y=y)])
+        finger("touchStart", x, y)
+        time.sleep(.55)
+        for i in range(1, 9):
+            finger("touchMove", x+(end[0]-x)*i/8, y+(end[1]-y)*i/8)
+            time.sleep(.03)
+        if photo:
+            shot(photo)
+        ws.cdp("Input.dispatchTouchEvent", type="touchCancel" if cancel else "touchEnd", touchPoints=[])
+        settle()
+
+    def has_actions(sel, *labels):
+        words = js(f"document.querySelector({json.dumps(sel)})?.innerText") or ""
+        return all(label in words for label in labels)
+
+    def tap_dropdown(button, menu=".menu-pop"):
+        rect = js(f"document.querySelector({json.dumps(button)}).getBoundingClientRect().toJSON()")
+        tap(button)
+        return js(f"""(() => {{
+            const b = {json.dumps(rect)}, m = document.querySelector({json.dumps(menu)})?.getBoundingClientRect();
+            const top = $('top').getBoundingClientRect().bottom, bar = $('bar').getBoundingClientRect();
+            const bottom = bar.height ? bar.top : innerHeight;
+            return m && m.height > 0 && m.top >= top && m.bottom <= bottom && m.left >= 0 && m.right <= innerWidth
+                && m.left < b.right && m.right > b.left
+                && (m.top >= b.bottom && m.top - b.bottom <= 8 || m.bottom <= b.top && b.top - m.bottom <= 8);
+        }})()""")
+
+    if visible(".bubble.fixed .x"):
+        tap(".bubble.fixed .x")
+        check("手機：能收起職位的未讀泡泡", not visible(".bubble.fixed .x"))
+    # 固定相機與兩個測試房的位置，其餘操作都送瀏覽器多點觸控。
+    src, dst = [call("POST", "/api/rooms", name=n)["room_id"] for n in ("行動版設計", "驗收")]
+    for rid, y in [(src, 0), (dst, 340)]:
+        call("POST", f"/api/rooms/{rid}/pos", x=-1000, y=y)
+    call("POST", "/api/register", session="phone-test", name="小青", kind="claude")
+    call("POST", "/api/move", session="phone-test", room_id=src)
+    call("POST", "/api/touch", session="phone-test")
+    sync()
+    js("S.view = {x:902, y:54, k:.8}; applyView()")
+    dot = '#svg .dot[data-session="phone-test"] circle:last-of-type'
+    roof_src = f'#svg [data-room="{src}"] polygon:last-of-type'
+    roof_dst = f'#svg [data-room="{dst}"] polygon:last-of-type'
+    x, y = center(dot)
+    js("S.local.open = true; S.local.window_accounts.claude = ['claude','claude2']")
+    touch_at(x+19, y)
+    check("手機：成員縮小後仍可點到直徑 40px", has_actions(".pop", "小青", "改名"))
+    touch_at(15, 510)
+    tap(dot)
+    check("手機：觸控點成員開同一份選單", has_actions(".pop", "小青", "@ 他", "改名", "在做什麼", "勿擾", "標下線", "移房"))
+    shot("手機成員選單")
+    check("手機：開視窗、換帳號和 acc 入口", visible("#memberMenu .acctarrow") and has_actions("#memberMenu", "開視窗", "acc"))
+    check("手機：換帳號選單緊貼箭頭且在畫面內", tap_dropdown("#memberMenu .acctarrow", ".acctmenu"))
+    shot("手機換帳號選單")
+    tap('.acctmenu [data-account="claude2"]')
+    with open(opened_file, encoding="utf-8") as f:
+        check("手機：小幫手用指定帳號開成員視窗", json.load(f) == {"session": "phone-test", "account": "claude2"})
+    tap(dot)
+    tap("#memberMenu [data-acc]")
+    check("手機：成員 acc 讀到小幫手資料", has_actions(".accp", "我要整理標註"))
+    tap(".accp .row button:last-child")
+    tap(roof_src)
+    check("手機：點房先選取並切換送到", visible("#roombar") and not visible(".win") and js("targetInfo().room") == src)
+    check("手機：房間選單完整", has_actions("#roombar", "看對話", "白板", "資料夾", "改名", "工具把關", "隱藏", "暫停", "互相 @", "刪除"))
+    shot("手機房間選單")
+    check("手機：工具把關選單緊貼功能列按鈕且在畫面內", tap_dropdown("#roombar [data-gate]"))
+    shot("手機工具把關選單")
+    check("手機：工具把關三種模式", len(js("[...document.querySelectorAll('.menu-pop button')].map(b=>b.innerText)")) == 3)
+    key("Escape"); settle()
+    tap("#roombar .split-arrow")
+    check("手機：隱藏並暫停", has_actions(".menu-pop", "隱藏並暫停"))
+    key("Escape"); settle()
+    tap("#roombar [data-hops]")
+    tap(".dialog input"); type_text("23")
+    tap(".dialog .row button:last-child"); sync()
+    check("手機：互相 @ 上限存進核心", call("GET", f"/api/rooms/{src}").get("max_hops") == 23)
+    tap("#roomBoard")
+    check("手機：從功能列編輯白板", visible(".board-edit"))
+    tap(".dialog .row button:first-child")
+    tap("#viewChat")
+    check("手機：看對話才進滿版，只有共用輸入框", visible(".activeChat") and visible("#input")
+          and not visible(".wform,#roombar") and js("[...document.querySelectorAll('textarea')].filter(n=>n.offsetWidth).length === 1"))
+    tap(".activeChat header > button:last-child")
+    tap("#addRooms")
+    tap(roof_dst)
+    check("手機：多選接在一起與批次刪除", has_actions("#roombar", "接在一起", "取消選取", "刪除"))
+    touch_at(24, 310)
+    x, y = center(roof_src)
+    hold_touch((x, y), (x + 28, y), cancel=True)
+    check("手機：取消拖曳不寫入", not js("S.dragging") and call("GET", f"/api/rooms/{src}")["pos"] == [-1000, 0])
+    x, y = center(roof_src)
+    hold_touch((x, y), (x-48, y+20), "手機長按拖房中")
+    sync()
+    saved = call("GET", f"/api/rooms/{src}")["pos"]
+    check("手機：長按搬房儲存位置", abs(saved[0] + 1060) < .01 and abs(saved[1] - 25) < .01)
+    hold_touch(center(dot), center(roof_dst), "手機長按拖成員中")
+    sync()
+    check("手機：長按成員進別房", any(m["session"] == "phone-test" for m in call("GET", f"/api/rooms/{dst}")["members"]))
+    hold_touch(center(dot), center(f'#svg [data-seat="{src}"]'))
+    sync()
+    check("手機：拖到主持位上任", call("GET", f"/api/rooms/{src}")["owner"] == "phone-test")
+    hold_touch(center(dot), (25, 335))
+    sync()
+    check("手機：拖到空白出房卸任", not call("GET", f"/api/rooms/{src}")["members"] and call("GET", f"/api/rooms/{src}")["owner"] == "user")
+    hold_touch((20, 240), (315, 685))
+    check("手機：長按空白拖框選多房", has_actions("#roombar", "選了 2 間", "接在一起"))
+    touch_at(25, 335)
+    tap("#mobileTools")
+    ball = f'.tool-ball[data-tool="{kit["id"]}"] .orb'
+    tap(ball)
+    check("手機：工具球選單含開窗、分頁、編輯、刪除與接房", has_actions(".pop", "開窄窗", "開成分頁", "改", "刪", "接到房間"))
+    key("Escape"); settle()
+    hold_touch(center(ball), center(roof_dst))
+    sync()
+    check("手機：工具球拖進房間", dst in next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])["rooms"])
+    back()
+    check("手機：返回收起工具欄", not visible("#tooldock .tool-ball"))
+    if visible(f'.bubble[data-bubble="{dst}"] .x'):
+        tap(f'.bubble[data-bubble="{dst}"] .x')
+    tap(f'#svg [data-room="{dst}"] [data-room-tool]')
+    check("手機：點房間工具可開窗與拔除", has_actions(".pop", "開窄窗", "拿掉"))
+    key("Escape"); settle()
+    tap(roof_dst)
+    tap("#viewChat")
+    check("手機：對話列能點到已接工具", visible(".win [data-win-tool]"))
+    tap('.win [data-act="manage"]')
+    check("手機：對話管理也有相同房間設定", has_actions("#roomSettings", "互相 @", "改名", "工具把關", "隱藏", "刪除"))
+    check("手機：管理收起後工具把關選單仍緊貼原按鈕", tap_dropdown("#roomSettings [data-gate]"))
+    check("手機：管理的把關選項未被遮罩擋住", visible(".menu-pop button") and not visible(".mobilePanel"))
+    key("Escape"); settle()
+    tap(".activeChat header > button:last-child")
+    touch_at(25, 335)
+    call("POST", "/api/tools/link", id=kit["id"], room_id=dst, on=0)
+    sync()
+    call("POST", "/api/move", session="m", room_id=dst); sync()
+    # 這兩間房佔滿中間，左上角擺虛線房會蓋到「行動版設計」的房名。
+    mobile_view = js("[S.view, store.get('view'), $('world').style.transform]")
+    for sid, title, extra in (("r", "常駐", "權限"), ("m", "已進房的維修", "工具把關")):
+        role = f'#outside [data-global="{sid}"]'
+        desk_id = js(f"S.ov.rooms.find(r => r.desk === '{sid}').room_id")
+        tap(role)
+        check(f"手機：單點{title}顯示完整選項，不直接開對話", visible("#roombar") and not visible(".win")
+              and has_actions("#roombar", "看對話", extra, "改職位", "改名", "卸任"))
+        check(f"手機：{title}浮出專屬管道虛線房", visible("#deskFloat")
+              and js(f"""!!document.querySelector('#deskFloat [data-desk-room="{desk_id}"] polygon[stroke-dasharray]')"""))
+        check(f"手機：{title}虛線房不蓋住任何房間或房名", js(float_hits) == 0 and js("""(() => {
+            const f = $('deskFloat').getBoundingClientRect(), bar = $('roombar').getBoundingClientRect();
+            return f.top >= $('top').getBoundingClientRect().bottom && f.bottom <= bar.top && f.left >= 0 && f.right <= innerWidth &&
+                [...document.querySelectorAll('#svg [data-room]')].every(n => { const b = n.getBoundingClientRect();
+                    return f.right <= b.left || f.left >= b.right || f.top >= b.bottom || f.bottom <= b.top; });
+        })()"""))
+        check(f"手機：開{title}仍看得到原本兩間房、暫時視角不寫回", js(f"""['{src}', '{dst}'].every(id => {{
+            const b = document.querySelector('#svg [data-room="' + id + '"]').getBoundingClientRect();
+            return b.left >= 0 && b.right <= innerWidth && b.top >= $('top').getBoundingClientRect().bottom &&
+                b.bottom <= $('roombar').getBoundingClientRect().top; }})""") and js("store.get('view')") == mobile_view[1])
+        if sid == "m":
+            shot("手機單點維修")
+        tap(role)
+        check(f"手機：再點{title}收起選項和虛線房", not visible("#roombar, #deskFloat, .win"))
+        check(f"手機：收起{title}恢復原視角", js("[S.view, store.get('view'), $('world').style.transform]") == mobile_view)
+    shot("手機收起維修")
+    tap('[data-global="r"]')
+    tap('[data-global="m"]')
+    check("手機：直接切職位也不擋房", js(float_hits) == 0)
+    tap("#roombar button:first-child")
+    check("手機：選「看對話」才打開維修的專屬管道對話", visible(".activeChat") and js("S.ov.rooms.find(r => r.room_id === chatId)?.desk === 'm'"))
+    tap(".activeChat header > button:last-child")
+    tap('[data-global="m"]')
+    check("手機：切職位並看對話後收起也恢復原視角", js("[S.view, store.get('view'), $('world').style.transform]") == mobile_view)
+    call("POST", "/api/move", session="m", room_id="")
+    call("POST", "/api/move", session="phone-test", room_id="")
+    for rid in (src, dst):
+        call("POST", f"/api/rooms/{rid}/delete")
+    sync()
+    js("fitMobileMap()")
+    tap("#hiddenRooms")
+    row = f'[data-hidden-room="{hidden}"]'
+    js(f"document.querySelector('{row}').scrollIntoView({{block:'center'}})")
+    tap(row)
+    check("手機：隱藏房縮圖、分組與操作", js("!!document.querySelector('.hid-thumb')?.getBoundingClientRect().width")
+          and has_actions(".hid-pop", "照常運作", "暫停中", "看對話", "改名", "工具把關", "暫停", "刪除"))
+    check_hidden_actions(hidden)
+    tap("#hiddenRooms")
+    for button, content in (("#mobileNotes", mobile_room + " .light"), ("#hiddenRooms", row),
+                            ("[data-tidy]", ".tidy-tools input"), ("#mobileTools", "#tooldock .tool-ball"),
+                            ("#mobileSettings", ".mobilePanel [data-bar]"),
+                            ("#mobileHelp", "#mobileRooms h3"), ("#newRoom", ".topForm")):
+        tap(button)
+        opened = visible(content) and visible(button)
+        if button == "#mobileNotes":
+            shot("手機地圖提醒")
+        if button == "[data-tidy]":
+            check("手機：下線原面板含篩選和整理", visible(".tidy-tools select") and has_actions("#tidyPanel", "判官建議收起"))
+        if button == "#mobileTools":
+            check("手機：工具欄可捲動並有加工具入口", visible(".tool-col") and visible(".tool-ball:not([data-tool])"))
+        tap(button)
+        check("手機：地圖上開關 " + button, opened and visible("#stage") and not visible("#mobileRooms, .topForm"))
+    check("手機：全名開關在沒進房格子內", visible(".loose-label #nameSwitch") and js("$('nameSwitch').offsetWidth < 40"))
+    full = js("store.get('fullNames', false)")
+    tap("#nameSwitch")
+    check("手機：全名開關可切換", js("store.get('fullNames', false)") != full)
+    tap("#nameSwitch")
+    js("$('loose').scrollLeft = 0")
+    before_tap = js("$('input').value")
+    tap("#loose .lchip")
+    check("手機：沒進房也有成員選單，沒有誤按 @ 他", has_actions("#memberMenu", "沒進房", "改名", "移房")
+          and js("$('input').value") == before_tap)
+    key("Escape"); settle()
+    tap("#fit")
+    check("手機：下線在第一排、晶片佔滿寬", js("""$('loose').clientWidth >= innerWidth * .95 &&
+          Math.abs(document.querySelector('[data-tidy]').getBoundingClientRect().top - $('mobileSettings').getBoundingClientRect().top) < 2"""))
+    check("手機：清單看得到在線的人、最後一則、未讀與提醒", js(f"""(() => {{
+        const row = document.querySelector('{mobile_room}');
+        return row && ['藏工', '首頁和對話', '新', '@你'].every(x => row.innerText.includes(x)); }})()"""))
+    check("手機：未進房的對話一次看得到至少六個", js("""[...document.querySelectorAll('#loose .lchip')].filter(n => {
+        const b = n.getBoundingClientRect(), list = $('loose').getBoundingClientRect();
+        return b.left >= list.left && b.right <= list.right && b.top >= list.top && b.bottom <= list.bottom;
+    }).length >= 6"""))
+    shot("手機清單")
+    chat_count = """[...document.querySelectorAll('[data-chat]')].filter(n => { const b = n.getBoundingClientRect();
+        return b.top >= $('top').getBoundingClientRect().bottom && b.bottom <= $('bar').getBoundingClientRect().top; }).length"""
+    before = js(chat_count)
+    tap('[data-global="m"]')
+    check("手機：清單點職位也顯示選項和虛線房", visible("#deskFloat") and visible("#roombar") and not visible(".win"))
+    tap('[data-global="m"]')
+    check("手機：再按職位收起，畫面內房間數一樣", before > 0 and js(chat_count) == before and not visible(".win, #deskFloat, #roombar"))
+    tap("#hiddenRooms")
+    check("手機：隱藏的房間按鈕留在面板外", visible(row) and visible("#hiddenRooms"))
+    tap("#hiddenRooms")
+    check("手機：同一顆隱藏的房間按鈕收起", visible(mobile_room) and not visible(row))
+    for button in ("#mobileHelp", "#mobileTools", "#mobileSettings", "#newRoom", "[data-tidy]"):
+        tap(button)
+        opened = visible(".topForm,.tidy-pop,#tooldock .tool-ball") or not visible(mobile_room)
+        tap(button)
+        check("手機：再按開關 " + button, opened and visible(mobile_room) and not visible(".topForm"))
+    tap("#hiddenRooms")
+    tap("#fit")
+    check("手機：隱藏頁切回地圖再回清單", visible("#stage") and not visible("#mobileRooms"))
+    tap("#fit")
+    check("手機：地圖按鈕可回房間清單", visible(mobile_room))
+    tap("#mobileMenu")
+    check("手機：可打開左欄", visible("#mobileMenu") and visible("#quota [data-mecard]"))
+    shot("手機左欄")
+    check("手機：抽屜可見管理 key 與帳號額度", visible("#quota [data-keytoggle]") and visible("#quota .qcard .pct"))
+    if visible("#quota [data-keytoggle]"):
+        expanded = visible("#quota [data-keycard]")
+        tap("#quota [data-keytoggle]")
+        switched = visible("#quota [data-keycard]") != expanded
+        tap("#quota [data-keytoggle]")
+        check("手機：管理 key 同一顆按鈕可展開、收合", switched and visible("#quota [data-keycard]") == expanded)
+    tap("#mobileMenu")
+    check("手機：可收回左欄", not visible("#quota") and visible(mobile_room))
+    js("(() => { const o = document.getElementById('loose'); o.scrollTop = 0; o.scrollLeft = 0; })()"); settle(0.3)
+    check("手機：沒進房的對話排滿兩行（300 人）", js(ROWS) == 2 and js("(() => { const o = document.getElementById('loose'); return o.scrollHeight <= o.clientHeight + 1; })()"))
+    check("手機：頂列不超過畫面兩成", js("document.getElementById('top').offsetHeight <= innerHeight * 0.2"))
+    to_end()
+    check("手機：上方列捲得到最後一個", last_chip_ok())
+    check("手機：捲到底職位鈕、下線、沒進房：還在畫面內", fixed_ok())
+    shot("手機上方列捲到底")
+
+    tap("#mobileNotes")
+    check("手機：只看亮燈房間", js("[...document.querySelectorAll('[data-chat]')].every(b => b.querySelector('.light'))") and visible(mobile_room))
+    js(f"document.querySelector('{mobile_room}').scrollIntoView({{block:'center'}})")
+    tap(mobile_room)
+    check("手機：點房間讀到訊息和提醒", js("document.querySelector('.win .log').innerText.includes('首頁和對話')") and visible(".win .notes .nr"))
+    check("手機：對話只有一組輸入和送出、可附檔", visible("#input") and visible("#send") and visible("#clip") and not visible(".win .wform"))
+    check("手機：對話輸入列送到打開的房間", js(f"targetInfo().room === '{r1}' && $('targetName').innerText.includes('{r1}')"))
+    shot("手機進房")
+    check("手機：輸入框佔畫面七成以上寬", js("document.getElementById('input').getBoundingClientRect().width >= innerWidth * 0.7"))
+    # 提示（toast）不能壓在任何輸入框上：底下那欄、開著的對話視窗裡那格
+    js("toast('送到 專案甲')"); settle(0.2)
+    check("手機：提示不擋輸入框", js("""(() => { const t = document.getElementById('toast').getBoundingClientRect();
+        return t.height > 0 && [...document.querySelectorAll('#input, .win textarea')].every(n => { const b = n.getBoundingClientRect();
+            return b.bottom <= t.top || b.top >= t.bottom || b.right <= t.left || b.left >= t.right; }); })()"""))
+    # 鍵盤打開：可見區域（visualViewport）變矮、版面高度不變（安卓 Chrome 預設 resizes-visual 就是這樣）。
+    # headless 沒有螢幕鍵盤，用 CDP 在頁面裡把 visualViewport.height 改成 540 再送出 resize，跟鍵盤升起時瀏覽器送的一樣
+    KB = 540
+    js(f"""(() => {{ document.getElementById('input').focus();
+        Object.defineProperty(visualViewport, 'height', {{ configurable: true, get: () => {KB} }});
+        visualViewport.dispatchEvent(new Event('resize')); }})()"""); settle(0.5)
+    kb_ok = js(f"""(() => {{ const bar = document.getElementById('bar').getBoundingClientRect(), i = document.getElementById('input'), r = i.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Math.abs(bar.bottom - {KB}) <= 1 && r.bottom <= {KB} && hit === i
+            && document.querySelector('.win').getBoundingClientRect().bottom <= bar.top + 1
+            && document.querySelector('.win .log').clientHeight >= 120; }})()""")
+    check("手機鍵盤打開：輸入區貼在可見區域底部、沒被蓋住", kb_ok)
+    check("手機：鍵盤打開仍看得到最下面一則", js("""(() => { const log = document.querySelector('.win .log');
+        return log.scrollHeight - log.scrollTop - log.clientHeight < 3; })()"""))
+    type_text("手機打字")
+    key("Enter"); settle(0.5)
+    check("手機：Enter 不送出（換行用）", js("document.getElementById('input').value").startswith("手機打字"))
+    js("$('toast').style.display = 'none'")
+    shot("手機鍵盤打開")
+    BLUR = "(() => { const i = document.getElementById('input'); window.__blurs = 0; i.onblur = () => window.__blurs++; })()"
+    js("document.getElementById('toast').style.display = 'none'"); js(BLUR)
+    tap("#send")
+    check("手機鍵盤開著點送出：輸入框不失焦、有送出", js("window.__blurs === 0 && document.activeElement === document.getElementById('input')")
+          and js("document.getElementById('toast').style.display") == "block")
+    check("手機：鍵盤開著在對話送出、訊息進了這間房", any(e.get("text") == "手機打字" for e in posts(r1))
+          and js("$('input').value === '' && window.__blurs === 0"))
+    type_text("@新開成員29"); settle(0.5)
+    js(BLUR)
+    check("手機：對話的 @ 名單整塊在鍵盤和輸入框上方", js("""(() => { const b = $('suggest').getBoundingClientRect();
+        return b.height > 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= $('input').getBoundingClientRect().top; })()"""))
+    tap("#suggest > div")
+    check("手機鍵盤開著點 @ 名單：輸入框不失焦、名字填進去", js("window.__blurs === 0 && document.activeElement === document.getElementById('input')")
+          and "@新開成員29" in js("document.getElementById('input').value") and js("document.getElementById('suggest').style.display") == "none")
+    js("document.getElementById('input').onblur = null; document.getElementById('input').value = ''")
+    js("delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); document.activeElement.blur()"); settle(0.3)
+    check("手機鍵盤收回：輸入區回到最底下", js("Math.abs(document.getElementById('bar').getBoundingClientRect().bottom - innerHeight) <= 1"))
+    # 鍵盤收起後，即使已經打好字也不要主動叫出鍵盤。
+    js("""window.__focusCalls = 0; const nativeFocus = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function(...args) {
+            if (this.matches('input,textarea')) window.__focusCalls++;
+            return nativeFocus.apply(this, args);
+        }""")
+    tap('.win [data-act="find"]')
+    check("手機：搜尋不主動叫鍵盤、只有搜尋輸入欄", visible(".find input") and not visible("#bar") and js("__focusCalls === 0"))
+    tap(".find button:last-child")
+    tap('.win [data-act="manage"]')
+    check("手機：管理有暫停、換主持、移房和上下線", js("""(() => { const b = document.querySelector('.mobilePanel');
+        return b && ['暫停', '換' + OWNER(), '移房', '標下線'].every(t => b.innerText.includes(t)); })()"""))
+    for pause in (True, False):
+        tap(".mobilePanel .line button:last-child")
+        sync()
+        check("手機：暫停切換 " + str(pause), bool(call("GET", f"/api/rooms/{r1}").get("paused")) == pause)
+        tap('.win [data-act="manage"]')
+    for off in (True, False):
+        tap('.mobilePanel [data-member="hid-x"] button:last-child')
+        sync()
+        member = next(m for m in call("GET", f"/api/rooms/{r1}")["members"] if m["session"] == "hid-x")
+        check("手機：下線切換 " + str(off), bool(member["off"]) == off)
+        tap('.win [data-act="manage"]')
+    tap('.mobilePanel [data-member="hid-x"] button:first-of-type')
+    tap(".dialog .pick div:first-child")
+    tap(".dialog .row button:last-child")
+    sync()
+    check("手機：點選移房", all(m["session"] != "hid-x" for m in call("GET", f"/api/rooms/{r1}")["members"]))
+    tap('.win [data-act="manage"]')
+    tap(".mobilePanel .line button:first-of-type")
+    tap(".dialog .pick div:first-child")
+    previous = call("GET", f"/api/rooms/{r1}")["owner"]
+    tap(".dialog .row button:last-child")
+    sync()
+    check("手機：點選更換主持", call("GET", f"/api/rooms/{r1}")["owner"] != previous)
+    tap(".win header > button:last-child")
+    tap("#mobileNotes")
+    js("$('input').value = '首頁收著鍵盤送出'")
+    tap("#send")
+    check("手機：首頁送給常駐不開視窗、不叫鍵盤", not visible(".win") and js("__focusCalls === 0 && !$('input').value && !typingOpen()")
+          and any(e["text"] == "首頁收著鍵盤送出" for e in posts(js("S.ov.rooms.find(r => r.desk === targetInfo().sid).room_id"))))
+    tap("#mobileMenu")
+    tap("#quota [data-mecard]")
+    tap("[data-metab=cal]")
+    check("手機：行程日期、時間、標題和新增", all(visible(s) for s in ("[data-caldate]", "[data-caltime]", "[data-caltitle]", "[data-caladd]")))
+    tap("[data-metab=todo]")
+    tap("[data-todolayer=note]")
+    check("手機：記事本不自動叫鍵盤", visible(".notebook") and js("__focusCalls === 0"))
+    js("""HTMLElement.prototype.focus = nativeFocus; document.querySelector('.notebook').focus();
+        Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 540 });
+        visualViewport.dispatchEvent(new Event('resize'))"""); settle(0.5)
+    check("手機：鍵盤打開，個人面板和記事本留在可見區", js("""['.mep','.notebook'].every(s => {
+        const r = document.querySelector(s).getBoundingClientRect();
+        return r.top >= 0 && r.bottom <= 540 && r.right <= innerWidth && r.height > 60; })"""))
+    js("delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize'))"); settle(0.3)
+    js("store.set('boardMode', 'cols'); store.set('boardZoom', 1)")
+    tap("[data-todolayer=board]")
+    check("手機：看板直排可捲動", visible(".plan-cols .plan-card") and js("document.querySelector('.plan-stage').scrollWidth <= innerWidth"))
+    check("手機：分欄標題可拖，卡片可收合、改房和開始做", js("""
+        getComputedStyle(document.querySelector('.plan-cols .ptitle')).touchAction === 'none' &&
+        ['[data-cardfold]', '[data-cardrooms]', '[data-cardstart]'].every(q=>document.querySelector(q))"""))
+    shot("手機看板")
+    check("手機：分欄可切畫布", visible("[data-boardmode]"))
+    if visible("[data-boardmode]"):
+        tap("[data-boardmode]")
+        check("手機：看板畫布顯示卡片和縮放", visible(".plan-world .plan-card") and visible("[data-zoomlevel]"))
+        shot("手機看板畫布")
+        stage = "document.querySelector('.plan-stage')"
+        left, top = js(f"[{stage}.getBoundingClientRect().left, {stage}.getBoundingClientRect().top]")
+        y = js(origin)[1]
+        gesture((left + 8, top + 150, 0, 44))
+        check("手機：單指平移看板畫布", abs(js(origin)[1] - y - 44) < 2)
+        gesture((left + 80, top + 140, -20, 0), (left + 240, top + 140, 20, 0))
+        check("手機：雙指縮放看板", abs(js("store.get('boardZoom', 1)") - 1.25) < .03)
+        tap("[data-zoom=reset]")
+        pick = js("""(() => { const s = document.querySelector('.plan-stage').getBoundingClientRect();
+            for (const n of document.querySelectorAll('.plan-world .plan-card:not(.behind)')) {
+                const t = n.querySelector('.ptitle').getBoundingClientRect();
+                if (t.left > s.left && t.right < s.right && t.top > s.top && t.bottom < s.bottom - 40)
+                    return [n.dataset.card, n.offsetLeft, n.offsetTop];
+            } })()""")
+        if pick:
+            cid, x0, y0 = pick
+            gesture((*center(f'[data-card="{cid}"] .ptitle'), 24, 32))
+        check("手機：拖卡並儲存位置", pick and card_of(cid).get("pos") == {"x": x0 + 24, "y": y0 + 32})
+        check("手機：分類選單緊貼按鈕且在畫面內", tap_dropdown("[data-boardgroup]", "[data-groupmenu]"))
+        tap("[data-pickgroup=status]")
+        check("手機：看板可回分欄", visible(".plan-cols .plan-card"))
+
+    js("document.querySelector('[data-cardstatus]').scrollIntoView({block:'center'})")
+    card = js("document.querySelector('[data-cardstatus]').dataset.cardstatus")
+    tap("[data-cardstatus]")
+    tap("[data-pickstatus=ready]")
+    check("手機：可點看板更改狀態", next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == card)["status"] == "ready")
+    tap(".me-close")
+    tap("#mobileMenu")
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    fake.terminate()
+    # 橫拿的手機（寬 860、高 400、觸控）也是手機版
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=860, height=400, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setEmitTouchEventsForMouse", enabled=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle(0.8)
+    check("橫拿手機：用手機版", js("mobileLayout() && getComputedStyle(document.getElementById('bar')).display === 'grid'"))
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.setEmitTouchEventsForMouse", enabled=False)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle(0.8)
+    js("fitAll()"); settle()
+    shot("桌面功能對照")
+    check("電腦：Enter 照舊送出", (js("document.getElementById('input').focus(); document.getElementById('input').value = 'x'; 1"), key("Enter"), settle(0.5),
+          js("document.getElementById('input').value") == "")[-1])
 
     # 從網路入口（要鑰匙）打開：每 2.5 秒的更新都拿到 401，問鑰匙的視窗只能有一個，不能一層層疊上來蓋住貼好的那層
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    abandoned = call("POST", "/api/rooms", name="全部下線")["room_id"]
+    call("POST", "/api/move", session="n0", room_id=abandoned)
+    call("POST", "/api/off", session="n0", on=1)
     good = call("POST", "/api/keys", identity="user", label="手機")["key"]
     ws.cdp("Page.navigate", url=f"http://127.0.0.1:{REMOTE}/"); time.sleep(8)
     dialogs = "document.querySelectorAll('.layer .dialog').length"
@@ -1659,9 +2670,118 @@ try:
            " [...document.querySelectorAll('.layer .dialog button')].find(b => b.textContent === '記住').click(); })()")
     answer("wrong-key"); time.sleep(1.5)
     check("鑰匙不對：再問一次並說不對，還是只有一個", js(dialogs) == 1 and "不對" in js("document.querySelector('.layer .dialog').textContent"))
+    js("""(() => {
+        const fetchPage = window.fetch;
+        window.testEventStream = new AbortController();
+        window.testOverviewCalls = 0;
+        // 核心照常發 K0 的票，瀏覽器端模擬主機轉送，測試絕不碰真實的 key 與額度。
+        window.helperTest = { tickets: 0, exchanges: 0, failed: false, expired: false };
+        window.fetch = (url, opts) => {
+            const u = new URL(url, location.origin), h = helperTest;
+            if (u.port === "18800") {
+                if (opts.credentials !== "include" || opts.redirect !== "error" || new Headers(opts.headers).has("Authorization")) h.failed = true;
+                if (u.pathname === "/.rooms-ticket") {
+                    h.exchanges++; h.expired = false;
+                    if (!opts.body || opts.method !== "POST") h.failed = true;
+                    return Promise.resolve(new Response(null, { status: 204 }));
+                }
+                if (h.expired) return Promise.resolve(new Response(null, { status: 403 }));
+                if (opts.headers["X-Rooms-Local"] !== "1") h.failed = true;
+                if (u.pathname === "/local/caps") return Promise.resolve(Response.json({open: true, window_batch: true, window_accounts: {claude:["甲","乙"]}}));
+                if (u.pathname === "/local/tools/status") return Promise.resolve(Response.json({}));
+                if (u.pathname === "/local/windows") return Promise.resolve(Response.json({}));
+                if (u.pathname === "/local/open" || u.pathname === "/local/folder") {
+                    h.last = JSON.parse(opts.body);
+                    return Promise.resolve(Response.json({opened:true}));
+                }
+                if (u.pathname === "/local/accounts") return Promise.resolve(Response.json([
+                    { name: "Claude", kind: "claude", usage: {five_hours: {used: 58}, week: {used: 27}} },
+                    { name: "Codex", kind: "codex", usage: {five_hours: {used: 36}, week: {used: 12}} }]));
+                if (u.pathname === "/local/keys") return Promise.resolve(Response.json({
+                    configured: true, active: "1", keys: [{slot: "1", name: "工作", tail: "abc"}]}));
+                h.failed = true;
+                return Promise.resolve(new Response(null, {status: 403}));
+            }
+            if (u.pathname === "/api/tools/ticket" && JSON.parse(opts.body).id === "K0") h.tickets++;
+            if (u.pathname === "/api/overview") window.testOverviewCalls++;
+            if (url === "/api/events") opts = { ...opts, signal: AbortSignal.any([opts.signal, testEventStream.signal]) };
+            return fetchPage(url, opts);
+        };
+    })()""")
     answer("  " + good[:20] + " " + good[20:] + "\n"); time.sleep(4)
     check("貼上時夾到空白也收：視窗關掉、讀得到房間", js(dialogs) == 0 and js("!!(S.ov && S.ov.rooms.length)"))
     shot("網路入口貼好鑰匙")
+    check("手機：遠端首頁房間置中", js(centered))
+    tap("#mobileMenu")
+    check("手機：遠端個人抽屜顯示主機 key 與額度", visible("#quota [data-keytoggle]") and js("$('quota').innerText.includes('58%')"))
+    shot("手機遠端個人")
+    if visible("#quota [data-keytoggle]"):
+        tap("#quota [data-keytoggle]")
+        check("手機：遠端展開管理 key", visible("#quota [data-keycard] [data-key]"))
+        tap("#quota [data-keytoggle]")
+        tap("#quota .qcard .nm")
+        check("手機：點帳號開額度選單", visible(".pop .acts"))
+        key("Escape"); settle()
+    js("Promise.all([refreshKeys(), refreshAccounts()])")
+    check("手機：遠端共用一張工具票", js("helperTest.tickets === 1 && helperTest.exchanges === 1 && !helperTest.failed"))
+    js("helperTest.expired = true; Promise.all([refreshKeys(), refreshAccounts()])")
+    check("手機：授權過期只補一張票", js("helperTest.tickets === 2 && helperTest.exchanges === 2 && !helperTest.failed"))
+    tap("#mobileMenu")
+    check("手機：有全員下線的房，首頁附檔鈕仍點得到", js("""(() => { const b = $('clip').getBoundingClientRect();
+        return b.width && document.elementFromPoint(b.x + b.width/2, b.y + b.height/2) === $('clip'); })()"""))
+    tap("#fit")
+    js(f"document.querySelector('{mobile_room}').scrollIntoView({{block:'center'}})")
+    tap(mobile_room)
+    check("手機：網路入口從清單進入指定房間", js(f"targetInfo().room === '{r1}'"))
+    # CDP 代替系統選檔，從真正的觸控開始，檢查檔案清單和訊息指向同一份圖片。
+    js("window.__picked = false; $('filepick').addEventListener('click', e => { window.__picked = true; e.preventDefault(); }, {once:true})")
+    tap("#clip")
+    check("手機：點附檔會叫選檔器", js("__picked"))
+    doc = ws.cdp("DOM.getDocument")["root"]["nodeId"]
+    node = ws.cdp("DOM.querySelector", nodeId=doc, selector="#filepick")["nodeId"]
+    png = glob.glob(OUT + "-*-手機首頁.png")[0]
+    second = glob.glob(OUT + "-*-手機輸入區.png")[0]
+    ws.cdp("DOM.setFileInputFiles", nodeId=node, files=[png, second]); settle(0.5)
+    check("手機：迴紋針一次選兩個檔案", js("S.attach.map(a => a.name)") == [os.path.basename(f) for f in (png, second)]
+          and js("document.querySelectorAll('#attach .chip').length") == 2)
+    check("手機：選的截圖縮圖在輸入列上方", js("""(() => { const img = document.querySelector('#attach img'), r = img.getBoundingClientRect();
+        return img.naturalWidth === 412 && r.bottom <= $('bar').getBoundingClientRect().top
+            && document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === img; })()"""))
+    tap("#send")
+    until("!S.attach.length")
+    files = call("GET", f"/api/rooms/{r1}/files")
+    sent = posts(r1)[-1].get("files", [])
+    check("手機：只附截圖也能送到房裡，資料夾和訊息的檔案一致", len(sent) == 2 and all(
+          a["name"] == os.path.basename(path) and any(f["rel"] == a["rel"] and f["size"] == os.path.getsize(path) for f in files)
+          for a, path in zip(sent, (png, second))))
+    tap('.win [data-act="folder"]')
+    check("手機：網路入口可直接瀏覽房間資料夾", visible(".mobilePanel a") and os.path.basename(png) in js("document.querySelector('.mobilePanel').innerText"))
+    tap("#openHostFolder")
+    check("手機：經 K0 請主機開資料夾", js("helperTest.last?.room_id") == r1)
+    tap('.win [data-act="manage"]')
+    member_sel = '.mobilePanel [data-member="a1"] > span'
+    tap(member_sel)
+    tap("#memberMenu .acctarrow")
+    tap('.acctmenu [data-account="乙"]')
+    check("手機：經 K0 在指定帳號開視窗", js("helperTest.last") == {"session": "a1", "account": "乙"} and not js("helperTest.failed"))
+    tap(".win header > button:last-child")
+    size = 26 * 1024 ** 2
+    uploaded = js(f"uploadOne({json.dumps(r1)}, {{ name: '手機.bin', file: new File([new Uint8Array({size})], '手機.bin') }})")
+    check("網路入口用使用者鑰匙上傳超過 25 MB 的檔案", bool(uploaded) and uploaded["size"] == size)
+    requests = js("testOverviewCalls")
+    time.sleep(2.8)
+    check("事件串流連上後停止每 2.5 秒拉總覽", js("testOverviewCalls") == requests)
+    pushed = call("POST", "/api/rooms", name="串流更新")["room_id"]
+    pushed_room = f"S.ov.rooms.some(r => r.room_id === {json.dumps(pushed)})"
+    until(pushed_room, 1.5)
+    check("網路入口收到事件後自動更新總覽", js(pushed_room))
+    requests = js("testOverviewCalls")
+    js("testEventStream.abort()")
+    until(f"testOverviewCalls > {requests}")
+    polled = call("POST", "/api/rooms", name="輪詢更新")["room_id"]
+    polled_room = f"S.ov.rooms.some(r => r.room_id === {json.dumps(polled)})"
+    until(polled_room)
+    check("事件串流斷線後以輪詢更新總覽", js(polled_room))
     shot("結束")
 finally:
     chrome.terminate(); core.terminate()

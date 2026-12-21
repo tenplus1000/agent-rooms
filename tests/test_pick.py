@@ -44,6 +44,7 @@ class Base(unittest.TestCase):
         for p in (mock.patch.object(dispatch, "CLAUDE_HOME", self.main),
                   mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude-two": self.second}, clear=True),
                   mock.patch.object(cr, "STATE_DIR", self.state),
+                  mock.patch.object(dispatch, "CLAUDE_MEMBERS", os.path.join(self.state, "members")),
                   mock.patch("rooms.quota.accounts", return_value=[
                       {"name": "claude", "kind": "claude", "home": self.main},
                       {"name": "claude2", "kind": "claude", "home": self.second}]),

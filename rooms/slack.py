@@ -805,7 +805,7 @@ class SlackWorker(dispatch.Worker):
         self.state["rang"] = now          # 失敗也算，一小時後再試，不要每 10 秒打一次
         self.save()
         if run_id:
-            self.note("fired", f"定時叫醒它同步原話（{run_id}）", light=True)
+            self.note("fired", f"定時叫醒它同步原話（{run_id}）")      # 例行、成功：只記紀錄，不亮燈（不然每小時都冒一個「送不到」提醒）
         return run_id
 
     def ring(self, why, room_id=None, newest=None):

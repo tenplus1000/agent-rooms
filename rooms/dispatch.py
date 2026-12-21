@@ -780,6 +780,89 @@ def claude_transcript_path(session):
     return found[0] if found else None
 
 
+_owner_cache = {}
+
+
+def remember_claude_home(session, home):
+    """記下這個對話這次用哪個帳號資料夾（開視窗、背景跑一輪、看到視窗開著時都記）。"""
+    if not session or not home:
+        return
+    path = os.path.join(CLAUDE_MEMBERS, "last-home", session)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if fh.read().strip() == home:
+                return
+    except OSError:
+        pass
+    os.makedirs(os.path.join(CLAUDE_MEMBERS, "last-home"), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(home)
+
+
+def claude_live_homes():
+    """有程式開著的 Claude 對話各在哪個帳號：{session: 帳號資料夾}（<帳號>/sessions/<pid>.json、pid 還活著）。"""
+    live = {}
+    for home in claude_homes():
+        for path in glob.glob(os.path.join(home, "sessions", "*.json")):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    info = json.load(fh)
+                if info.get("sessionId") and procs.alive(info.get("pid")):
+                    live[info["sessionId"]] = home
+            except (OSError, ValueError, TypeError):
+                continue
+    return live
+
+
+def _owner_of(path):
+    """紀錄檔裡最後一個 session-owner 的帳號 id（互動視窗開的時候寫）。檔案沒變就用上次讀的結果：紀錄檔可以到幾百 MB。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _owner_cache.get(path)
+    if hit and hit[0] == key:
+        return hit[1]
+    owner = None
+    with open(path, "rb") as fh:
+        for line in fh:
+            if line.startswith(b'{"type":"session-owner"'):
+                try:
+                    owner = json.loads(line).get("accountUuid") or owner
+                except ValueError:
+                    pass
+    _owner_cache[path] = (key, owner)
+    return owner
+
+
+def claude_home_for(session, live=None, owner=None, paths=None):
+    """這個 Claude 對話「上次用的帳號」：畫面顯示的帳號、按「開視窗」沒選帳號時用的帳號、自動接回用的帳號都問這裡，
+    三處不能各算各的（2026-12-21：畫面寫 Claude、按開視窗卻開成 claude2）。
+    順序：開著的視窗 → 房間記下的上次（開視窗、背景跑、看到開著都記）→ 紀錄裡最後的 session-owner → 成員設定的帳號。
+    都沒有回 None。live：{session: 帳號資料夾}，呼叫端已經掃過就傳進來；owner：呼叫端已經讀到的 session-owner；
+    paths：{session: 紀錄檔}，一次問很多個對話時先掃好（每 15 秒問幾百個，不能每個都去翻資料夾）。"""
+    live = claude_live_homes() if live is None else live
+    if live.get(session):
+        return live[session]
+    try:
+        with open(os.path.join(CLAUDE_MEMBERS, "last-home", session), encoding="utf-8") as fh:
+            seen = fh.read().strip()
+        if seen:
+            return seen
+    except OSError:
+        pass
+    if owner is None:
+        path = paths.get(session) if paths is not None else (claude_transcript_path(session) or [None])[0]
+        owner = _owner_of(path) if path else None
+    if owner:
+        from rooms import claude_records
+        home = next((h for h in claude_homes() if (claude_records.account_of(h) or (None,))[0] == owner), None)
+        if home:
+            return home
+    return (claude_member(session) or {}).get("home")
+
+
 def claude_transcript(session):
     """這台機器上（不是 Windows 桌面版）的對話紀錄：回傳 (紀錄路徑, 工作資料夾, 權限模式, 帳號資料夾)；找不到回 None。
     每個帳號都找：額度用完換帳號開的視窗，紀錄在另一個帳號底下；兩邊都有就取最近寫過的那份。"""
@@ -804,9 +887,7 @@ def claude_transcript(session):
             cwd = cwd or row.get("cwd")     # 開始時的資料夾：記憶與專案指示照它載入；中途 cd 去的地方不算
     # 兩個帳號資料夾共用同一份紀錄檔時（修改時間一樣，分不出最近是誰寫的），照最後一次開它的帳號：
     # 不然沒選帳號按「開視窗」、自動接回，都會回到排第一的主帳號（2026-12-20：用 claude2 開過，按開視窗又回大帳）
-    if owner:
-        from rooms import claude_records
-        home = next((h for h in claude_homes() if (claude_records.account_of(h) or (None,))[0] == owner), home)
+    home = claude_home_for(session, owner=owner) or home
     # 使用者在設定裡定了預設權限模式，就照設定：對話紀錄裡的模式只是它上次被開成什麼，
     # 照紀錄會把使用者後來改的預設蓋掉（2026-12-07：預設改 bypass 了，接回的視窗還是 auto）
     return found[0], cwd or os.path.expanduser("~"), configured_mode(home) or mode, home
@@ -905,6 +986,7 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     # 換帳號接回：先把紀錄裡的帳號改成這次要開的帳號，電腦上不擋、Remote Control 的舊紀錄也照樣看得到
     found = claude_transcript_path(session)
     remote = prepare_resume(found[0], home or CLAUDE_HOME, session)["remote_control"] if found else False
+    remember_claude_home(session, home or CLAUDE_HOME)
     script = os.path.join(state, f"reopen-{session}.sh")
     args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
         + (["--remote-control"] if remote else []) + ([prompt] if prompt else [])
@@ -1337,6 +1419,7 @@ class HeadlessClaudeWorker(Worker):
         if edit_blocked(self.session):
             args += ["--disallowedTools", " ".join(sorted(perms.EDIT_TOOLS))]   # shell 寫檔仍由 PreToolUse hook 擋
         env = dict(os.environ, ROOMS_DISPATCHED="1")
+        remember_claude_home(self.session, member["home"])
         env.pop("CLAUDE_CONFIG_DIR", None)
         if os.path.realpath(member["home"]) != os.path.realpath(os.path.expanduser("~/.claude")):
             env["CLAUDE_CONFIG_DIR"] = member["home"]     # 預設帳號不設：設了它會改到那個資料夾裡找 .claude.json
@@ -1751,21 +1834,17 @@ def conversation_names(agents):
 
 def accounts_of(agents):
     """各成員用的是哪個帳號（帳號名，跟 room quota 列的一樣）：{session: 名字}。
-    背景成員照它的設定檔；Codex 其次看上次在哪個帳號的背景服務活著；Claude 其次看開著的視窗登記在哪個帳號。
-    對話檔放在哪個帳號底下不能當依據：兩個帳號的 projects 是同一個資料夾，同一個檔兩邊都看得到。查不到就不寫（畫面寫 Claude）。"""
+    Codex 照成員設定檔，其次看上次在哪個帳號的背景服務活著。Claude 照 claude_home_for（上次用的帳號，跟開視窗用的是同一個）。
+    對話檔放在哪個帳號底下不能當依據：兩個帳號的 projects 是同一個資料夾，同一個檔兩邊都看得到。"""
     claude_name = {os.path.realpath(h): n for n, h in CLAUDE_NAMES.items()}
     claude_name.setdefault(os.path.realpath(CLAUDE_HOME), os.path.basename(CLAUDE_HOME.rstrip("/")).lstrip("."))
-    homes = list(dict.fromkeys(claude_homes()))
-    live = {}
-    for home in homes:
-        for path in glob.glob(os.path.join(home, "sessions", "*.json")):
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    info = json.load(fh)
-                if info.get("sessionId") and procs.alive(info.get("pid")):
-                    live[info["sessionId"]] = home
-            except (OSError, ValueError, TypeError):
-                continue
+    live = claude_live_homes()
+    for sid, home in live.items():
+        remember_claude_home(sid, home)
+    paths = {}
+    for path in sorted((p for home in claude_homes() for p in glob.glob(os.path.join(home, "projects", "*", "*.jsonl"))),
+                       key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0):
+        paths[os.path.basename(path)[:-len(".jsonl")]] = path      # 同一個對話兩邊都有：留最近寫過的
     got = {}
     for a in agents:
         sid, kind = a["session"], a.get("kind")
@@ -1774,8 +1853,7 @@ def accounts_of(agents):
             if home:
                 got[sid] = account_name(home)
         elif kind == "claude":
-            member = claude_member(sid) or {}
-            home = member.get("home") or live.get(sid)
+            home = claude_home_for(sid, live=live, paths=paths)
             if home:
                 got[sid] = claude_name.get(os.path.realpath(home), os.path.basename(home.rstrip("/")))
     return got

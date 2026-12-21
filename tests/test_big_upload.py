@@ -1,9 +1,12 @@
-"""本機附檔改成串流：超過 25 MB 的影片也收得下、讀得回來；遠端入口和遠端成員照舊 25 MB。"""
+"""本機與遠端使用者可串流附檔，遠端成員沿用 25 MB 限制。"""
 import hashlib
+import http.client
 import io
+import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -63,12 +66,61 @@ class BigUploadTest(unittest.TestCase):
         with mock.patch.object(Core, "_is_remote", lambda self, actor: actor == "s-a"):
             with self.assertRaises(RoomError):
                 self.core.save_file_stream("s-a", self.room, "a.txt", io.BytesIO(b"hi"), 2)
-        remote = self.serve(remote=True)                    # 遠端入口不開串流上傳
-        req = urllib.request.Request(f"{remote}/api/rooms/{self.room}/upload_raw?name=a.txt", data=b"hi", method="POST",
-                                     headers={"Authorization": "Bearer nope"})
-        with self.assertRaises(urllib.error.HTTPError) as got:
-            urllib.request.urlopen(req)
-        self.assertIn(got.exception.code, (401, 403))
+    def test_remote_stream_authenticates_before_reading_and_ignores_as(self):
+        remote = self.serve(remote=True)
+        member_key = self.core.issue_key(USER, "s-a")["key"]
+        with mock.patch.object(self.core, "save_file_stream") as save:
+            for headers, status, reason in (
+                ({}, 401, "Bearer"),
+                ({"Authorization": "Bearer wrong"}, 401, "Bearer"),
+                ({"Authorization": f"Bearer {member_key}"}, 403, "25 MB"),
+                ({"X-Rooms-Signature": "signature"}, 403, "完整原始本文"),
+            ):
+                with self.subTest(status=status, reason=reason):
+                    req = urllib.request.Request(
+                        f"{remote}/api/rooms/{self.room}/upload_raw?name=a.txt&as={USER}",
+                        data=b"hi", headers=headers,
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as got:
+                        urllib.request.urlopen(req, timeout=3)
+                    with got.exception as resp:
+                        self.assertEqual(resp.code, status)
+                        self.assertEqual(resp.headers["Connection"], "close")
+                        self.assertIn(reason, json.load(resp)["error"])
+            save.assert_not_called()
+        self.assertEqual(self.core.room_files(USER, self.room), [])
+
+    def test_remote_user_can_stream_two_gib(self):
+        remote = self.serve(remote=True)
+        key = self.core.issue_key(USER, USER)["key"]
+        folder = self.core.data / "files" / self.room
+        length = 2 * 1024 ** 3
+        chunk = b"x" * (1 << 20)
+        conn = http.client.HTTPConnection(urllib.parse.urlsplit(remote).netloc, timeout=10)
+        self.addCleanup(conn.close)
+        conn.putrequest("POST", f"/api/rooms/{self.room}/upload_raw?name=large.bin&as=s-a")
+        conn.putheader("Authorization", f"Bearer {key}")
+        conn.putheader("Content-Length", str(length))
+        conn.endheaders()
+        conn.send(chunk)
+        deadline = time.monotonic() + 5
+        while not list(folder.glob("*.part")) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(list(folder.glob("*.part")), "核心應該在完整本文抵達前就開始寫檔")
+        self.assertEqual(self.core.room_files(USER, self.room), [])
+        for _ in range(length // len(chunk) - 2):
+            conn.send(chunk)
+        conn.send(b"y" * len(chunk))
+        with conn.getresponse() as resp:
+            self.assertEqual(resp.status, 200)
+            meta = json.load(resp)["result"]
+        self.assertEqual(meta["size"], length)
+        self.assertEqual(self.core.room_files(USER, self.room)[0]["by"], USER)
+        with (self.core.data / "files" / meta["rel"]).open("rb") as uploaded:
+            self.assertEqual(uploaded.read(len(chunk)), chunk)
+            self.assertEqual(uploaded.seek(-len(chunk), os.SEEK_END), length - len(chunk))
+            self.assertEqual(uploaded.read(), b"y" * len(chunk))
+        self.assertFalse(list(folder.glob("*.part")))
 
 
 class RemoteDownloadTest(unittest.TestCase):

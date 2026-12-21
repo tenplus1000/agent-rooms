@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -91,6 +92,10 @@ def _now():
 
 # 工具的分類：畫面右側照這三類排，加新工具時照該類的模板填（見 contrib/tool-templates.md）
 TOOL_KINDS = {"dashboard": "儀表板", "database": "資料庫與檢視介面", "assistant": "助手工具"}
+TOOL_PORT_BASE = 18800
+TOOL_SESSION_SECONDS = 1800
+HELPER_ID = "K0"   # 保留，工具登記從 K1 開始
+HELPER_PORT = 8777
 
 SELF_WAKES = 3          # SELF_WINDOW 秒內被自己叫醒幾次（中間沒有別人的訊息）之後就不再叫：防空轉
 SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的排程不會被擋
@@ -122,6 +127,9 @@ class Core:
         self.data = Path(data_dir)
         (self.data / "rooms").mkdir(parents=True, exist_ok=True)
         self.cond = threading.Condition()
+        self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
+        self._overview_condition = threading.Condition()
+        self._overview_revision = 0
         self.state = self._load()
         self.events = {}          # room_id -> list[event]，啟動時從 jsonl 讀回
         for room_id in self.state["rooms"]:
@@ -240,7 +248,19 @@ class Core:
 
     def _commit(self):
         self._save()
+        self._overview_changed()
         self.cond.notify_all()
+
+    def _overview_changed(self):
+        with self._overview_condition:
+            self._overview_revision += 1
+            self._overview_condition.notify_all()
+
+    def wait_for_overview_change(self, revision, timeout):
+        """回目前版本；第一次連線或上次推送後已有變動就立即回。"""
+        with self._overview_condition:
+            self._overview_condition.wait_for(lambda: self._overview_revision != revision, timeout)
+            return self._overview_revision
 
     # ── 查詢小工具 ───────────────────────────────────────
 
@@ -607,6 +627,53 @@ class Core:
     def tools(self, actor):
         with self.cond:
             return [dict(t) for t in self.state.get("tools", {}).values()]
+
+    def _tool_grant(self, kind, tool_id, url, key_hash, seconds):
+        now = time.monotonic()
+        self._tool_grants = {k: v for k, v in self._tool_grants.items() if v["expires"] > now}
+        if len(self._tool_grants) >= 2048:
+            raise RoomError("開啟的工具過多，請稍後再試", 429)
+        token = secrets.token_urlsafe(32)
+        self._tool_grants[token] = {"expires": now + seconds, "kind": kind, "id": tool_id,
+                                    "url": url, "key_hash": key_hash}
+        return token
+
+    def _tool_url(self, tool_id):
+        if tool_id == HELPER_ID:
+            return f"http://127.0.0.1:{HELPER_PORT}/"
+        return self.state.get("tools", {}).get(tool_id, {}).get("url", "")
+
+    def tool_ticket(self, key, tool_id):
+        with self.cond:
+            if self.identity_for_key(key) != USER:
+                raise RoomError("只有使用者的鑰匙能開遠端工具", 403)
+            url = self._tool_url(tool_id)
+            if not url:
+                raise RoomError("找不到工具", 404)
+            port = TOOL_PORT_BASE + int(tool_id[1:])
+            match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", url)
+            if port > 65535 or not match or not 1024 <= int(match[1]) <= 65535:
+                raise RoomError("只支援登記在 127.0.0.1 根路徑的 HTTP 工具")
+            if tool_id != HELPER_ID and int(match[1]) == HELPER_PORT:
+                raise RoomError("小幫手只開放專用入口", 403)
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            return {"ticket": self._tool_grant("ticket", tool_id, url, digest, 60), "port": port}
+
+    def tool_access(self, kind, token, tool_id, port):
+        """只給主機轉送程式。票只換一次，每個資源再核對登記、主機白名單和原鑰匙。"""
+        with self.cond:
+            grant = self._tool_grants.get(token)
+            url = self._tool_url(tool_id)
+            if (not grant or grant["expires"] <= time.monotonic() or grant["kind"] != kind
+                    or grant["id"] != tool_id or grant["url"] != url
+                    or url not in (f"http://127.0.0.1:{port}", f"http://127.0.0.1:{port}/")
+                    or self.state.get("keys", {}).get(grant["key_hash"], {}).get("identity") != USER):
+                raise RoomError("工具授權失效，請從房間重新開啟", 403)
+            if kind == "ticket":
+                del self._tool_grants[token]
+                session = self._tool_grant("session", tool_id, url, grant["key_hash"], TOOL_SESSION_SECONDS)
+                return {"session": session}
+            return {"valid": True}
 
     def set_tool(self, actor, data):
         """新增或修改一個工具（使用者或全域角色）。有 id 就是改，沒有就是新增。"""
@@ -1240,10 +1307,10 @@ class Core:
     # ── 附件：對話框貼的截圖、拖進來的檔案。存在 <data>/files/<房號>/，看得到那間房的人才拿得到 ──
 
     FILE_LIMIT = 25 * 1024 * 1024            # 遠端成員、整檔 base64 的舊入口
-    LOCAL_FILE_LIMIT = 2 * 1024 ** 3          # 本機串流上傳（影片之類）：邊收邊寫進檔案，不進記憶體
+    LOCAL_FILE_LIMIT = 2 * 1024 ** 3          # 串流上傳（影片之類）：邊收邊寫進檔案，不進記憶體
 
     def save_file_stream(self, actor, room_id, name, stream, length):
-        """本機入口的串流上傳：讀 length 位元組、一塊一塊寫進房間資料夾。遠端成員一律走 save_file（25MB、限類型）。"""
+        """串流上傳：讀 length 位元組、一塊一塊寫進房間資料夾。遠端成員一律走 save_file（25MB、限類型）。"""
         import secrets
         with self.cond:
             self._require_see(actor, room_id)
@@ -1711,7 +1778,6 @@ class Core:
 
     def issue_key(self, actor, identity, label=""):
         """發一把鑰匙給某個身分（使用者，或已登記的 agent／全域角色）。只存雜湊；原文只在這次回傳。"""
-        import secrets
         if actor != USER:
             raise RoomError("只有使用者能發鑰匙", 403)
         with self.cond:
@@ -2041,13 +2107,16 @@ class Core:
         with self.cond:
             reqs = self.state.get("spawn_requests", {})
             now = time.time()
+            expired = False
             for req in reqs.values():
                 if req["status"] == "spawning" and now - req.get("claimed", now) > self.SPAWN_STALE:
+                    expired = True
                     self._spawn_finish(req, False, "轉送程式領走後沒有回報，可能中途斷了；不自動重開，先用 room who 看成員開出來了沒")
             pick = next((r for r in reqs.values() if r["status"] == "approved"), None)
             if pick:
                 pick.update(status="spawning", claimed=now)
-            self._commit()
+            if pick or expired:
+                self._commit()
             return dict(pick) if pick else None
 
     def spawn_done(self, req_id, ok, detail="", session="", account=""):
@@ -2313,7 +2382,10 @@ class Core:
             while True:
                 agent = self.state["agents"][session]
                 if heartbeat:
+                    was_online = self._online(agent)
                     agent["listening_at"] = time.time()
+                    if not was_online:
+                        self._overview_changed()
                 room_id, rows = self.pending(session)
                 # 下線的人不叫醒：叫醒的事件留著，回到線上時才算數
                 ready = rows and (not triggers_only or (not agent.get("off")
@@ -2344,19 +2416,28 @@ class Core:
         只記在記憶體：重啟核心後等下一次回報（最多 15 秒）。"""
         now, open_ = time.time(), set(sessions)
         with self.cond:
+            changed = False
             for sid, agent in self.state["agents"].items():
+                was_online = self._online(agent)
                 if sid in open_:
                     agent["window_at"] = now
                 else:
                     agent.pop("window_at", None)
+                changed |= was_online != self._online(agent)
+            if changed:
+                self._overview_changed()
         return {"open": len(open_ & set(self.state["agents"]))}
 
     def touch(self, session, gone=False):
         """轉送程式確認 Codex 那邊找得到這個對話時，替它記一次心跳。
         gone：替 Claude 視窗等房間的 hook 發現視窗已經關了，馬上算不在線上（不用等心跳過期）。"""
         with self.cond:
-            self._agent(session)["listening_at"] = 0 if gone else time.time()
+            agent = self._agent(session)
+            was_online = self._online(agent)
+            agent["listening_at"] = 0 if gone else time.time()
             self._save()
+            if was_online != self._online(agent):
+                self._overview_changed()
 
     def ack(self, session, room_id, seq):
         """轉送程式送成功後才把游標推到 seq。"""
@@ -2652,8 +2733,7 @@ class Core:
             if rooms:
                 event["rooms"] = rooms          # 有寫房間：一般成員只在這些房看得到（全域角色照舊看全部）
             self.state.setdefault("calendar", []).append(event)
-            self._save()
-            self.cond.notify_all()
+            self._commit()
             return event
 
     def calendar_remove(self, actor, event_id):
@@ -2663,8 +2743,7 @@ class Core:
             if not hit:
                 raise RoomError(f"沒有這個行程：{event_id}", 404)
             events.remove(hit)
-            self._save()
-            self.cond.notify_all()
+            self._commit()
             return hit
 
     # ── 待辦：記事本（第一層，使用者自己寫）與看板（第二層，看板管理者整理）─────────

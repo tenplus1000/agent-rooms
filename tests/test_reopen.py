@@ -17,11 +17,14 @@ class ReopenTest(unittest.TestCase):
         self.home = Path(self._tmp.name)
         self.saved = dispatch.CLAUDE_HOME
         dispatch.CLAUDE_HOME = str(self.home)
+        self.saved_last = dispatch.CLAUDE_MEMBERS
+        dispatch.CLAUDE_MEMBERS = str(self.home / "members")
         (self.home / "sessions").mkdir()
         (self.home / "projects" / "-work").mkdir(parents=True)
 
     def tearDown(self):
         dispatch.CLAUDE_HOME = self.saved
+        dispatch.CLAUDE_MEMBERS = self.saved_last
         self._tmp.cleanup()
 
     def test_alive_only_when_pid_and_start_time_match(self):
@@ -141,6 +144,56 @@ class ReopenTest(unittest.TestCase):
         os.utime(theirs, (os.path.getatime(mine), os.path.getmtime(mine)))
         with mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude2": str(other)}):
             self.assertEqual(dispatch.claude_transcript("s-8")[3], str(other))
+
+    def _two_accounts(self, sid, owner):
+        """兩個帳號資料夾共用同一份紀錄（跟這台機器一樣），紀錄裡最後的 session-owner 是 owner。回第二個帳號的資料夾。"""
+        other = self.home / "acct2"
+        (other / "projects" / "-work").mkdir(parents=True, exist_ok=True)
+        (other / "sessions").mkdir(exist_ok=True)
+        with open(other / ".claude.json", "w") as fh:
+            json.dump({"oauthAccount": {"accountUuid": "acc-two", "organizationUuid": "org-two"}}, fh)
+        with open(self.home / ".claude.json", "w") as fh:
+            json.dump({"oauthAccount": {"accountUuid": "acc-one", "organizationUuid": "org-one"}}, fh)
+        compact = lambda r: json.dumps(r, separators=(",", ":"))      # Claude Code 寫紀錄不留空白
+        text = "\n".join(map(compact, [{"type": "user", "cwd": "/srv/f"}, {"type": "session-owner", "accountUuid": owner}]))
+        mine, theirs = self.home / "projects" / "-work" / f"{sid}.jsonl", other / "projects" / "-work" / f"{sid}.jsonl"
+        mine.write_text(text)
+        theirs.write_text(text)
+        os.utime(theirs, (os.path.getatime(mine), os.path.getmtime(mine)))
+        return other
+
+    def test_shown_account_is_the_one_open_window_uses(self):
+        # 2026-12-21：沒房間設定、視窗關著的對話，畫面寫「Claude」（查不到），按開視窗卻照紀錄開成 claude2。
+        # 規則：畫面顯示上次用的帳號；開視窗沒選帳號就用畫面顯示的那個。兩邊問同一個地方。
+        for owner, expect in (("acc-two", "claude2"), ("acc-one", "claude")):
+            sid = f"s-{owner}"
+            other = self._two_accounts(sid, owner)
+            with mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude": str(self.home), "claude2": str(other)}, clear=True):
+                shown = dispatch.accounts_of([{"session": sid, "kind": "claude"}]).get(sid)
+                opened = dispatch.claude_transcript(sid)[3]
+                self.assertEqual(shown, expect)
+                self.assertEqual({str(self.home): "claude", str(other): "claude2"}[opened], shown)
+
+    def test_last_opened_account_wins_over_the_old_record(self):
+        # 紀錄裡最後是 claude2，之後房間用大帳開過視窗（或背景跑過）：上次用的是大帳，顯示和開視窗都跟著大帳
+        other = self._two_accounts("s-last", "acc-two")
+        with mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude": str(self.home), "claude2": str(other)}, clear=True), \
+                mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
+                mock.patch.object(dispatch, "CLAUDE_OPEN", "true"), mock.patch("subprocess.Popen"), \
+                mock.patch("rooms.claude_records.switch_enabled", return_value=False):
+            dispatch.open_claude("s-last", "x", "/srv/f", None, str(self.home), prompt=None)
+            self.assertEqual(dispatch.accounts_of([{"session": "s-last", "kind": "claude"}])["s-last"], "claude")
+            self.assertEqual(dispatch.claude_transcript("s-last")[3], str(self.home))
+
+    def test_open_window_on_another_account_is_shown_while_open(self):
+        # 視窗開著時，畫面照它實際登入的帳號；關掉之後也記得是那個帳號
+        other = self._two_accounts("s-live", "acc-one")
+        (other / "sessions" / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "s-live"}))
+        with mock.patch.dict(dispatch.CLAUDE_NAMES, {"claude": str(self.home), "claude2": str(other)}, clear=True):
+            self.assertEqual(dispatch.accounts_of([{"session": "s-live", "kind": "claude"}])["s-live"], "claude2")
+            (other / "sessions" / "1.json").unlink()
+            self.assertEqual(dispatch.accounts_of([{"session": "s-live", "kind": "claude"}])["s-live"], "claude2")
+            self.assertEqual(dispatch.claude_transcript("s-live")[3], str(other))
 
     def test_window_that_had_remote_control_reopens_with_it(self):
         # Claude Code 2.1.339 起接回不再自己接上 RC：同帳號接回時照最後的 RC 狀態，開著的要帶 --remote-control

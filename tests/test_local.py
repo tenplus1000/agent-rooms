@@ -179,7 +179,8 @@ class OpenClaudeScriptTest(unittest.TestCase):
         import os, tempfile
         from rooms import dispatch
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HOME": d}), \
-                mock.patch.object(dispatch, "CLAUDE_OPEN", "true"), mock.patch.object(dispatch.subprocess, "Popen"):
+                mock.patch.object(dispatch, "CLAUDE_OPEN", "true"), mock.patch.object(dispatch.subprocess, "Popen"), \
+                mock.patch.object(dispatch, "CLAUDE_MEMBERS", os.path.join(d, "members")):
             dispatch.open_claude("s9", "x", "/home/x/教學 實踐", None, prompt=None)
             script = open(os.path.join(d, ".local/state/agent-rooms/reopen-s9.sh")).read()
         self.assertTrue(script.rstrip().endswith("--resume s9"), script)

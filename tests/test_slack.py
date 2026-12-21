@@ -157,6 +157,8 @@ class SlackMemberTest(unittest.TestCase):
             self.assertIsNone(self.worker.hourly(now=10_000 + 3700))
             self.assertEqual(self.worker.hourly(now=10_000 + 3000 + 3600), "cse_1")
         self.assertEqual(len(fired), 3)
+        lit = [t for t in self.core.threads(USER, self.room) if t.get("kind") == "delivery" and not t.get("closed")]
+        self.assertEqual(lit, [])                                   # 定時叫醒成功不亮燈
 
     def test_channel_woken_member_keeps_the_trigger_note_and_no_url(self):
         with mock.patch("rooms.fire.fire", side_effect=AssertionError("沒設網址不該按")):

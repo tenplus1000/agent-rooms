@@ -86,7 +86,8 @@ def build(repo):
 
 
 def cache_path(tool_id):
-    return Path(os.path.expanduser("~/.local/state/agent-rooms/maps")) / f"{tool_id}.md"
+    state = Path(os.environ.get("ROOMS_STATE_DIR", "~/.local/state/agent-rooms")).expanduser()
+    return state / "maps" / f"{tool_id}.md"
 
 
 def write(tool_id, repo):
