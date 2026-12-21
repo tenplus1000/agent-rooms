@@ -524,6 +524,10 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .tool-col .orb { touch-action: none; }
   .tool-col .tool-ball .nm { font-size: 12px; }
   #roombar button, .pop button, .acctmenu button, .split-arrow, .acctarrow { min-height: 40px; min-width: 40px; }
+  /* 看板卡片上的小按鈕（房間標籤、開始做、狀態、截止日）照電腦的大小畫，不撐成 40px；
+     手指好按靠一圈看不見的感應區（::after 往外擴到約 40px），按鈕本身不變胖 */
+  :is(.pop, .dialog) .plan-card button { min-height: 0; min-width: 0; position: relative; }
+  :is(.pop, .dialog) .plan-card button::after { content: ""; position: absolute; inset: -8px -4px; }
   .acctmenu, .plan-menu { width: max-content; overflow: auto; overflow-wrap: anywhere; }
   .pop:is(.hid-pop,.tidy-pop), .belowTop {
     top: calc(var(--visible-top) + var(--top-h, 44px)) !important;

@@ -315,6 +315,26 @@ def check_deadlines(mobile):
         check(device + "結案灰色，過期加刪除線", color(cid+":5") == "rgb(156, 163, 175)" and
               js(f"""getComputedStyle(document.querySelector('{circle(ids[1]+":1")}')).textDecorationLine === 'line-through'"""))
         shot(device + "截止日看板")
+        if mobile:
+            # 手機上卡片的小按鈕照電腦的大小畫，不被撐成 40px；手指按在按鈕外緣一點點也算按到（看不見的感應區）
+            bad = js("""(() => {
+                const stage = document.querySelector('.plan-stage').getBoundingClientRect();
+                const bs = [...document.querySelectorAll('.plan-card button:not(.due)')].filter(b => {   // 截止日小圓本來就是圓，不算
+                    const r = b.getBoundingClientRect();   // 只看整顆在看板可見範圍內的（捲到邊緣外的點不到是正常的）
+                    return b.offsetParent && r.top >= stage.top && r.bottom + 8 <= stage.bottom;
+                });
+                if (!bs.length) return ['沒有按鈕'];
+                return bs.flatMap(b => {
+                    const r = b.getBoundingClientRect();
+                    if (r.height >= 34) return [b.textContent + ' 高 ' + Math.round(r.height)];
+                    const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom + 4);
+                    return !hit || hit === b || b.contains(hit) || hit.closest('.plan-card button') ? [] :
+                        [b.textContent + ' 外圍按到 ' + hit.tagName + '.' + hit.className];
+                });
+            })()""")
+            check("手機看板卡片按鈕不撐胖、外圍仍按得到", bad == [])
+            if bad:
+                print("  ", bad[:6])
         sel = circle(cid+":3")
         if mobile:
             x, y = center(sel)
