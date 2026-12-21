@@ -185,6 +185,13 @@ class AdapterTests(unittest.TestCase):
                     policy = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]['sandboxPolicy']
                     self.assertEqual(policy.get('writableRoots'), roots)
 
+    def test_room_members_get_full_access_like_claude_members(self):
+        # 房間開的 Codex 成員跟 Claude 成員一樣能寫使用者能寫的地方，不只工作資料夾（2026-12-21）
+        daemon = FakeDaemon(('idle', 'idle'))
+        self.execute(daemon, request('turn/start', sandbox='danger-full-access'))
+        policy = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]['sandboxPolicy']
+        self.assertEqual(policy, {'type': 'dangerFullAccess'})
+
     def test_read_only_turn_for_limited_roles(self):
         # 職位不准改檔（常駐）：轉送程式帶 read-only，這一輪的沙盒就是唯讀
         daemon = FakeDaemon(('idle', 'idle'))
@@ -193,7 +200,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(policy, {'type': 'readOnly'})
         with patch.object(bridge, 'WS') as ws:
             with self.assertRaises(bridge.BridgeError):
-                bridge.execute(request('turn/start', sandbox='danger-full-access'))
+                bridge.execute(request('turn/start', sandbox='anything-else'))
             ws.assert_not_called()
 
     def test_invalid_input_never_connects(self):

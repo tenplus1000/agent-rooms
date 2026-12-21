@@ -233,8 +233,9 @@ def start_thread(params):
 
     cwd is required; model is optional (otherwise it comes from the account's config,
     and only this thread is affected either way).
-    The sandbox is workspace-write, like a window opened in a trusted folder (the daemon
-    does not apply folder trust here and would fall back to read-only).
+    The sandbox is danger-full-access: a member the rooms open works like a Claude member,
+    which can write anywhere the user can (the daemon would otherwise fall back to read-only,
+    and workspace-write only opens the working folder and /tmp).
     Approvals are set to never: with no window, nobody could answer a prompt, so a
     command that needs one fails instead of waiting forever.
     """
@@ -247,7 +248,7 @@ def start_thread(params):
         raise BridgeError('cwd must be an existing absolute directory')
     ws = connect()
     try:
-        opening = {'cwd': cwd, 'approvalPolicy': 'never', 'sandbox': 'workspace-write'}
+        opening = {'cwd': cwd, 'approvalPolicy': 'never', 'sandbox': 'danger-full-access'}
         if params.get('model'):
             opening['model'] = params['model']
         got = ws.call('thread/start', opening, mutation=True)
@@ -285,8 +286,8 @@ def execute(request):
     for key in ('model', 'effort'):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()):
             raise BridgeError(f'{key} must be a non-empty string')
-    if params.get('sandbox', 'workspace-write') not in ('workspace-write', 'read-only'):
-        raise BridgeError('sandbox can only be workspace-write or read-only')
+    if params.get('sandbox', 'workspace-write') not in ('danger-full-access', 'workspace-write', 'read-only'):
+        raise BridgeError('sandbox can only be danger-full-access, workspace-write or read-only')
     if method == 'turn/steer':
         allowed.add('expectedTurnId')
     if set(params) - allowed:
@@ -325,7 +326,10 @@ def execute(request):
         for key in ('model', 'effort'):
             if key in params:
                 outgoing[key] = params[key]
-        if params.get('sandbox') == 'read-only':
+        if params.get('sandbox') == 'danger-full-access':
+            # 房間開的成員：跟 Claude 成員一樣能寫使用者能寫的地方（不只工作資料夾和 /tmp）
+            outgoing['sandboxPolicy'] = {'type': 'dangerFullAccess'}
+        elif params.get('sandbox') == 'read-only':
             # 職位不准改檔（例如常駐）：這一輪和之後的都唯讀；房間的事走 MCP 工具，不受沙盒影響
             outgoing['sandboxPolicy'] = {'type': 'readOnly'}
         elif 'sandbox' in params:

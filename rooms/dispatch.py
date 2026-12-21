@@ -615,9 +615,9 @@ class Worker(threading.Thread):
         text = render(room, self.session, events)
         params = {"threadId": self.session, "input": [{"type": "text", "text": text}]}
         if kind == "cli" and method == "turn/start" and ((self.headless or {}).get("spawned") or codex_member(self.session)):
-            # 房間開的成員要能寫它的工作資料夾；被 room on 叫回來時 daemon 重新載入對話，
-            # 不帶這個就退回唯讀（2026-12-07），所以只要是房間開的成員，每次 turn/start 都帶
-            params["sandbox"] = "workspace-write"
+            # 房間開的成員跟 Claude 成員一樣能寫使用者能寫的地方（2026-12-21：workspace-write 只開工作資料夾和 /tmp，
+            # 派去剪片的成員寫不進影片資料夾）。被 room on 叫回來時 daemon 重新載入對話、不帶就退回唯讀，所以每次 turn/start 都帶
+            params["sandbox"] = "danger-full-access"
         if kind == "cli" and method == "turn/start" and blocked:
             params["sandbox"] = "read-only"        # 職位不准改檔：這一輪起唯讀（房間的事走 MCP 工具，不受沙盒影響）
         if kind == "cli" and method == "turn/start":

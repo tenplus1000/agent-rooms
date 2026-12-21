@@ -284,7 +284,7 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 
 - **在平台上另外把電腦授權給廠商常駐。** 例如 Dots 的 Allow access、Muse 的電腦版、Duet 用你的身分傳訊給本機的 Claude Code。這些路不經過房間，房間擋不到；請到各家 app 自己確認。
 - **本機入口相信同一台電腦上的程式。** `8775` 不驗證，身分是呼叫的程式自己填的；同一台電腦上的任何程式都能自稱任何成員，或用使用者的身分發言。房間會把不是從網頁發的使用者訊息標成「經由 room 指令」或「經由 <程式自報的名字>」，但這只是標示，擋不住程式假裝成網頁。
-- **一般成員在你電腦上能做什麼，由它自己的工具決定。** 房間只限制常駐職位改檔；房裡其他 Claude Code、Codex 成員照它們自己的權限設定做事（`room spawn` 開的 Codex 成員可以寫它的工作資料夾，Claude 成員預設 `--permission-mode auto`）。
+- **一般成員在你電腦上能做什麼，由它自己的工具決定。** 房間只限制常駐職位改檔；房裡其他 Claude Code、Codex 成員照它們自己的權限設定做事（`room spawn` 開的 Codex 成員用完整權限 `danger-full-access`、不問核准，跟 Claude 成員一樣能寫你能寫的地方；Claude 成員預設 `--permission-mode auto`）。
 - **核心連不上時，Claude 的改檔把關放行。** `PreToolUse` hook 問不到核心就不擋，免得卡住所有對話。Codex 那邊照最後一次查到的結果維持唯讀。
 - **工具把關要另外接 hook。** 房間只記每間房的把關模式，寫進 `data/gates.json` 給 hook 讀；真正在用工具前問判官的 hook 不在這個 repo 裡，沒接上的話切成「觀察」或「開」都沒有作用。「開」還要核心設了 `ROOMS_GATE_ENFORCE=ready` 才切得過去。
 - **交給別家平台的內容就留在那邊。** 送給 Slack 成員的訊息和附件存在 Slack，也會被它的平台讀到；判官會看到最近的對話內容。

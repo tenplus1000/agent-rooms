@@ -1034,7 +1034,7 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
         account = next(iter(dispatch.CLAUDE_NAMES))   # 只給 Claude 的模型名、沒給帳號：開 Claude 成員，不要拿去問 Codex
     claude = account in dispatch.CLAUDE_NAMES
     if mode and not claude:
-        sys.exit("--permission-mode 只給 Claude 成員用（Codex 成員一律 workspace-write、核准 never）")
+        sys.exit("--permission-mode 只給 Claude 成員用（Codex 成員一律完整權限 danger-full-access、核准 never；職位不准改檔的唯讀）")
     try:
         if claude:
             thread_id, home = dispatch.spawn_claude(os.path.abspath(cwd), account, model, effort, mode)
