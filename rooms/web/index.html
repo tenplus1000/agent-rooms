@@ -513,6 +513,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   display: none; max-height: 320px; overflow: auto; min-width: 260px; }
 #suggest div span { color: var(--dim); font-size: 11px; }
 #suggest div { padding: 5px 10px; cursor: pointer; }
+#suggest div.sep { color: var(--dim); font-size: 11px; cursor: default; padding: 3px 10px; border-top: 1px solid var(--line); }
+#suggest div.sep:hover { background: none; color: var(--dim); }
 #suggest div.on, #suggest div:hover { background: var(--panel2); color: var(--accent); }
 #toast { pointer-events: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
   padding: 6px 12px; border-radius: 8px; z-index: 60; display: none; }
@@ -5020,28 +5022,38 @@ function onInput(e) {
   const m = v.slice(0, pos).match(/[@＠]([\w\-.㐀-鿿]*)$/);
   if (!m) return hideSuggest();
   const q = m[1].toLowerCase();
-  // 全部的人：@全部、全域角色、各房的人（在線的先、下線的後）、沒進房的；可以捲動
+  // 全部的人。選了房間：@全部、本房成員（主持在前）、維修／常駐、分隔行、其他房的人；沒選房間（地圖上）照原本順序
   const roomIndex = new Map(S.ov.rooms.map(r => [r.room_id, r]));
   const roomName = id => roomIndex.get(id)?.name || id;
-  const list = [{ name: "全部", hint: "這間房的每個人" }];
-  for (const g of globals()) list.push({ name: callOf(g), hint: g.kind === "maintainer" ? "維修" : "常駐" });
+  const winId = Object.keys(S.wins).find(id => S.wins[id].el.contains(sugIn));
+  const t0 = winId ? { kind: "room", room: winId } : targetInfo();
+  const here = t0.kind === "room" && !roomIndex.get(t0.room)?.desk ? roomIndex.get(t0.room) : null;
+  const everyone = { name: "全部", hint: "這間房的每個人" };
+  const glob = globals().map(g => ({ name: callOf(g), hint: g.kind === "maintainer" ? "維修" : "常駐" }));
   const inRoom = agents().filter(a => a.room_id && !(S.ov.globals || {})[a.session] && !roomIndex.get(a.room_id)?.desk);
   const compare = new Intl.Collator().compare;
   inRoom.sort((a, b) => (!!a.off - !!b.off) || compare(roomName(a.room_id), roomName(b.room_id)) || compare(a.name, b.name));
-  for (const a of inRoom) list.push({ name: a.name, hint: roomName(a.room_id) + (a.off ? "・下線" : ""), dim: !!a.off });
-  for (const a of agents().filter(a => !a.room_id && !a.shelved && !(S.ov.globals || {})[a.session]))
-    list.push({ name: a.name, hint: "沒進房・拖進房間才收得到", dim: true });
-  list.push({ name: S.ov.user.id, hint: S.ov.user.name });
-  const seen = new Set();
-  sugg = list.filter(x => x.name.toLowerCase().includes(q) && !seen.has(x.name) && seen.add(x.name));
-  if (!sugg.length) return hideSuggest();
-  suggOn = 0; showSuggest();
+  const entry = a => ({ name: a.name, hint: roomName(a.room_id) + (a.off ? "・下線" : ""), dim: !!a.off });
+  const mine = here ? inRoom.filter(a => a.room_id === here.room_id) : [];
+  mine.sort((a, b) => (!!a.off - !!b.off) || ((b.session === here.owner) - (a.session === here.owner)));
+  const rest = here ? inRoom.filter(a => a.room_id !== here.room_id) : inRoom;
+  const loose = agents().filter(a => !a.room_id && !a.shelved && !(S.ov.globals || {})[a.session])
+    .map(a => ({ name: a.name, hint: "沒進房・拖進房間才收得到", dim: true }));
+  const user = { name: S.ov.user.id, hint: S.ov.user.name };
+  const list = here ? [everyone, ...mine.map(entry), ...glob, { sep: "其他房間" }, ...rest.map(entry), ...loose, user]
+                    : [everyone, ...glob, ...rest.map(entry), ...loose, user];
+  const seen = new Set();                          // 打了字：照樣找得到任何人，本房的排在前面；分隔行只在沒打字時出現
+  sugg = list.filter(x => x.sep ? !q : x.name.toLowerCase().includes(q) && !seen.has(x.name) && seen.add(x.name));
+  suggOn = sugg.findIndex(x => !x.sep);
+  if (suggOn < 0) return hideSuggest();
+  showSuggest();
 }
 function showSuggest() {
   toggleLayer("suggest", true, hideSuggest);
   const box = $("suggest"), frag = document.createDocumentFragment();
   sugg.forEach((x, i) => {
     const item = document.createElement("div"), hint = document.createElement("span");
+    if (x.sep) { item.className = "sep"; item.textContent = x.sep; frag.append(item); return; }   // 分隔行：選不到
     item.classList.toggle("on", i === suggOn);
     if (x.dim) item.style.opacity = ".6";
     bindTypingControl(item, () => pickSuggest(x.name));                // 手機鍵盤開著點名字：鍵盤不收
@@ -5064,7 +5076,7 @@ function suggestKey(e) {
     e.preventDefault();
     const rows = $("suggest").children;
     rows[suggOn].classList.remove("on");
-    suggOn = (suggOn + (e.key === "ArrowDown" ? 1 : sugg.length - 1)) % sugg.length;
+    do suggOn = (suggOn + (e.key === "ArrowDown" ? 1 : sugg.length - 1)) % sugg.length; while (sugg[suggOn].sep);
     rows[suggOn].classList.add("on");
     rows[suggOn].scrollIntoView({ block: "nearest" });
     return true;

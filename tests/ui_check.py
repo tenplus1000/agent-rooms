@@ -189,7 +189,7 @@ def type_text(text):
 
 
 def key(k):
-    code = {"Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowRight": 39}[k]
+    code = {"Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowRight": 39, "ArrowUp": 38, "ArrowDown": 40}[k]
     for event in ("keyDown", "keyUp"):
         ws.cdp("Input.dispatchKeyEvent", type=event, key=k, code=k, windowsVirtualKeyCode=code)
 
@@ -582,6 +582,36 @@ def check_reload():
     ws.cdp("Emulation.clearDeviceMetricsOverride")
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
 
+
+def check_at_order(mobile, room, other):
+    """在某間房打 @：本房成員（主持在前）→ 維修／常駐 → 分隔行「其他房間」→ 別房的人；打字篩選照樣找得到別房的人。"""
+    device = "手機" if mobile else "電腦"
+    box = "#input" if mobile else ".win .wform textarea"      # 手機是滿版對話，用底下那欄；電腦用視窗裡的輸入框
+    def reopen(r):
+        js("Object.keys(S.wins).forEach(closeWin)"); js(f"openWin('{r}')"); settle()
+    reopen(room)
+    js(f"document.querySelector('{box}').value = ''; document.querySelector('{box}').focus()")
+    type_text("@"); settle(0.5)
+    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'sep' ? '--' + d.textContent : d.firstChild.textContent)") or []
+    cut = rows.index("--其他房間") if "--其他房間" in rows else -1
+    check(f"{device}@：@全部在最前、接著本房成員（主持在前）、維修／常駐", rows[:3] == ["@全部", "@主持甲", "@工人A"] and cut > 0
+          and {"@工人B", "@總管", "@維修"} <= set(rows[3:cut]) and "@雲端甲" not in rows[:cut])
+    check(f"{device}@：分隔行之後才是別房的人（標房名）", cut > 0 and "@雲端甲" in rows[cut + 1:]
+          and "專案乙" in (js("[...document.querySelectorAll('#suggest div')].find(d => d.textContent.startsWith('@雲端甲')).textContent") or ""))
+    shot(device + "@名單-本房在前")
+    key("ArrowUp"); settle(0.2)
+    check(f"{device}@：方向鍵會跳過分隔行", js("document.querySelector('#suggest .on').className") == "on" and js("document.querySelector('#suggest .on').textContent.startsWith('@')"))
+    type_text("雲"); settle(0.4)
+    typed = js("[...document.querySelectorAll('#suggest div')].map(d => d.firstChild.textContent)") or []
+    check(f"{device}@：打字篩選照樣找得到別房的人、沒有分隔行", typed == ["@雲端甲"] and not visible("#suggest .sep"))
+    key("Escape"); js(f"document.querySelector('{box}').value = ''")
+    reopen(other)
+    js(f"document.querySelector('{box}').focus()")
+    type_text("@"); settle(0.5)
+    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'sep' ? '--' + d.textContent : d.firstChild.textContent)") or []
+    check(f"{device}@：換到另一間房，本房的人換成那間的", rows[:2] == ["@全部", "@雲端甲"] and rows.index("--其他房間") > 1
+          and rows.index("@主持甲") > rows.index("--其他房間"))
+    key("Escape"); js(f"document.querySelector('{box}').value = ''; Object.keys(S.wins).forEach(closeWin)")
 
 
 def double_tap(x, y):
@@ -1133,6 +1163,12 @@ def check_desk(mobile):
 try:
     check_app()
     check_reload()
+    for _mobile in (False, True):
+        ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if _mobile else 1400, height=860 if _mobile else 900, deviceScaleFactor=1, mobile=_mobile)
+        ws.cdp("Emulation.setTouchEmulationEnabled", enabled=_mobile, maxTouchPoints=5 if _mobile else 1); settle()
+        check_at_order(_mobile, r1, r2)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]
     sync(); js("fitAll()"); settle()
     images = []
