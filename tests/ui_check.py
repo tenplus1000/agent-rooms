@@ -631,9 +631,10 @@ def check_mobile_controls():
     shot("手機輸入區")
     tap("#viewChat")
     check("手機：滿版對話也保留對稱輸入區", visible(".activeChat") and js(symmetric))
+    check("手機：滿版對話不顯示送到（就是這間）", not visible("#target") and js("targetInfo().room") == r1)
     shot("手機滿版對話輸入區")
     js("""$('input').value = '甲的草稿'; addFiles([new File(['a'], 'a.txt')])""")
-    tap("#target")
+    js("chooseTarget()")                      # 滿版時畫面上沒有送到那行，換房走同一個選單
     tap(f'[data-destination="{r2}"]')
     check("手機：滿版換房不帶走原房草稿和附件", js("targetInfo().room") == r2 and js("!$('input').value && !S.attach.length"))
     back()

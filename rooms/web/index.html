@@ -657,6 +657,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   body.shortViewport #top { display: none; }
   body.shortViewport #bar { grid-template-areas: "clip input send"; }
   body.shortViewport #target { display: none; }
+  /* 滿版對話：送到的就是正在看的這間，收件人那行不用選（2026-12-22）；地圖上照舊選 */
+  body:has(.activeChat) #bar { grid-template-areas: "clip input send"; }
+  body:has(.activeChat) #target { display: none; }
   body.shortViewport .win .notes { max-height: 20%; padding: 0; }
   #attach, #suggest { left: 8px; right: 8px; bottom: calc(var(--above-bar) + 4px) !important;
     max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 8px)); overflow: auto; }
