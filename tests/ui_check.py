@@ -1066,6 +1066,88 @@ def check_mobile_controls():
         until("location.search === '' && typeof S !== 'undefined' && !!S.ov")
 
 
+def check_dm(mobile):
+    """成員對話：下線的成員按「對話」標回線上並請小幫手開視窗、開好前鎖住輸入框、來回、地圖標記、私訊裡的 @ 不流到別房。
+    開視窗那一段用假的小幫手回應；視窗狀態照轉送程式的方式回報給測試核心。"""
+    device = "手機" if mobile else "電腦"
+    who, name = ("a3", "工人B") if mobile else ("a2", "工人A")
+    box, send = ("#input", "#send") if mobile else (".win[data-win^=D] textarea", ".win[data-win^=D] .wform button")
+
+    def press(selector):
+        (tap if mobile else lambda s: (click(*center(s)), settle()))(selector)
+
+    def windows(*sids):
+        call("POST", "/api/windows", sessions=list(sids), windows=list(sids)); sync()
+
+    def bar():
+        return js("document.querySelector('.win[data-win^=D] .dmbar')?.textContent")
+
+    def said():
+        return [e["text"] for e in call("GET", f"/api/rooms/{room}/history") if e["type"] == "post"]
+
+    rooms_before = len(call("GET", "/api/overview")["rooms"])
+    windows()
+    call("POST", "/api/off", session=who, on=1)
+    js("""(() => { window.__chat = []; window.__realLocal = local; window.__hadLocal = S.local; window.__reply = { state: 'opening' };
+        S.local = { open: true, window_accounts: {} };
+        local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return __reply; } return {}; }; })()""")
+    sync()
+    js(f"goneMenu([{{ session: '{who}', name: '{name}', off: 1 }}], S.ov.rooms.find(r => r.room_id === '{r1}'), 100, 200)"); settle()
+    check(f"{device}：下線的成員也有「對話」鈕", js(f"!!document.querySelector('.pop [data-dm={who}]')"))
+    press(f".pop [data-dm={who}]")
+    until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
+    room = js("document.querySelector('.win[data-win^=D]').dataset.win")
+    me = next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == who)
+    check(f"{device}：按對話就標回線上、請小幫手開視窗一次", not me["off"] and js("__chat") == [who])
+    check(f"{device}：視窗開好前不能打字，寫正在開視窗", js(f"document.querySelector('{box}').disabled && document.querySelector('{send}').disabled")
+          and "正在開視窗" in bar() and "正在開視窗" in js(f"document.querySelector('{box}').placeholder"))
+    check(f"{device}：對話框沒有白板、資料夾、管理", not js("!!document.querySelector('.win[data-win^=D] :is([data-act=board],[data-act=folder],[data-act=manage])')"))
+    shot(f"成員對話-{device}-正在開視窗")
+    windows(who)
+    until(f"!document.querySelector('{box}').disabled")
+    check(f"{device}：視窗開好就解鎖", not js(f"document.querySelector('{box}').disabled") and not bar())
+    js(f"document.querySelector('{box}').focus()")
+    type_text("@主持甲 這句只給你看"); settle()
+    check(f"{device}：私訊裡打 @ 不跳名單", not visible("#suggest"))
+    before = len(call("GET", f"/api/rooms/{r1}/history"))
+    press(send); until("document.querySelector('.win[data-win^=D] .log').textContent.includes('這句只給你看')")
+    check(f"{device}：私訊裡寫 @ 別人也只送進這個對話", said() == ["@主持甲 這句只給你看"] and len(call("GET", f"/api/rooms/{r1}/history")) == before)
+    check(f"{device}：還沒送進去時寫等它收到，不跳蓋住標題的提示", "等它收到" in bar() and not js("$('toast').offsetHeight"))
+    seq = call("GET", f"/api/rooms/{room}/history")[-1]["seq"]
+    call("POST", "/api/ack", session=who, room_id=room, seq=seq); sync()
+    check(f"{device}：送進去後寫正在回答", "正在回答" in bar())
+    call("POST", "/api/dm/answer", session=who, text="收到。\n\n- 第一步改好了\n- **第二步**在跑測試"); sync()
+    check(f"{device}：回答貼進對話框、狀態列收起", js("document.querySelector('.win[data-win^=D] .log').textContent.includes('第一步改好了')") and not bar())
+    if mobile:
+        check("手機：對話框滿版", js("""(() => { const w = document.querySelector('.win[data-win^=D]').getBoundingClientRect(), b = $('bar').getBoundingClientRect();
+            return w.left === 0 && w.right === innerWidth && w.top <= 1 && Math.abs(w.bottom - b.top) <= 1 && !document.querySelector('#top').offsetHeight; })()"""))
+    shot(f"成員對話-{device}-來回")
+    windows()
+    check(f"{device}：視窗狀態漏報一次不會馬上鎖住", not js(f"document.querySelector('{box}').disabled"))
+    js("Object.values(S.wins).find(w => w.dm).dm.lost = Date.now() - 60000; dmSync()"); settle()
+    check(f"{device}：視窗真的關了就鎖住、給開視窗鈕", js(f"document.querySelector('{box}').disabled") and js("!!document.querySelector('.dmbar button')"))
+    js("__reply = { state: 'failed', why: '這台電腦找不到這個對話' }")
+    press(".dmbar button")
+    check(f"{device}：開不了時寫出原因", "這台電腦找不到這個對話" in bar() and js(f"document.querySelector('{box}').disabled"))
+    windows(who)
+    js(f"closeWin('{room}')"); settle()
+    if mobile:
+        check("手機：關掉對話後，底下的輸入框照常能用", not js("$('input').disabled || $('send').disabled") and "找人" in js("$('input').placeholder"))
+        if not js("document.body.classList.contains('mobileMap')"):
+            js("$('fit').click()"); settle()
+    call("POST", "/api/dm/answer", session=who, text="")      # 沒有在等的，不會貼
+    mark = f"[data-dm-mark={who}]"
+    check(f"{device}：地圖上成員旁有私訊標記，房間數不變", js(f"!!document.querySelector('{mark}')")
+          and len(call("GET", "/api/overview")["rooms"]) == rooms_before and not js(f"S.ov.rooms.some(r => r.room_id === '{room}')"))
+    js("fitAll()"); settle(); shot(f"成員對話-{device}-地圖標記")
+    js(f"(() => {{ const a = agentBy('{who}'); window.__at = a.dm.last_at; a.dm.last_at = new Date(Date.now() - 11 * 60000).toISOString(); render(); }})()")
+    check(f"{device}：十分鐘沒新訊息，標記消失", not js(f"!!document.querySelector('{mark}')"))
+    js(f"(() => {{ agentBy('{who}').dm.last_at = __at; render(); }})()")
+    js(f"openPushedRoom('{room}')"); until("!!document.querySelector('.win[data-win^=D]')")
+    check(f"{device}：點通知開得到對話框", js(f"!!S.wins['{room}']") and "跟 " + name in js("document.querySelector('.win[data-win^=D] .t').textContent"))
+    js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal;"); windows(); settle()
+
+
 def check_desk(mobile):
     device = "手機" if mobile else "電腦"
     role = '#outside [data-global="m"]'
@@ -1167,6 +1249,7 @@ try:
         ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if _mobile else 1400, height=860 if _mobile else 900, deviceScaleFactor=1, mobile=_mobile)
         ws.cdp("Emulation.setTouchEmulationEnabled", enabled=_mobile, maxTouchPoints=5 if _mobile else 1); settle()
         check_at_order(_mobile, r1, r2)
+        check_dm(_mobile)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]

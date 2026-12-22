@@ -119,7 +119,7 @@ What you should see: `launchctl list | grep agent-rooms` lists `agent-rooms.disp
 
 ### 6. The local helper
 
-The local helper (`rooms/local.py`) lets the room page reach this computer: the "Open window" button on members, the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
+The local helper (`rooms/local.py`) lets the room page reach this computer: the "Open window" button on members, the "對話" (Chat) button (a one-to-one chat with a member that nobody else in the room sees; it opens the member's window first if none is open), the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
 
 **Usually there is nothing to do**: the dispatcher starts it when it starts (bound to `127.0.0.1:8777`). The dispatcher does not start it in two cases: something is already listening on that port, or, on Linux/WSL, the `rooms-local` systemd service is enabled (`local_service_installed` in `rooms/dispatch.py`).
 

@@ -446,6 +446,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
 .win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
+/* 成員對話：輸入框上面那條狀態（正在開視窗、正在回答…），沒事就不佔位 */
+.win .dmbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
+.win .dmbar:empty { display: none; }
+:is(#send, #clip, .wform button):disabled { opacity: .45; cursor: not-allowed; }
+.win .dmbar.bad { color: var(--warn); }
+.win .dmbar button { margin-left: auto; flex: none; }
+.dmark { pointer-events: none; }
 .win .wform textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
 .msg { margin: 0 0 8px; word-break: break-word; }
 .msg.sys { white-space: pre-wrap; }
@@ -682,6 +689,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .msg .meta { margin-bottom: 3px; font-size: 12px; }
   .win .msg .body { overflow-wrap: anywhere; }
   .win .msg .body.md { font-size: 16.5px; }
+  .win .dmbar { font-size: 14px; min-height: 38px; }
   .win .notes { min-height: 0; }
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
@@ -1129,6 +1137,17 @@ function agentBy(sid) {
 const nameOf = sid => sid === S.ov.user.id ? S.ov.user.name : (agentBy(sid) || {}).name || sid.slice(0, 8);
 const rooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && !r.hidden) : [];
 const hiddenRooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && r.hidden) : [];
+// 成員對話（使用者跟一個成員一對一）：核心不把它列進房間，掛在成員的 dm 上；開視窗、讀紀錄、送訊息時當成一間房來用
+const dmAgent = id => agents().find(a => a.dm?.room_id === id);
+function roomOf(id) {
+  const r = S.ov?.rooms.find(x => x.room_id === id);
+  if (r) return r;
+  const a = dmAgent(id);
+  return a && { room_id: id, name: `跟 ${a.name} 對話`, dm: a.session, members: [], recent: [], lit_kinds: {} };
+}
+const DM_MARK = 10 * 60 * 1000;      // 這麼久沒有新的來回，地圖上的私訊標記就收掉
+const dmActive = a => !!a?.dm?.last_at && Date.now() - new Date(a.dm.last_at) < DM_MARK;
+const dmUnread = a => !!a?.dm && a.dm.last_seq > (seenSeq[a.dm.room_id] || 0) && a.dm.last_from !== S.ov.user.id;
 const globals = () => S.ov ? Object.entries(S.ov.globals || {}).map(([sid, g]) => ({ sid, ...g, name: nameOf(sid) })) : [];
 const callOf = g => g.alias || g.name;
 // 兩個全域職位：種類固定，叫法（職位名稱）由使用者在畫面上改，存在核心
@@ -1282,6 +1301,7 @@ function drawChats() {
     box.replaceChildren(el("h3", { text: "手機操作" }), ...[
       "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
       "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
+      "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
       "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
       "點個人，再到待辦裡看記事本和看板。"
     ].map(text => el("p", { text })));
@@ -1319,7 +1339,7 @@ function syncChat() {
   mobileDrafts.delete(next);
   input.value = draft?.text || "";
   S.attach = draft?.files || [];
-  hideSuggest(); fitInput(); drawAttach(); updateTarget(); mobileDrawer(false);
+  hideSuggest(); fitInput(); drawAttach(); updateTarget(); mobileDrawer(false); dmSync();
 }
 
 function mobilePanel(title, afterClose) {
@@ -1406,7 +1426,7 @@ function render() {
   if (S.dragging) { S.dirty = true; return; }               // 拖曳中不重畫，放開才畫（不然會彈回原位）
   if (S.tourHold) { S.tourLate = true; return; }            // 導覽中不重畫：標出來的元件不會被換掉，導覽完再畫
   S.dirty = false;
-  for (const id of Object.keys(S.wins)) if (!S.ov.rooms.find(r => r.room_id === id)) closeWin(id);
+  for (const id of Object.keys(S.wins)) if (!roomOf(id)) closeWin(id);
   if (mobileLayout()) {
     if (!chatId) drawChats();
     if (!document.body.classList.contains("mobileMap")) {
@@ -1516,6 +1536,14 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
   dot.append(el("circle", { cx: x, cy: y - lift, r, fill: `url(#orb-${orb})`,
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
   dot.append(el("text", { x, y: y + (isOwner ? 22 : 18), class: "dot-label", "text-anchor": "middle", text: m.name }));
+  const chat = agentBy(m.session);
+  if (dmActive(chat)) {                        // 正在跟使用者私訊：左上角一個小泡泡，只表示在聊，不露內容
+    const bx = x - r - 12, by = y - lift - r - 9, fresh = dmUnread(chat);
+    dot.append(el("g", { class: "dmark", "data-dm-mark": m.session, transform: `translate(${bx},${by})` },
+      el("path", { d: "M3 0h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8l-4 3.5V10H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3z",
+        fill: fresh ? "var(--accent)" : "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.2 }),
+      ...[4.2, 7.5, 10.8].map(cx => el("circle", { cx, cy: 5, r: 1, fill: fresh ? "var(--bg)" : "var(--accent)" }))));
+  }
   const waiting = S.badges[m.session];
   if (waiting) {                               // 有等使用者決定的建議：點上掛數字，點數字直接打開
     const bx = x + r + 2, by = y - lift - r - 2;
@@ -1920,6 +1948,89 @@ function openBtn(m, before) {
   return el("span", { class: "openacct" }, b, arrow);
 }
 
+// ── 成員對話：一對一私訊。按「對話」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
+const DM_SLOW = 60000, DM_LOST = 20000;    // 開視窗超過這麼久就給重試；視窗回報偶爾會漏一次，不見這麼久才當成關了
+const canChat = a => canOpen(a) || !!a.dm;
+function chatBtn(m, before) {
+  const a = agentBy(m.session) || m;
+  if (!canChat(a)) return null;
+  return el("button", { "data-dm": m.session, text: "對話" + (dmUnread(a) ? "（新）" : ""), title: "只有你和它的對話，房間裡的人看不到",
+    on: { click: () => { before?.(); openDm(m); } } });
+}
+async function openDm(m) {
+  try {
+    const got = await api("POST", "/api/dm", { session: m.session });
+    await refresh();
+    openWin(got.room_id);
+    await dmStart(got.room_id);
+  } catch (e) { toast(e.message); }
+}
+// 請小幫手開視窗；開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
+async function dmStart(roomId) {
+  const d = S.wins[roomId]?.dm; if (!d || d.asking) return;
+  Object.assign(d, { asking: true, phase: "opening", why: "", at: Date.now() });
+  dmSync();
+  try {
+    if (agentBy(d.session)?.off) { await api("POST", "/api/dm", { session: d.session }); await refresh(); }
+    const r = await local("POST", "/local/chat", { session: d.session });
+    Object.assign(d, { phase: r.state, why: r.why || "", at: Date.now() });
+  } catch (e) { Object.assign(d, { phase: "failed", why: e.message }); }
+  d.asking = false;
+  await refresh();
+  dmSync();
+  setTimeout(dmSync, DM_SLOW + 500);
+}
+// 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad }
+function dmState(d) {
+  const a = agentBy(d.session);
+  if (!a) return { lock: true, text: "找不到這個成員" };
+  if (a.window && !a.off) {
+    Object.assign(d, { phase: "ready", lost: 0 });
+    return { text: { sent: "等它收到…", answering: "正在回答…" }[a.dm?.state] || "" };
+  }
+  if (a.off) return d.asking ? { lock: true, text: "正在開視窗…" } : { lock: true, bad: true, text: "它下線了", retry: "叫回來並開視窗" };
+  if (d.phase === "ready") {
+    d.lost ||= Date.now();
+    if (Date.now() - d.lost < DM_LOST) { setTimeout(dmSync, DM_LOST + 500); return { text: "" }; }
+    d.phase = "closed";
+  }
+  if (d.phase === "queued") return { lock: true, text: "它正在背景跑一輪，做完就開視窗…" };
+  if (d.phase === "opening" || d.phase === "open")
+    return Date.now() - d.at < DM_SLOW ? { lock: true, text: "正在開視窗…" }
+      : { lock: true, bad: true, text: "視窗還沒開好，看一下電腦上是不是停在確認畫面", retry: "再開一次" };
+  if (d.phase === "failed") return { lock: true, bad: true, text: "開不了視窗：" + d.why, retry: "再試一次" };
+  return { lock: true, text: "它的視窗沒開著", retry: "開視窗" };        // 從通知點進來，或視窗關了
+}
+function dmSync() {
+  if (!S.ov) return;
+  let bar = null;                              // 手機共用底下那欄：正在看的是私訊才鎖
+  for (const [id, w] of Object.entries(S.wins)) {
+    if (!w.dm) continue;
+    const s = dmState(w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
+    const key = JSON.stringify(s);
+    if (strip.dataset.key !== key) {
+      strip.dataset.key = key;
+      strip.classList.toggle("bad", !!s.bad);
+      strip.replaceChildren(...(s.text ? [el("span", { text: s.text })] : []),
+        ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
+    }
+    const box = form.querySelector("textarea"), was = box.disabled;
+    if (!w.dm.sending) for (const n of [box, form.querySelector("button")]) n.disabled = !!s.lock;
+    box.placeholder = s.lock ? s.text : "跟它說話（Enter 送出，Shift＋Enter 換行）";
+    if (was && !box.disabled && !mobileLayout() && (document.activeElement === document.body || !document.activeElement)) box.focus();
+    if (id === chatId) bar = s;
+  }
+  const lock = !!bar?.lock;
+  for (const n of ["input", "send", "clip"]) $(n).disabled = lock;
+  if (mobileLayout()) $("input").placeholder = lock ? bar.text : bar ? "跟它說話" : "輸入訊息，@名字 找人";
+}
+// 標記到時間要自己收掉：總覽沒變時畫面不會重畫
+let dmMarks = "";
+setInterval(() => {
+  const now = agents().filter(dmActive).map(a => a.session).join();
+  if (now !== dmMarks) { dmMarks = now; render(); }
+}, 15000);
+
 // ── 房間資料夾：用這台電腦的檔案管理員（Finder／檔案總管／xdg-open）打開，本機小幫手做 ──
 async function openFolder(roomId) {
   if (mobileLayout()) return mobileFolder(roomId);
@@ -2118,10 +2229,13 @@ function winForm(roomId) {
   const go = async () => {
     const text = box.value.trim();
     if (!text) return;
+    const dm = S.wins[roomId]?.dm;
+    if (dm) dm.sending = true;
     box.disabled = true;
-    try { const sent = await deliver(roomId, text, false); box.value = ""; toast("送到 " + sent.join("、")); refresh(); }
+    try { const sent = await deliver(roomId, text, false); box.value = ""; if (!dm) toast("送到 " + sent.join("、")); refresh(); }
     catch (e) { toast(e.message); }
-    box.disabled = false; if (!mobileLayout()) box.focus();
+    if (dm) dm.sending = false;
+    box.disabled = false; dmSync(); if (!mobileLayout()) box.focus();
   };
   box.addEventListener("input", onInput);                               // 打 @ 跳出跟底下那欄一樣的名單
   box.addEventListener("keydown", e => {
@@ -2177,24 +2291,24 @@ async function openWin(roomId) {
     }
     return;
   }
-  let r = S.ov.rooms.find(x => x.room_id === roomId);
-  if (!r) { S.ov = await api("GET", "/api/overview"); r = S.ov.rooms.find(x => x.room_id === roomId); }
+  let r = roomOf(roomId);
+  if (!r) { S.ov = await api("GET", "/api/overview"); r = roomOf(roomId); }
   if (!r) return toast("找不到這間房：" + roomId);
   const n = Object.keys(S.wins).length;
   const log = el("div", { class: "log" }), notes = el("div", { class: "notes", style: "display:none" });
   const win = el("div", { class: "win", "data-win": roomId, style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
-    el("header", {}, el("span", { class: "t", text: r.desk ? r.name : `${r.name}（${r.room_id}）` }),
+    el("header", {}, el("span", { class: "t", text: r.desk || r.dm ? r.name : `${r.name}（${r.room_id}）` }),
       el("span", { class: "wtools" }),
       el("button", { class: "ico", "data-act": "find", title: "搜尋這間房的對話", "aria-label": "搜尋", on: { click: () => openFind(roomId) } }, icon("find")),
-      el("button", { class: "ico", "data-act": "board", title: "白板", "aria-label": "白板", on: { click: () => showBoard(roomId) } }, icon("board")),
-      el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
-      el("button", { class: "mobile", "data-act": "manage", text: "管理", on: { click: () => mobileManage(roomId) } }),
+      r.dm ? null : el("button", { class: "ico", "data-act": "board", title: "白板", "aria-label": "白板", on: { click: () => showBoard(roomId) } }, icon("board")),
+      r.dm ? null : el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
+      r.dm ? null : el("button", { class: "mobile", "data-act": "manage", text: "管理", on: { click: () => mobileManage(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
-    notes, log, winForm(roomId));
+    notes, log, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
   document.body.append(win);
   dragWin(win, roomId);
   const g0 = winGeo(roomId); if (g0) placeWin(win, g0);
-  const w = S.wins[roomId] = { el: win, log, notes, last: 0, first: 1, lit: noteText(r) };
+  const w = S.wins[roomId] = { el: win, log, notes, last: 0, first: 1, lit: noteText(r), dm: r.dm ? { session: r.dm } : null };
   // 鍵盤或多行輸入讓對話變矮：原本就在最底下才跟著往下，不搶正在翻舊訊息的捲動位置。
   let previousHeight = log.clientHeight;
   w.resize = new ResizeObserver(() => {
@@ -2309,7 +2423,8 @@ function fillWinTools(roomId) {
 async function refreshWin(roomId) {
   const w = S.wins[roomId]; if (!w) return;
   fillWinTools(roomId);
-  const r = S.ov && S.ov.rooms.find(x => x.room_id === roomId), lit = r ? noteText(r) : "";
+  dmSync();
+  const r = S.ov && roomOf(roomId), lit = r ? noteText(r) : "";
   if (lit !== w.lit) { w.lit = lit; fillNotes(roomId); }      // 提醒自己關掉（之後送到了）或多了一條：上面那塊跟著變
   if (w.initial) await w.initial;
   if (w !== S.wins[roomId]) return;
@@ -2632,7 +2747,7 @@ function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
-    const woke = (e.wake || []).map(nameOf).join("、");
+    const woke = e.dm ? "" : (e.wake || []).map(nameOf).join("、");      // 私訊只有一個對象，不用寫叫醒誰
     return el("div", { class: "msg" + (mine ? " mine" : "") },
       el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
         woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
@@ -3300,6 +3415,7 @@ function goneMenu(gone, room, x, y) {
   for (const m of gone) {
     list.append(el("div", { style: "display:flex;align-items:center;gap:6px;padding:3px 0" },
       el("span", { text: m.name, style: "flex:1" }),
+      chatBtn(m, closeTop),
       canOpen(agentBy(m.session) || m) ? openBtn(m, closeTop) : null,
       el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } }),
       el("button", { text: "移出", on: { click: () => { closeTop(); act(api("POST", "/api/move", { session: m.session, room_id: "" }), `${m.name} 移出 ${room.name}`); } } })));
@@ -3333,6 +3449,7 @@ function dotMenu(m, room, x, y) {
         if (v && v.trim()) act(api("POST", "/api/rename", { session: m.session, name: v.trim() }), "改好了"); } } }),
       el("button", { text: "在做什麼", on: { click: async () => { closeTop(); const v = await dialog({ title: `${m.name} 在做什麼`, input: "一句話", value: m.role || a.role || "", ok: "寫入" });
         if (v !== null && v !== undefined) act(api("POST", "/api/role", { session: m.session, role: v }), "寫好了"); } } }),
+      chatBtn(m, closeTop),
       canOpen(a) ? openBtn(m, closeTop) : null,
       m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
             : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
@@ -4872,8 +4989,8 @@ function toolForm(t) {
 // ── 輸入框：送到哪 ───────────────────────────────
 function targetInfo() {
   if (chatId) {
-    const r = S.ov.rooms.find(x => x.room_id === chatId);
-    return r ? { kind: "room", room: chatId, label: r.name + "（" + chatId + "）" } : { kind: "none", label: "找不到這間房" };
+    const r = roomOf(chatId);
+    return r ? { kind: "room", room: chatId, label: r.dm ? r.name : r.name + "（" + chatId + "）" } : { kind: "none", label: "找不到這間房" };
   }
   if (S.mode) { const g = globals().find(x => x.sid === S.mode); if (g) return { kind: "desk", sid: g.sid, label: `${callOf(g)}（${roleTitle(g.kind)}模式）` };
     if (S.mode.startsWith("role:")) return { kind: "none", label: `${roleTitle(S.mode.slice(5))}還沒指定` }; }
@@ -4961,10 +5078,11 @@ async function uploadAll(roomId, attachments) {
 }
 // 送一則訊息到 here（底下那欄和對話視窗的輸入框共用）；withAttach：連同底下那欄附的檔一起送
 async function deliver(here, text, withAttach, draft = S.attach, attachments = draft.slice()) {
-  if (!S.ov.rooms.find(r => r.room_id === here)) S.ov = await api("GET", "/api/overview");
-  const hereName = (S.ov.rooms.find(r => r.room_id === here) || {}).name || here;
+  if (!roomOf(here)) S.ov = await api("GET", "/api/overview");
+  const hereName = (roomOf(here) || {}).name || here;
+  const priv = !!roomOf(here)?.dm;                 // 私訊裡寫 @ 誰都只送給這個成員，不轉去別房
   // @ 不限房：@ 到別房的人，訊息記在對方的房
-  const names = [...text.matchAll(/[@＠]([\w\-.㐀-鿿]+)/g)].map(x => x[1]);   // 全形＠也算（中文輸入法常打出這個）
+  const names = priv ? [] : [...text.matchAll(/[@＠]([\w\-.㐀-鿿]+)/g)].map(x => x[1]);   // 全形＠也算（中文輸入法常打出這個）
   const foreign = new Set(), local = [];
   for (const n of names) {
     const a = agents().find(x => x.name === n);
@@ -5008,7 +5126,7 @@ async function send() {
       const saved = mobileDrafts.get(id);
       if (saved?.files === draft && saved.text.trim() === text) saved.text = "";
     }
-    toast("送到 " + sent.join("、"));
+    if (!roomOf(here)?.dm) toast("送到 " + sent.join("、"));       // 私訊送到誰標題就寫著，提示只會蓋住它
     if (t.kind === "desk" && !mobile && !mobileLayout()) openWin(here);
     refresh();
   } catch (e) { toast(e.message); }
@@ -5026,6 +5144,7 @@ function onInput(e) {
   const roomIndex = new Map(S.ov.rooms.map(r => [r.room_id, r]));
   const roomName = id => roomIndex.get(id)?.name || id;
   const winId = Object.keys(S.wins).find(id => S.wins[id].el.contains(sugIn));
+  if (S.wins[winId || chatId]?.dm) return hideSuggest();       // 私訊叫不到別人，不跳名單
   const t0 = winId ? { kind: "room", room: winId } : targetInfo();
   const here = t0.kind === "room" && !roomIndex.get(t0.room)?.desk ? roomIndex.get(t0.room) : null;
   const everyone = { name: "全部", hint: "這間房的每個人" };
@@ -5265,7 +5384,7 @@ const TOUR_TOPICS = [
     { sel: "#svg [data-session]", where: "（房裡有對話時才看得到）", title: "拖點換房與負責人",
       text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。移房不會改負責人，一個對話同時只負責一間。成員自己申請上任或卸任要附你說過的原話，由決策模型查證。" },
     { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, title: "點一下點",
-      text: "導覽替你點開了一個成員的選單。可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多一顆「開視窗」，成員正在背景跑一輪時，那顆會變成「做完自動開」。導覽不會按任何一顆。" },
+      text: "導覽替你點開了一個成員的選單。可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多兩顆：「對話」開一個只有你和它的對話框（房間裡的人看不到，視窗沒開會先幫你開），「開視窗」在電腦上接回它的對話；成員正在背景跑一輪時，那顆會變成「做完自動開」。導覽不會按任何一顆。" },
     { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右上會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
       text: "點右上的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", title: "房裡的「下線 N」",
@@ -5686,7 +5805,7 @@ if (pwa.secure) {
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
 async function openPushedRoom(roomId) {
   if (!S.ov) await refresh();
-  if (!S.ov || !S.ov.rooms.some(r => r.room_id === roomId)) { toast("找不到這間房：" + roomId); return; }
+  if (!S.ov || !roomOf(roomId)) { toast("找不到這間房：" + roomId); return; }
   hiddenSeq[roomId] = 0; store.set("hidden", hiddenSeq);
   return openWin(roomId);
 }
@@ -6063,7 +6182,7 @@ function fitInput() {
     if (mobileLayout()) { target.setAttribute("role", "button"); target.tabIndex = 0; }
     else { target.removeAttribute("role"); target.removeAttribute("tabindex"); }
   };
-  addEventListener("resize", hint); hint();
+  addEventListener("resize", () => { hint(); dmSync(); }); hint();
 }
 // 上面那排換行變高時，畫面、工具和開著的視窗跟著往下讓
 new ResizeObserver(() => {
