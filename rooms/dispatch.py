@@ -1256,6 +1256,41 @@ class ClaudeWorker(Worker):
 QUOTA_HIT = re.compile(r"hit your [\w -]*limit", re.I)
 # 模型端的安全過濾擋下這一輪（不是額度、不是程式錯）。擋過的對話再送還是會被擋，錯誤訊息自己建議換模型。
 SAFEGUARD_HIT = re.compile(r"safeguards flagged", re.I)
+# Opus／Sonnet 5.6 的模型 ID（claude-opus-5-6、claude-sonnet-5-6[1m]…）
+CLAUDE_56 = re.compile(r"(opus|sonnet)-5[-.]6(?![\d.])", re.I)
+
+
+def claude_is_56(member):
+    """這一輪開跑前猜成員是不是 5.6（決定要不要帶 switchModelsOnFlag=false）：指定的模型寫明 5.6，
+    或用同一個模型設定（例如別名 opus）跑的上一輪實際是 5.6。模型設定換過（room model）就不沿用上一輪的結果。
+    跑完以後照那一輪實際的模型重記（見 HeadlessClaudeWorker.turn），被擋時照實際的模型判規則。"""
+    if CLAUDE_56.search(member.get("model") or ""):
+        return True
+    return bool(member.get("is_56")) and member.get("is_56_model", member.get("model") or "") == (member.get("model") or "")
+
+
+def read_claude_output(stdout, stderr=""):
+    """claude -p 的輸出（stream-json 一行一個事件；舊的 json 輸出是單獨一行結果，也照樣讀）。
+    回傳 (結果那一行, 這一輪的模型, 被擋的事件)。沒有結果那一行時當成錯誤，帶最後一段文字。"""
+    result, model, refusals, loose = None, None, [], []
+    for line in (stdout or "").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            item = None
+        if not isinstance(item, dict):
+            if line.strip():
+                loose.append(line.strip())
+            continue
+        if item.get("type") == "result":
+            result = item
+        elif item.get("type") == "system" and item.get("subtype") == "init":
+            model = item.get("model") or model
+        elif item.get("subtype") in ("model_refusal_fallback", "model_refusal_no_fallback"):
+            refusals.append(item)
+    if result is None:
+        result = {"is_error": True, "result": ("\n".join(loose) or (stderr or "").strip())[-300:]}
+    return result, model, refusals
 
 
 def quota_until(account, until=None):
@@ -1423,9 +1458,22 @@ class HeadlessClaudeWorker(Worker):
         else:
             text = prompt
         room_cmd = os.path.join(ROOT, "bin", "room")
-        args = [CLAUDE_BIN, "-p", "--output-format", "json", "--permission-mode", member["mode"],
+        # stream-json：結果那一行跟 json 輸出同一個物件，另外看得到「被擋、換模型重跑」的事件（json 輸出沒有）
+        args = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", member["mode"],
                 "--allowedTools", f"Bash({room_cmd}:*)"]
-        args += ["--resume", self.session] if claude_started(member, self.session) else ["--session-id", self.session]
+        is_56 = claude_is_56(member)
+        if is_56:
+            args += ["--settings", self.NO_MODEL_SWITCH]
+        if claude_started(member, self.session):
+            # 接著上一輪之前，跟開視窗走同一道 prepare：紀錄的帳號原地改成這一輪要用的帳號。
+            # 使用者可能用帳號選單在別的帳號開過它的視窗，紀錄的 owner 就是那個帳號；不改的話這一輪是跨帳號續接，
+            # Claude Code 2.1.341 起會停下來問，背景沒有人能按
+            found = claude_transcript_path(self.session)
+            if found:
+                prepare_resume(found[0], member["home"], self.session)
+            args += ["--resume", self.session]
+        else:
+            args += ["--session-id", self.session]
         if member.get("model"):
             args += ["--model", member["model"]]
         if member.get("effort"):
@@ -1484,16 +1532,26 @@ class HeadlessClaudeWorker(Worker):
                 pass
             out.write(json.dumps({"at": time.time(), "seq": events[-1]["seq"], "code": done.returncode,
                                   "output": done.stdout[-20000:], "stderr": done.stderr[-5000:]}, ensure_ascii=False) + "\n")
-        try:
-            result = json.loads(done.stdout)
-        except ValueError:
-            result = {"is_error": True, "result": (done.stdout.strip() or done.stderr.strip())[-300:]}
+        result, model, refusals = read_claude_output(done.stdout, done.stderr)
+        said = str(result.get("result") or "")
+        errored = bool(done.returncode or result.get("is_error"))
+        blocked = bool(refusals) or (errored and bool(SAFEGUARD_HIT.search(said)))
+        before = dict(member)
         if not member["started"] and claude_started(member, self.session):
             member["started"] = True
+        ran_56 = any(CLAUDE_56.search(m or "") for m in [model] + [r.get("original_model") for r in refusals])
+        if model or refusals:
+            # 每一輪照實際跑的模型重記（用別名 opus 開的也看得出來）；換回別的模型、或別名改指到別的版本，下一輪就不再當 5.6。
+            # 記下當時的模型設定：room model 換了，上一輪的結果就不算數
+            member["is_56"], member["is_56_model"] = ran_56, member.get("model") or ""
+        else:
+            ran_56 = is_56                  # 讀不到這一輪的模型（沒跑起來）：照開跑前的判斷
+        if blocked or member.get("blocked_streak"):
+            member["blocked_streak"] = member.get("blocked_streak", 0) + 1 if blocked else 0
+        if member != before:
             with open(os.path.join(CLAUDE_MEMBERS, self.session + ".json"), "w", encoding="utf-8") as fh:
                 json.dump(member, fh, ensure_ascii=False, indent=1)
         call("POST", "/api/touch", session=self.session)
-        said = str(result.get("result") or "")
         if (done.returncode or result.get("is_error")) and QUOTA_HIT.search(said):
             until = quota_reset(said)
             quota_until(member["account"], until)
@@ -1501,23 +1559,79 @@ class HeadlessClaudeWorker(Worker):
             at = datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M")
             self.fail("quota_wait", f"{member['account']} 的額度用完了，這一批留著，約 {at} 重置後自動補送", events)
             return
-        if (done.returncode or result.get("is_error")) and SAFEGUARD_HIT.search(said):
-            # 擋過的對話之後每一則都會再被擋：直接標下線，主持就不會再對它重送、白白多燒一輪。
-            # 不自動換模型（換 Opus 整包跑太貴），也不自動重開，交給主持用同一個模型開新成員接同一段。
-            try:
-                call("POST", "/api/off", session=self.session, on=1, reason="被安全過濾擋下", **{"as": self.session})
-            except Exception as error:
-                log(self.session, "標下線失敗", error)
-            self.fail("safeguard", f"這一輪被模型的安全過濾擋下（{str(result.get('result') or '')[:80]}…）。擋過的對話再送也會被擋，"
-                      f"已標下線；同一段請開新成員（同模型）從頭接，答案檔裡已寫的不用重做", events)
-            return
+        if blocked:
+            switched = [r for r in refusals if r.get("subtype") == "model_refusal_fallback" and r.get("fallback_model")]
+            how = (f"已自動換成 {switched[-1]['fallback_model']} 重跑" + ("，換了還是被擋" if errored else "")) if switched \
+                else "沒有換模型"
+            if ran_56:
+                # 5.6 特別容易被擋：不讓它自己換（--settings 帶 switchModelsOnFlag=false），擋一次就請主持跟 使用者 講
+                #
+                if errored:
+                    self.mark_off_blocked()
+                self.safeguard_to_hosts(room_id, events, f"這一輪被模型的安全過濾擋下（{said[:80]}…），{how}"
+                                        + ("，已先標下線" if errored else "") + "。這是 5.6 的成員")
+            elif member["blocked_streak"] == self.BLOCKED_TO_TELL:
+                # 不是 5.6：照 Claude Code 預設，被擋自動換模型重跑；同一個成員連續兩輪被擋（換了重跑也算）才找主持
+                #
+                if errored:
+                    self.mark_off_blocked()
+                self.safeguard_to_hosts(room_id, events, f"連續 {member['blocked_streak']} 輪被模型的安全過濾擋下"
+                                        f"（這一輪{how}）" + ("，已先標下線" if errored else ""))
+            elif errored:
+                # 換了也被擋、或沒有能換的模型：照原本的做法標下線、告訴找他的人
+                self.mark_off_blocked()
+                self.fail("safeguard", f"這一輪被模型的安全過濾擋下（{said[:80]}…），{how}。擋過的對話再送也會被擋，"
+                          f"已標下線；同一段請開新成員從頭接，答案檔裡已寫的不用重做", events)
+            else:
+                self.note("model_fallback", f"這一輪被模型的安全過濾擋下，{how}（連續第 {member['blocked_streak']} 輪）")
+            if errored:
+                return
         if done.returncode or result.get("is_error"):
-            self.fail("failed_after", f"那一輪沒跑完（{str(result.get('result') or '')[:200] or '程式被停掉或中斷，沒有留下原因'}）；"
+            # 沒有 result 的錯誤（例如 2.1.355 跨帳號續接被拒：subtype=error_during_execution）原因在 errors 陣列，stderr 也有一份
+            errors = result.get("errors") if isinstance(result.get("errors"), list) else []
+            why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
+            self.fail("failed_after", f"那一輪沒跑完（{why[:200] or '程式被停掉或中斷，沒有留下原因'}）；"
                       f"訊息已送過不重送，可用 {claude_member_hint(self.session, member)} 接上看", events)
             return
         self.reported = None
         log(self.session, "那一輪跑完", f"{result.get('duration_ms', 0) / 1000:.0f} 秒")
-        self.relay_if_silent(room_id, events, said, retry=prompt is None)
+        # 2.1.353 起，背景工作接著又跑一輪時，result 只剩最後一輪的話，前面幾輪的答案在 earlier_results（舊的在前）；
+        # 正式交件常在前面那段，代貼要整段一起貼，不能只貼最後一句
+        earlier = result.get("earlier_results")
+        earlier = [str(x).strip() for x in earlier if str(x).strip()] if isinstance(earlier, list) else []
+        self.relay_if_silent(room_id, events, "\n\n".join(earlier + ([said.strip()] if said.strip() else [])),
+                             retry=prompt is None)
+
+    # 5.6 的背景成員被安全過濾擋下時不讓 Claude Code 自己換模型（-p 沒設這個鍵就會換模型重跑，房間看起來像正常完成）
+    NO_MODEL_SWITCH = json.dumps({"switchModelsOnFlag": False})
+    BLOCKED_TO_TELL = 2         # 不是 5.6 的成員連續被擋幾輪才找主持
+
+    def mark_off_blocked(self):
+        # 擋過的對話再送多半還是被擋：先標下線，不再對它重送、白白多燒一輪；主持可以 on 叫回
+        try:
+            call("POST", "/api/off", session=self.session, on=1, reason="被安全過濾擋下", **{"as": self.session})
+        except Exception as error:
+            log(self.session, "標下線失敗", error)
+
+    def safeguard_to_hosts(self, room_id, events, what):
+        """被安全過濾擋下：亮燈，並叫醒這批訊息所在房間的主持（主持再去問 使用者 怎麼辦）。同一批只通知一次。"""
+        key = ("safeguard", events[-1]["seq"])
+        if self.reported == key:
+            return
+        self.reported = key
+        rooms = list(dict.fromkeys([e["room_id"] for e in events if e.get("room_id") and self.session in e.get("wake", ())]
+                                   or [room_id]))
+        hosts = []
+        for rid in rooms:
+            try:
+                host = call("GET", f"/api/rooms/{rid}", **{"as": self.session}).get("owner")
+            except Exception as error:
+                log(self.session, "找不到主持", rid, error)
+                continue
+            if host and host != self.session and host not in hosts:
+                hosts.append(host)
+        self.note("safeguard", f"{what}。主持請跟 {USER_NAME} 講，問他怎麼辦；標了下線的可用 room on 叫回，或照他說的另外安排",
+                  light=True, notify=hosts, rooms=rooms)
 
     RELAY_CLIP = 3000
 

@@ -206,6 +206,44 @@ class OpenClaudeRuleTest(Base):
         self.assertNotIn(A2, open(os.path.join(self.project, "w1.jsonl")).read())
 
 
+class BackgroundTurnRuleTest(Base):
+    """背景成員接著跑一輪（claude -p --resume）之前，也跟開視窗一樣把紀錄的帳號改成這一輪要用的帳號：
+    使用者用帳號選單在別的帳號開過它的視窗後，背景照原帳號續輪不能變成跨帳號續接（2.1.341 起會停下來問）。"""
+    def run_turn(self, home_name):
+        seen = os.path.join(self.tmp, "seen.txt")
+        fake = os.path.join(self.tmp, "fake-claude")
+        with open(fake, "w") as fh:
+            fh.write("#!/usr/bin/env python3\nimport glob, json, os, sys\nsys.stdin.read()\n"
+                     f"p = glob.glob(os.path.join({self.main!r}, 'projects', '*', 'bg1.jsonl'))[0]\n"
+                     f"open({seen!r}, 'w').write(open(p).read())\n"
+                     "print(json.dumps({'is_error': False, 'result': '', 'duration_ms': 1}))\n")
+        os.chmod(fake, 0o755)
+        os.makedirs(dispatch.CLAUDE_MEMBERS, exist_ok=True)
+        with open(os.path.join(dispatch.CLAUDE_MEMBERS, "bg1.json"), "w") as fh:
+            json.dump({"account": home_name, "home": self.second if home_name == "claude-two" else self.main,
+                       "cwd": self.cwd, "model": None, "effort": None, "mode": "auto", "started": True}, fh)
+        with mock.patch.object(dispatch, "CLAUDE_BIN", fake), mock.patch.object(dispatch, "call", lambda *a, **k: {}), \
+                mock.patch.object(dispatch, "render_claude", lambda *a: "訊息"), \
+                mock.patch("rooms.quota.claude_token", return_value=None):
+            dispatch.HeadlessClaudeWorker("bg1").turn("R1", [{"seq": 1}])
+        return open(seen).read()
+
+    def test_resume_on_the_member_account_after_a_window_on_another_account(self):
+        # 成員設定在第二帳號；使用者在主帳號開過它的視窗，紀錄最後的 owner 是主帳號
+        path = self.convo(self.project, "bg1", user("hi", cwd=self.cwd), owner(A2, O2), owner(A1, O1), RC_ON, age=100)
+        before = os.stat(path)
+        seen = self.run_turn("claude-two")
+        self.assertNotIn(A1, seen)                    # claude 起來時讀到的紀錄已經全是第二帳號
+        self.assertIn(A2, seen)
+        self.assertEqual(os.path.getsize(path), before.st_size - len(RC_ON.encode()))   # 換帳號照規則拿掉 RC 紀錄（可還原）
+
+    def test_same_account_resume_leaves_the_record_alone(self):
+        path = self.convo(self.project, "bg1", user("hi", cwd=self.cwd), owner(A2, O2), RC_ON, age=100)
+        before = open(path, "rb").read()
+        self.run_turn("claude-two")
+        self.assertEqual(open(path, "rb").read(), before)
+
+
 class WindowAccountsTest(Base):
     def test_names_follow_the_quota_column_and_one_account_means_no_menu(self):
         self.assertEqual([r["name"] for r in dispatch.window_accounts("claude")], ["claude", "claude2"])
