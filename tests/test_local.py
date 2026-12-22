@@ -202,7 +202,7 @@ class OpenWindowAccountTest(unittest.TestCase):
     def test_claude_opens_on_the_chosen_account(self):
         d = self.dispatch
         with mock.patch.object(d, "claude_running", return_value=False), mock.patch.object(d, "window_alive", return_value=False), \
-                mock.patch.object(d, "claude_transcript", return_value=("/t.jsonl", "/work", "auto", "/h/.claude")), \
+                mock.patch.object(d, "claude_transcript", return_value=("/t.jsonl", "/work", "auto", "/h/.claude", "auto")), \
                 mock.patch.object(d, "open_claude", return_value=None) as opened:
             self.assertTrue(local.open_window("s1", "claude2")["opened"])
             opened.assert_called_once_with("s1", "s1", "/work", "auto", "/h/.claude-2", prompt=None)

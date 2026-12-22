@@ -10,7 +10,7 @@ from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote_plus, urlsplit
 
-from rooms.core import HELPER_ID, HELPER_PORT, TOOL_PORT_BASE, TOOL_SESSION_SECONDS
+from rooms.core import HELPER_ID, HELPER_PORT, TOOL_HTTPS_OFFSET, TOOL_PORT_BASE, TOOL_SESSION_SECONDS
 
 # 不把 cookie、Bearer、代理標頭或只准本機用的指令標頭帶進工具。工具也不能替房間設 cookie 或開 CORS。
 REQUEST_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "If-Range")
@@ -210,11 +210,14 @@ def _public_helper(path, data):
     return out
 
 
-def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_headers=()):
+def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_headers=(), offset=0):
+    """一個 origin 一組埠：這組聽 TOOL_PORT_BASE+offset+編號，只認自己的 origin；核心發的票和登入也綁在這組埠。"""
     room = urlsplit(origin)
-    host = f"{room.hostname}:{TOOL_PORT_BASE + int(tool_id[1:])}"
+    entry = TOOL_PORT_BASE + offset + int(tool_id[1:])
+    host = f"{room.hostname}:{entry}"
     tool_origin = f"{room.scheme}://{host}"
-    cookie = "rooms_tool_" + tool_id
+    # 瀏覽器的 cookie 不分埠：兩組用不同名字，免得同一台主機上 http 那組的 cookie 蓋掉或混進 https 那組。
+    cookie = "rooms_tool_" + tool_id + (f"_{offset}" if offset else "")
     helper = tool_id == HELPER_ID
     allowed_tools = dict(tool_ports or {})
 
@@ -252,7 +255,7 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
         def _auth(self, kind, token):
             if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
                 return None
-            data = json.dumps(dict(kind=kind, token=token, id=tool_id, port=port))
+            data = json.dumps(dict(kind=kind, token=token, id=tool_id, port=port, entry=entry))
             conn = http.client.HTTPConnection("127.0.0.1", core_port, timeout=5)
             try:
                 conn.request("POST", "/api/tools/access", data,
@@ -403,11 +406,26 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
     return Proxy
 
 
+def _origin(value):
+    """「來源」或「來源=+位移」。核心換票只看頁面是 http 還是 https，所以位移跟著 scheme 走：
+    http 是 0，https 是 TOOL_HTTPS_OFFSET（環境變數 ROOMS_TOOL_HTTPS_OFFSET，核心和轉送兩邊要設一樣）。"""
+    match = re.fullmatch(r"(https?)://[a-z0-9.-]+(?::[0-9]{1,5})?(?:=\+([0-9]{1,5}))?", value)
+    if not match:
+        raise argparse.ArgumentTypeError("請指定完整的房間來源，不含路徑或結尾斜線；要寫埠組就寫 來源=+位移")
+    offset = TOOL_HTTPS_OFFSET if match[1] == "https" else 0
+    if match[2] and int(match[2]) != offset:
+        raise argparse.ArgumentTypeError(f"{match[1]} 入口的埠組位移是 +{offset}（核心換票照這個回埠）；"
+                                         "要換位移，核心和轉送都設 ROOMS_TOOL_HTTPS_OFFSET")
+    return value.split("=")[0], offset
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--origin", required=True, help="手機開房間的來源，例如 http://laptop.example:8775")
+    parser.add_argument("--origin", required=True, action="append", type=_origin, metavar="來源[=+位移]",
+                        help="手機開房間的來源，例如 http://laptop.example:8775；http 和 https 兩個入口各寫一次，"
+                             "各自一組埠（https 預設 +%d）" % TOOL_HTTPS_OFFSET)
     parser.add_argument("--core-port", type=int, default=8775, help="主機上核心的本機入口")
-    parser.add_argument("--helper", action="store_true", help="另開 18800，轉送小幫手白名單內的操作")
+    parser.add_argument("--helper", action="store_true", help="另開 18800（https 那組是 18800+位移），轉送小幫手白名單內的操作")
     parser.add_argument("--pass-header", action="append", default=[], metavar="X-名稱",
                         help="另外轉給工具的請求標頭（工具自己要的，例如防跨站的自訂標頭）；可以寫好幾次")
     parser.add_argument("tools", nargs="*", metavar="K編號=本機埠")
@@ -416,24 +434,36 @@ def main():
         parser.error("請指定工具或 --helper")
     if not all(EXTRA_HEADER.fullmatch(h) for h in args.pass_header):
         parser.error("--pass-header 只收 X- 開頭的標頭名稱")
-    if not re.fullmatch(r"https?://[a-z0-9.-]+(?::[0-9]{1,5})?", args.origin):
-        parser.error("請指定完整的房間來源，不含路徑或結尾斜線")
+    tool_ports = {}
+    for item in args.tools:
+        if not re.fullmatch(r"K[1-9][0-9]{0,4}=[0-9]{1,5}", item):
+            parser.error("請指定工具代號與本機埠，例如 K1=8790")
+        tid, port = item.split("=")
+        tool_ports[tid] = int(port)
+    # 先排好每一組要聽的埠，全部檢查過才開：組與組、工具與房間服務都不能撞埠。
+    plan = []
+    for origin, offset in args.origin:
+        for tid in tool_ports:
+            plan.append((TOOL_PORT_BASE + offset + int(tid[1:]), origin, offset, tid))
+        if args.helper:
+            plan.append((TOOL_PORT_BASE + offset, origin, offset, HELPER_ID))
+    listens = [p[0] for p in plan]
+    reserved = {args.core_port, 8776, HELPER_PORT, *tool_ports.values()}
+    if len({off for _, off in args.origin}) != len(args.origin):
+        parser.error("http 和 https 各只能有一個來源（核心換票只分得出這兩種入口）")
+    if len(set(listens)) != len(listens) or any(p > 65535 or p in reserved for p in listens):
+        parser.error("工具埠不適用、與房間服務重疊，或兩組來源的埠撞在一起（調 ROOMS_TOOL_HTTPS_OFFSET）")
+    if any(not 1024 <= port <= 65535 for port in tool_ports.values()):
+        parser.error("工具埠不適用或與房間服務重疊")
     with ExitStack() as stack:
         servers = []
-        tool_ports = {}
-        for item in args.tools:
-            if not re.fullmatch(r"K[1-9][0-9]{0,4}=[0-9]{1,5}", item):
-                parser.error("請指定工具代號與本機埠，例如 K1=8790")
-            tid, port = item.split("=")
-            listen = TOOL_PORT_BASE + int(tid[1:])
-            if listen > 65535 or not 1024 <= int(port) <= 65535 or int(port) in (args.core_port, 8776, HELPER_PORT, listen):
-                parser.error("工具埠不適用或與房間服務重疊")
-            handler = make_proxy(args.origin, tid, int(port), args.core_port, pass_headers=args.pass_header)
+        for listen, origin, offset, tid in plan:
+            if tid == HELPER_ID:
+                handler = make_proxy(origin, HELPER_ID, HELPER_PORT, args.core_port, tool_ports=tool_ports, offset=offset)
+            else:
+                handler = make_proxy(origin, tid, tool_ports[tid], args.core_port, pass_headers=args.pass_header,
+                                     offset=offset)
             servers.append(stack.enter_context(ThreadingHTTPServer(("127.0.0.1", listen), handler)))
-            tool_ports[tid] = int(port)
-        if args.helper:
-            handler = make_proxy(args.origin, HELPER_ID, HELPER_PORT, args.core_port, tool_ports=tool_ports)
-            servers.append(stack.enter_context(ThreadingHTTPServer(("127.0.0.1", TOOL_PORT_BASE), handler)))
         for server in servers:
             threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Event().wait()

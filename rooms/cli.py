@@ -326,7 +326,12 @@ def record_turn(payload, event_name, session):
     if os.environ.get("ROOMS_RECORD_TURNS", "").strip().lower() not in ("1", "on", "true", "yes"):
         return
     if event_name == "Stop":
-        text, kind = _last_assistant_text(payload.get("transcript_path", "")), "agent"
+        # Stop 觸發時紀錄檔常常還沒寫進這一輪的回答，讀檔尾會拿到上一輪的（2.1.340、2.1.355 實測都落後一輪）；
+        # payload 的 last_assistant_message 是這一輪的，有就用它，沒有（舊版、Codex）才讀檔
+        given = payload.get("last_assistant_message")
+        text = given if isinstance(given, str) and given.strip() else \
+            _last_assistant_text(payload.get("transcript_path", ""))
+        kind = "agent"
     elif event_name == "UserPromptSubmit":
         text, kind = str(payload.get("prompt", "")), "user"
         if "<task-notification>" in text[:200] or text.startswith(REOPEN_MARK) \
@@ -371,6 +376,10 @@ def hook():
             return rewake(session)
         full = event_name == "UserPromptSubmit"
         overview = _quick("GET", "/api/overview", {})
+        if not full and overview and any(a["session"] == session and a.get("wait_turn") for a in overview.get("agents", [])):
+            return                # 設了「等這一輪做完再收」：做事途中不插話，留給這一輪結束後的等待者（或背景的下一輪）送
+        if not full and not os.environ.get("ROOMS_DISPATCHED") and user_turn(session):
+            return                # 使用者三分鐘內在這個對話打過字：那一輪不插話，等它做完由等待者送（跟 Codex 一樣）
         if full and overview and not any(a["session"] == session for a in overview.get("agents", [])):
             auto_register(session, payload)           # 沒登記過的對話：使用者開口就變成畫面上的一個點
         if overview and session in (overview.get("globals") or {}):
@@ -736,6 +745,7 @@ def rewake(session):
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, gone)
 
+    deferred = None
     while mine():
         if owner and not proc_alive(owner):
             gone()
@@ -759,6 +769,15 @@ def rewake(session):
             return                          # 已經有新的等待者接手
         if owner and not proc_alive(owner):
             gone()                          # 視窗剛關：訊息不收，留給轉送程式開視窗送
+        if owner and window_busy(owner[0], session):
+            # 視窗正在跑一輪：這裡 exit 2 的話 Claude Code 會排到這一輪結束才送（Stop hook feedback），
+            # 而且已經 ack 了，做事途中的 PostToolUse 拿不到。所以不收，留給 PostToolUse 插話；
+            # 這一輪沒再用工具、或成員設了「等這一輪做完再收」，閒下來之後由這裡（或下一個等待者）叫醒
+            if deferred != _last_seqs(got):
+                wait_log(session, "defer", "window busy " + " ".join(f"{r}#{s}" for r, s in _last_seqs(got).items()))
+                deferred = _last_seqs(got)
+            time.sleep(BUSY_RECHECK)
+            continue
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
         lines = [line_for(e, names, session) for e in got["events"]]
         sys.stderr.write("\n".join(lines) + "\n")
@@ -769,8 +788,55 @@ def rewake(session):
             except (CoreDown, SystemExit):
                 pass
         wait_log(session, "wake", " ".join(f"{r}#{s}" for r, s in _last_seqs(got).items()))
+        mark_woke(session)
         sys.exit(2)
     wait_log(session, "superseded", "")
+
+
+def woke_path(session):
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), f"agent-rooms-woke-{session}")
+
+
+def mark_woke(session):
+    """房間剛叫醒這個對話（等待者 exit 2、轉送程式開視窗送話）：記時間。那一輪開頭的 UserPromptSubmit 也會更新 acc 的
+    last_seen，靠這個時間認出是房間送的、不是使用者打字（跟 Codex 的 last_sent 同一個作用）。"""
+    try:
+        with open(woke_path(session), "w") as fh:
+            fh.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def user_turn(session):
+    """使用者三分鐘內在這個對話打過字嗎（acc 的 last_seen，跟 Codex 插話前用的同一個判斷）。"""
+    from rooms import dispatch
+    try:
+        with open(woke_path(session)) as fh:
+            woke = float(fh.read().strip() or 0)
+    except (OSError, ValueError):
+        woke = 0
+    return dispatch.user_active(session, woke) > 0
+
+
+BUSY_RECHECK = 2.0       # 視窗正在跑一輪時，等待者隔多久再看一次它閒下來了沒
+BUSY_STATES = ("busy",)  # <帳號>/sessions/<pid>.json 的 status：正在跑一輪（閒著是 idle）
+
+
+def window_busy(pid, session):
+    """開這個 hook 的 Claude 視窗是不是正在跑一輪（<帳號>/sessions/<pid>.json 的 status，2.1.340、2.1.355 都有）。
+    讀不到、不是這個對話、或狀態不認得都當作閒著：照舊叫醒，不會因為讀不到就把訊息一直壓著。"""
+    homes = [os.environ.get("CLAUDE_CONFIG_DIR", "").strip(), os.path.expanduser("~/.claude")]
+    for home in [h for h in homes if h]:
+        try:
+            with open(os.path.join(home, "sessions", f"{pid}.json"), encoding="utf-8") as fh:
+                info = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if info.get("sessionId") not in (None, session):
+            return False
+        return info.get("status") in BUSY_STATES
+    return False
 
 
 def wait_log(session, what, detail):
@@ -1284,6 +1350,8 @@ def main(argv=None):
     s = sub.add_parser("role", help="寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰")
     s.add_argument("target"); s.add_argument("text")
     s = sub.add_parser("dnd"); s.add_argument("state", choices=["on", "off"]); s.add_argument("--target")
+    s = sub.add_parser("wait-turn", help="等這一輪做完再收：on＝做事途中不插話，那一輪結束再送；off（預設）＝做事途中就送進去")
+    s.add_argument("state", choices=["on", "off"]); s.add_argument("--target", help="成員名字或 session（沒給是自己）")
     s = sub.add_parser("listen"); s.add_argument("--once", action="store_true"); s.add_argument("--wait", type=float, default=50)
     s.add_argument("--every", action="store_true", help="每個事件都回（預設只在被 @、任務跟你有關時才回，背景一起帶上）")
     s = sub.add_parser("hook", help="給 Claude／Codex 的 hook 用：stdin 讀 hook 的 JSON，有房間訊息就注入")
@@ -1454,6 +1522,11 @@ def main(argv=None):
     if a.cmd in ("off", "on"):
         target = agent_of(a.target) if a.target else actor
         return show(call("POST", "/api/off", actor, session=target, on=a.cmd == "off", reason=getattr(a, "reason", "")))
+    if a.cmd == "wait-turn":
+        target = agent_of(a.target) if a.target else actor
+        got = call("POST", "/api/wait_turn", actor, session=target, on=a.state == "on")
+        return print(f"{got.get('name', target)}：" + ("等這一輪做完再收（做事途中不插話）" if a.state == "on"
+                                                       else "做事途中就送進去（預設）"))
     if a.cmd == "dnd":
         return show(call("POST", "/api/dnd", actor, session=a.target or actor, on=a.state == "on"))
     if a.cmd == "listen":

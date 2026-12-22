@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>房間</title>
+<title>Agent Rooms</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <!-- App（PWA）：加到主畫面後用 App 樣式開；路徑都是相對的，換網址或 https 入口照樣找得到 -->
@@ -29,6 +29,8 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #top { position: fixed; top: 0; left: 0; right: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 0 14px; background: rgba(14, 17, 22, 0.9); border-bottom: 1px solid var(--line); z-index: 20; }
 #top .title { font-weight: 600; letter-spacing: 1px; }
+#top #deskSettings { margin-left: auto; }
+#top #deskSettings + .hint { margin-left: 0; }
 #top .hint { color: var(--dim); font-size: 12px; margin-left: auto; cursor: pointer; border: 1px solid var(--line); background: none; padding: 0;
   border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; }
 #outfix { display: flex; align-items: center; gap: 8px; flex: none; min-height: 28px; }
@@ -147,12 +149,17 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .room-label { fill: var(--text); font-size: 14px; font-weight: 600; cursor: grab; user-select: none; }
 .room-sub { fill: var(--dim); font-size: 11px; user-select: none; }
 .room-note { fill: var(--warn); font-size: 11px; cursor: pointer; user-select: none; }
-.win .notes { border-bottom: 1px solid var(--line); padding: 6px 10px; max-height: 38%; overflow: auto; background: rgba(240,183,47,0.05); }
+.win .notes { border-bottom: 1px solid var(--line); padding: 6px 10px; max-height: 40%; overflow: auto; background: rgba(240,183,47,0.05); }
 .win .notes .nh { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; color: var(--warn); }
+.win .notes .nh.fold { cursor: pointer; }
+.win .notes .nh .fold-hint { color: var(--dim); font-size: 11px; }
+.win .notes.shut { padding-top: 3px; padding-bottom: 3px; }
+.win .notes.shut .nh { margin-bottom: 0; }
 .win .notes .nh button { margin-left: auto; font-size: 11px; padding: 1px 8px; }
 .win .notes .nr { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
 .win .notes .nr .k { flex: none; color: var(--warn); border: 1px solid rgba(240,183,47,0.5); border-radius: 8px; padding: 0 6px; font-size: 11px; }
-.win .notes .nr .x { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .notes .nr .x { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; cursor: pointer; }
+.win .notes .nr .x.open { display: block; -webkit-line-clamp: unset; }
 .win .notes .nr .when { flex: none; color: var(--dim); font-size: 11px; }
 .win .notes .nr button { flex: none; font-size: 11px; padding: 1px 8px; }
 .room-tool { font-size: 11px; cursor: pointer; user-select: none; }
@@ -490,6 +497,10 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #suggest div.on, #suggest div:hover { background: var(--panel2); color: var(--accent); }
 #toast { pointer-events: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
   padding: 6px 12px; border-radius: 8px; z-index: 60; display: none; }
+#linkbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 104px; width: max-content; max-width: min(640px, calc(100vw - 16px));
+  box-sizing: border-box; background: #4a2a12; color: #ffd8a8; border: 1px solid #c77a2e; border-radius: 8px; padding: 6px 12px;
+  z-index: 55; display: none; font-size: 13px; line-height: 1.4; pointer-events: none; }
+#linkbar.on { display: block; }
 #roomSettings { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
 :is(.mobilePanel, #mobileRooms) .line { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 :is(.mobilePanel, #mobileRooms) .line > span { flex: 1; min-width: 0; }
@@ -500,6 +511,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .mobilePanel button:disabled { opacity: .45; cursor: not-allowed; }
 #roombar.deskActions { flex-wrap: wrap; max-width: min(620px, 100vw - 16px); }
 #roombar.deskActions button { white-space: nowrap; }
+.mobilePanel button[aria-pressed=true] { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+.mobilePanel input[type=number] { width: 7.5em; flex: none; }
 .mobile { display: none; }
 @media (max-width: 700px), (max-height: 32rem) and (pointer: coarse) {
   :root {
@@ -508,6 +521,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
     --above-bar: calc(var(--mobile-keyboard-inset, 0px) + var(--mobile-dock-height, 96px));
   }
   .mobile { display: block; }
+  .deskonly { display: none !important; }
   #stage, #help, #top .title, .win .rz, .win .wform { display: none !important; }
   #stage, #deskFloat, .gchip, .tool-ball { -webkit-touch-callout: none; }
   #stage .dot-label, #deskFloat .dot-label { pointer-events: auto; }
@@ -579,7 +593,6 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   body.mobileMap.mobilePageOpen #mobileRooms { background: var(--bg); z-index: 15; }
   #mobileTools { grid-area: 2 / 4; }
   #mobileSettings { grid-area: 1 / 6; }
-  .mobilePanel button[aria-pressed=true] { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
   .mobilePanel [data-bar] { min-width: 60px; min-height: 40px; }
   .targetList { display: grid; gap: 6px; }
   .targetList button { min-height: 40px; text-align: left; }
@@ -643,7 +656,6 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .notes { min-height: 0; }
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
-  .win .notes .nr .x { white-space: normal; overflow-wrap: anywhere; }
   .win .notes button { min-height: 30px; }
   /* 收件人置中，兩側按鈕共用尺寸。輸入多行時兩顆都對齊底邊。 */
   #bar { height: auto; bottom: var(--mobile-keyboard-inset, 0px); display: grid; grid-template-columns: 46px minmax(0, 1fr) 46px;
@@ -674,6 +686,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   #attach { z-index: 35; flex-wrap: nowrap; }
   #attach .chip { flex: none; }
   #suggest div { padding: 9px 10px; overflow-wrap: anywhere; }
+  #linkbar { bottom: calc(var(--above-bar) + 6px); font-size: 12px; padding: 5px 10px; }
   #toast { top: calc(var(--visible-top) + 6px); bottom: auto; max-width: calc(100vw - 16px); overflow: hidden;
     max-height: max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 12px); }
   /* 有自己編輯欄的面板獨佔可見區，避免兩個輸入框同時出現。 */
@@ -743,6 +756,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   <button id="hiddenRooms" title="隱藏的房間：不畫在圖上的房。上面是照常運作的，下面是暫停的（訊息照記、不叫醒人）">隱藏的房間</button>
   <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
+  <button id="deskSettings" class="deskonly" aria-haspopup="dialog" title="設定">設定</button>
   <button class="hint" id="help" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</button>
 </div>
 <div class="mobile" id="mobileRooms"></div>
@@ -767,6 +781,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 </div>
 <div id="suggest"></div>
 <div id="attach"></div>
+<div id="linkbar" role="alert"></div>
 <div id="toast"></div>
 
 <script>
@@ -982,6 +997,32 @@ function setupView() {
 // ── 跟核心講話 ───────────────────────────────────
 // 只沿用同一個入口、身分和總覽。舊核心沒有 ETag 時比對完整本文。
 let overviewCache, paintedOverview, paintedKey;
+// 連不到核心（網路錯誤或逾時；收到任何 HTTP 回應都算連得到）：顯示固定提示，連上後自動消失並重抓。
+const link = { down: false, probe: null };
+const LINK_TIMEOUT = 10000, LINK_RETRY = 5000;
+function linkText(host = location.hostname) {
+  return ["127.0.0.1", "localhost", "[::1]"].includes(host)
+    ? "連不到房間核心：核心可能沒在跑"
+    : "連不到房間的電腦：手機的 Tailscale 可能沒開，或電腦關機、斷網";
+}
+function setLink(up) {
+  if (up === !link.down) return;
+  link.down = !up;
+  const bar = $("linkbar");
+  if (bar) { bar.textContent = up ? "" : linkText(); bar.classList.toggle("on", !up); }
+  clearInterval(link.probe); link.probe = null;
+  if (up) { overviewCache = undefined; refresh(); return; }   // 總覽與開著的對話紀錄由 refresh 補抓
+  link.probe = setInterval(probeLink, LINK_RETRY);
+}
+async function probeLink() {
+  if (!link.down) return;
+  try {
+    await fetch("/api/overview", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
+    setLink(true);
+  } catch { /* 還連不到，下一輪再試 */ }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && link.down) probeLink(); });
+addEventListener("online", () => { if (link.down) probeLink(); });
 const bearerHeaders = (key = store.get("key", "")) => key ? { Authorization: "Bearer " + key } : {};
 async function api(method, path, params = {}) {
   const key = store.get("key", "");
@@ -994,7 +1035,11 @@ async function api(method, path, params = {}) {
   const overview = method === "GET" && path === "/api/overview";
   const cached = overview && overviewCache?.url === url && overviewCache.key === key && overviewCache.value === S.ov ? overviewCache : null;
   if (cached?.tag) headers["If-None-Match"] = cached.tag;
-  const resp = await fetch(url, { method, headers, body, cache: overview ? "no-store" : "default" });
+  let resp;
+  try { resp = await fetch(url, { method, headers, body, cache: overview ? "no-store" : "default",
+    signal: method === "GET" ? AbortSignal.timeout(LINK_TIMEOUT) : undefined }); }
+  catch (e) { setLink(false); throw new Error("連不到核心"); }
+  setLink(true);
   if (resp.status === 401) {
     if (!(await askKey(!!key))) throw new Error("沒有鑰匙，連不進這個入口");
     return api(method, path, params);
@@ -2055,6 +2100,7 @@ function winForm(roomId) {
   box.addEventListener("pointerdown", e => e.stopPropagation());        // 視窗本身可以拖，點輸入框不要變成拖
   return el("div", { class: "wform" }, box, el("button", { text: "送出", on: { click: go } }));
 }
+const NOTES_FOLD = 3;   // 待處理超過這個數就先收成一行
 const NOTE_KIND = { delivery: "送不到", mention: "@你", paused: "暫停", review: "待驗收" };
 function noteText(r) {
   return Object.entries(r.lit_kinds || {}).map(([k, n]) => `${NOTE_KIND[k] || k} ${n}`).join("・");
@@ -2069,12 +2115,20 @@ async function fillNotes(roomId) {
   if (!mine.length) return;
   const close = ids => Promise.all(ids.map(id => api("POST", `/api/threads/${id}/close`, { note: "使用者看過了" })))
     .then(() => fillNotes(roomId)).then(() => refresh());
-  w.notes.append(el("div", { class: "nh" }, el("b", { text: `待處理 ${mine.length}` }),
+  // 三層：超過三則先收成一行「待處理 N 則」→ 點開列清單（每則兩行、區塊有高度上限）→ 點某則看全文
+  const fold = mine.length > NOTES_FOLD, shut = fold && !w.notesOpen;
+  w.notesExp = new Set([...(w.notesExp || [])].filter(id => mine.some(t => t.id === id)));
+  w.notes.classList.toggle("shut", shut);
+  w.notes.append(el("div", { class: "nh" + (fold ? " fold" : ""), "data-notesfold": fold ? (shut ? "shut" : "open") : "",
+      on: fold ? { click: e => { if (e.target.closest("button")) return; w.notesOpen = !w.notesOpen; fillNotes(roomId); } } : {} },
+    el("b", { text: shut ? `待處理 ${mine.length} 則` : `待處理 ${mine.length}` }),
+    fold ? el("span", { class: "fold-hint", text: shut ? "點開" : "收起" }) : null,
     el("button", { text: "全部知道了", on: { click: () => close(mine.map(t => t.id)) } })));
   for (const t of mine)
     w.notes.append(el("div", { class: "nr" },
       el("span", { class: "k", text: NOTE_KIND[t.kind] || t.kind }),
-      el("span", { class: "x", text: String(t.text || "").replace(/\s+/g, " ") }),
+      el("span", { class: "x" + (w.notesExp.has(t.id) ? " open" : ""), title: "點一下展開／收回", text: String(t.text || "").replace(/\s+/g, " "),
+        on: { click: e => { const o = e.currentTarget.classList.toggle("open"); o ? w.notesExp.add(t.id) : w.notesExp.delete(t.id); } } }),
       el("span", { class: "when", text: when(t.updated || t.opened) }),
       el("button", { text: "知道了", on: { click: () => close([t.id]) } })));
 }
@@ -2987,6 +3041,16 @@ function goneMenu(gone, room, x, y) {
   document.body.append(layer, pop);
   pushLayer(() => { pop.remove(); layer.remove(); });
 }
+// 按成員的「等這一輪做完再收」：開了就不在它做事途中插話，那一輪結束再送（Claude、Codex 成員才有）
+function waitTurnBtn(m, a) {
+  if (!["claude", "codex"].includes(a.kind || m.kind)) return null;
+  const on = !!(m.wait_turn ?? a.wait_turn);
+  return el("button", { "data-wait-turn": on ? "1" : "0", text: `等這一輪做完再收：${on ? "開" : "關"}`,
+    title: on ? "現在：它做事途中不插話，那一輪結束才把房間訊息送進去。按一下改回做事途中就送"
+              : "現在：它做事途中房間訊息就送進去。按一下改成等那一輪做完再送",
+    on: { click: () => { closeTop(); act(api("POST", "/api/wait_turn", { session: m.session, on: on ? 0 : 1 }),
+      on ? `${m.name}：做事途中就送進去` : `${m.name}：等這一輪做完再收`); } } });
+}
 function dotMenu(m, room, x, y) {
   const a = agentBy(m.session) || m;
   const [state] = stateOf(m);
@@ -3003,6 +3067,7 @@ function dotMenu(m, room, x, y) {
       m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
             : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
       el("button", { text: m.dnd ? "取消勿擾" : "勿擾", on: { click: () => { closeTop(); act(api("POST", "/api/dnd", { session: m.session, on: m.dnd ? 0 : 1 }), "改好了"); } } }),
+      waitTurnBtn(m, a),
       S.local && S.local.acc ? el("button", { "data-acc": m.session, text: "acc" + (S.badges[m.session] ? `（${S.badges[m.session]}）` : ""),
         on: { click: () => { closeTop(); accPanel(m); } } }) : null));
   pop.id = "memberMenu";
@@ -4211,21 +4276,63 @@ function showMobileTools(show) {
 }
 let compactBar = store.get("compactBar", false);
 bindTouchClick($("mobileSettings"));
-$("mobileSettings").onclick = () => {
+$("mobileSettings").onclick = () => openSettings();
+$("deskSettings").onclick = () => openSettings();
+function openSettings() {
+  const phone = mobileLayout();
   const was = compactBar;
   const box = mobilePanel("設定", () => {
-    if (S.mode && was !== compactBar) { syncMobileDockOffset(); S.floatAt = null; render(); }
+    if (phone && S.mode && was !== compactBar) { syncMobileDockOffset(); S.floatAt = null; render(); }
   });
   box.parentElement.classList.add("topForm");
-  const modes = ["完整", "一排"].map((text, i) => el("button", { text, "data-bar": i ? "compact" : "full",
-    on: { click: () => { compactBar = !!i; store.set("compactBar", compactBar); update(); placeRoombar(); } } }));
-  function update() {
-    modes.forEach((btn, i) => btn.setAttribute("aria-pressed", String(compactBar === !!i)));
+  if (phone) {                         // 職位按鈕列只有手機有（電腦的按鈕列不分一排或完整）
+    const modes = ["完整", "一排"].map((text, i) => el("button", { text, "data-bar": i ? "compact" : "full",
+      on: { click: () => { compactBar = !!i; store.set("compactBar", compactBar); update(); placeRoombar(); } } }));
+    function update() {
+      modes.forEach((btn, i) => btn.setAttribute("aria-pressed", String(compactBar === !!i)));
+    }
+    update();
+    box.append(el("div", { class: "line" },
+      el("span", {}, document.createTextNode("職位按鈕列"), el("small", { text: "選一排可左右滑動" })), ...modes));
   }
-  update();
-  box.append(el("div", { class: "line" },
-    el("span", {}, document.createTextNode("職位按鈕列"), el("small", { text: "選一排可左右滑動" })), ...modes));
-};
+  contextSettings(box);
+}
+// 成員上下文怎麼算：存在核心（使用者層級），手機和電腦打開的是同一份
+function contextSettings(box) {
+  const cur = (S.ov && S.ov.settings && S.ov.settings.context) || {};
+  let mode = cur.mode || "auto";
+  const modes = [["auto", "自動"], ["fixed", "固定分母"]].map(([key, text]) => el("button", { text, "data-ctxmode": key,
+    on: { click: () => { mode = key; sync(); } } }));
+  const win = el("input", { type: "number", inputmode: "numeric", min: "10000", step: "10000", "data-ctxwindow": 1,
+    placeholder: "例如 200000", value: cur.window || "" });
+  const warn = el("input", { type: "number", inputmode: "numeric", min: "1", max: "100", "data-ctxwarn": 1,
+    placeholder: "預設 70", value: cur.warn || "" });
+  const msg = el("small", { "data-ctxmsg": 1, text: "" });
+  const winLine = el("div", { class: "line", "data-ctxwinline": 1 },
+    el("span", {}, document.createTextNode("固定分母（token）"), el("small", { text: "例如 200000＝20 萬" })), win);
+  function sync() {
+    modes.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.ctxmode === mode)));
+    winLine.style.display = mode === "fixed" ? "" : "none";
+  }
+  sync();
+  const save = el("button", { text: "儲存", "data-ctxsave": 1, on: { click: async () => {
+    const body = { mode, warn: warn.value ? Number(warn.value) : null };
+    if (mode === "fixed") body.window = Number(win.value) || null;
+    try {
+      const got = await api("POST", "/api/settings/context", { settings: body });
+      if (S.ov) (S.ov.settings = S.ov.settings || {}).context = got;
+      msg.textContent = "已儲存";
+    } catch (err) { msg.textContent = "沒存成：" + err.message; }
+  } } });
+  box.append(el("h4", { text: "成員上下文", style: "margin:14px 0 4px" }),
+    el("div", { class: "line" },
+      el("span", {}, document.createTextNode("上下文怎麼算"),
+        el("small", { text: "自動：照成員帳號 settings.json 的 autoCompactWindow；沒有就看模型名有沒有 [1m]（100 萬）；都沒有用 20 萬（Claude Code 沒設時自己的視窗會在 40 萬和 100 萬之間變，所以不猜）。固定分母：不管帳號，一律拿你填的數字當分母。" })), ...modes),
+    winLine,
+    el("div", { class: "line" },
+      el("span", {}, document.createTextNode("用到幾 % 提醒負責人換人"), el("small", { text: "留空＝預設 70（或轉送程式環境變數）" })), warn),
+    el("div", { class: "line" }, el("span", {}, msg), save));
+}
 function drawTools() {
   if (mobileLayout() && (!document.body.classList.contains("showTools") || S.dragging)) return;
   const dock = $("tooldock");
@@ -5380,7 +5487,7 @@ async function refreshOverview() {
     offerCleanup();
     // 對話有獨立的分頁游標，304 時也要補漏、重試。
     await Promise.all(Object.keys(S.wins).map(refreshWin));
-  } catch (e) { toast("連不上核心：" + e.message); }
+  } catch (e) { if (!link.down) toast("連不上核心：" + e.message); }
 }
 function startOverviewUpdates() {
   let request, retry, polling, streamReady;

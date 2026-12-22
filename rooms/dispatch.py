@@ -470,6 +470,7 @@ class Worker(threading.Thread):
         self.reported = None      # 這一批送不到已經通知過了（重試時不再洗版）
         self.headless = None      # 負責人或使用者要他沒開視窗也做事（room on／room spawn）
         self.held = None          # 這一批已經記過「等使用者那一輪」了
+        self.wait_turn = False    # 成員設了「等這一輪做完再收」：正在跑時不 turn/steer
         self.user_seen = last_seen(session)   # 已經回報過的使用者最後一次在這個對話講話的時間
 
     def note(self, action, detail, light=False, notify=(), rooms=()):
@@ -513,6 +514,7 @@ class Worker(threading.Thread):
                     continue
                 room_id, events = got["room_id"], got["events"]
                 self.headless = got.get("headless")
+                self.wait_turn = bool(got.get("wait_turn"))
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
                 if len(self.sent) >= CAP_PER_HOUR:
                     if held != ("cap", events[-1]["seq"]):
@@ -586,6 +588,13 @@ class Worker(threading.Thread):
             if self.held != ("readonly", events[-1]["seq"]):
                 self.note("delayed", "職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送")
                 self.held = ("readonly", events[-1]["seq"])
+            time.sleep(BACKOFF["user_turn"])
+            return
+        if status == "active" and self.wait_turn:
+            # 成員設了「等這一輪做完再收」：不插話（turn/steer），等它跑完用新的一輪（turn/start）送
+            if self.held != ("wait_turn", events[-1]["seq"]):
+                self.note("delayed", "這個成員設了等這一輪做完再收：不插進正在跑的那一輪，等它跑完再送")
+                self.held = ("wait_turn", events[-1]["seq"])
             time.sleep(BACKOFF["user_turn"])
             return
         if status == "active":
@@ -864,7 +873,8 @@ def claude_home_for(session, live=None, owner=None, paths=None):
 
 
 def claude_transcript(session):
-    """這台機器上（不是 Windows 桌面版）的對話紀錄：回傳 (紀錄路徑, 工作資料夾, 權限模式, 帳號資料夾)；找不到回 None。
+    """這台機器上（不是 Windows 桌面版）的對話紀錄：回傳 (紀錄路徑, 工作資料夾, 權限模式, 帳號資料夾, 紀錄裡的權限模式)；
+    找不到回 None。權限模式＝帳號資料夾那個帳號設定的預設，沒設才用紀錄裡最後一次的。
     每個帳號都找：額度用完換帳號開的視窗，紀錄在另一個帳號底下；兩邊都有就取最近寫過的那份。"""
     where = claude_transcript_path(session)
     if not where:
@@ -890,7 +900,8 @@ def claude_transcript(session):
     home = claude_home_for(session, owner=owner) or home
     # 使用者在設定裡定了預設權限模式，就照設定：對話紀錄裡的模式只是它上次被開成什麼，
     # 照紀錄會把使用者後來改的預設蓋掉（2026-12-07：預設改 bypass 了，接回的視窗還是 auto）
-    return found[0], cwd or os.path.expanduser("~"), configured_mode(home) or mode, home
+    # 最後一個是紀錄裡的模式：選另一個帳號開時，權限模式要照那個帳號的設定（configured_mode(那個帳號) or 它）重算
+    return found[0], cwd or os.path.expanduser("~"), configured_mode(home) or mode, home, mode
 
 
 def configured_mode(home):
@@ -987,6 +998,9 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     found = claude_transcript_path(session)
     remote = prepare_resume(found[0], home or CLAUDE_HOME, session)["remote_control"] if found else False
     remember_claude_home(session, home or CLAUDE_HOME)
+    if prompt:
+        from rooms.cli import mark_woke
+        mark_woke(session)          # 送進去的這句也會更新 acc 的 last_seen：記下來，插話判斷才不會當成使用者打字
     script = os.path.join(state, f"reopen-{session}.sh")
     args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
         + (["--remote-control"] if remote else []) + ([prompt] if prompt else [])
@@ -1616,8 +1630,44 @@ def own_objective(session):
     return ""
 
 
-CONTEXT_WARN = int(os.environ.get("ROOMS_CONTEXT_WARN", "70") or 70)   # 成員上下文用到幾 % 就提醒主持換人
-CLAUDE_CONTEXT = int(os.environ.get("ROOMS_CLAUDE_CONTEXT", "200000") or 200000)
+def _env_int(name, default=None):
+    try:
+        return int(os.environ.get(name, "") or default)
+    except (TypeError, ValueError):
+        return default
+
+
+CONTEXT_WARN = _env_int("ROOMS_CONTEXT_WARN", 70)        # 核心沒設「幾 % 提醒」時的預設
+CLAUDE_CONTEXT = _env_int("ROOMS_CLAUDE_CONTEXT")        # 設了＝核心沒設「怎麼算」時當固定分母；沒設＝自動
+DEFAULT_WINDOW = 200_000
+def context_config(stored=None):
+    """核心存的「上下文怎麼算」（使用者層級，手機和電腦共用）加上環境變數的預設 → {mode, window, warn}。"""
+    stored = stored or {}
+    mode = stored.get("mode") or ("fixed" if CLAUDE_CONTEXT else "auto")
+    window = stored.get("window") or CLAUDE_CONTEXT or DEFAULT_WINDOW
+    warn = stored.get("warn") or CONTEXT_WARN
+    return {"mode": mode, "window": int(window), "warn": int(warn)}
+
+
+def account_compact_window(home):
+    """這個帳號資料夾自己的 settings.json 的 autoCompactWindow；沒有或不是正整數回 None。"""
+    try:
+        with open(os.path.join(home, "settings.json"), encoding="utf-8") as fh:
+            value = json.load(fh).get("autoCompactWindow")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if type(value) is int and value > 0 else None
+
+
+def model_window(model):
+    """只認模型名自己寫明的：帶 [1m] 就是 100 萬。其他型號不猜：Claude Code 沒設 autoCompactWindow 時，
+    同一個版本、同一個型號連跑 /context 也會一次 40 萬、一次 100 萬（2026-12-22 實測），沒有固定的表可以查。"""
+    return 1_000_000 if "[1m]" in (model or "") else None
+
+
+def fmt_tokens(n):
+    from rooms.core import _tokens_wan
+    return _tokens_wan(n)
 
 
 def _tail_rows(path, size=400_000):
@@ -1637,16 +1687,19 @@ def _tail_rows(path, size=400_000):
     return rows
 
 
-def context_used(session, kind):
-    """這個成員最近一次呼叫用掉多少上下文（%）；讀不到回 None。
+def context_usage(session, kind, cfg=None):
+    """這個成員最近一次呼叫用掉多少上下文：{"pct", "used", "window"}；讀不到回 None。
     Codex：rollout 最後一則 token_count 的 last_token_usage.input_tokens／model_context_window。
-    Claude：對話紀錄最後一則回應的輸入（含快取）；視窗預設 20 萬，用量超過就當成 100 萬的。"""
+    Claude：對話紀錄最後一則回應的輸入（含快取）。分母：設成固定就用固定的；自動就依序取
+    帳號資料夾 settings.json 的 autoCompactWindow → 模型名帶 [1m]（100 萬）→ 20 萬（用量已超過就至少當成 100 萬）。"""
+    cfg = cfg or context_config()
     if kind == "codex":
         found = glob.glob(os.path.join(WSL_SESSIONS, "*", "*", "*", f"*{session}*.jsonl"))
         for row in reversed(_tail_rows(found[0]) if found else []):
             info = (row.get("payload") or {}).get("info") if (row.get("payload") or {}).get("type") == "token_count" else None
             if info and info.get("model_context_window") and info.get("last_token_usage"):
-                return 100 * info["last_token_usage"]["input_tokens"] / info["model_context_window"]
+                used, window = info["last_token_usage"]["input_tokens"], info["model_context_window"]
+                return {"pct": 100 * used / window, "used": used, "window": window}
         return None
     found = claude_transcript_path(session)
     for row in reversed(_tail_rows(found[0]) if found else []):
@@ -1654,27 +1707,48 @@ def context_used(session, kind):
         usage = msg.get("usage") if row.get("type") == "assistant" and msg.get("model") != "<synthetic>" else None   # 額度用完那種假回應不算
         if usage:
             used = usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
-            window = CLAUDE_CONTEXT if used <= CLAUDE_CONTEXT else 1_000_000
-            return 100 * used / window
+            if cfg["mode"] == "fixed":
+                window = cfg["window"]
+            else:
+                window = (account_compact_window(found[1]) or model_window(msg.get("model")) or DEFAULT_WINDOW)
+                if used > window:
+                    window = max(window, 1_000_000)
+            return {"pct": 100 * used / window, "used": used, "window": window}
     return None
 
 
+def context_used(session, kind, cfg=None):
+    """context_usage 的百分比（讀不到回 None）。"""
+    got = context_usage(session, kind, cfg)
+    return got["pct"] if got else None
+
+
+def context_scan():
+    """量一遍房間開的成員，用到提醒門檻就請核心提醒他房間的負責人（核心那邊每個成員只提醒一次）。"""
+    members = {Path(f).stem: "codex" for f in glob.glob(os.path.join(CODEX_MEMBERS, "*.json"))}
+    members.update({Path(f).stem: "claude" for f in glob.glob(os.path.join(CLAUDE_MEMBERS, "*.json"))
+                    if Path(f).stem != "quota"})
+    try:
+        cfg = context_config(call("GET", "/api/settings/context"))
+    except (Refused, RuntimeError):        # 核心還沒有這個設定（舊版）就用環境變數的預設
+        cfg = context_config()
+    for a in call("GET", "/api/overview")["agents"]:
+        kind = members.get(a["session"])
+        if not kind or not a.get("room_id") or a.get("off"):
+            continue
+        use = context_usage(a["session"], kind, cfg)
+        if use is not None and use["pct"] >= cfg["warn"]:
+            got = call("POST", "/api/context_alert", session=a["session"], percent=round(use["pct"]),
+                       used=use["used"], window=use["window"], mode=cfg["mode"], warn=cfg["warn"])
+            if got:
+                log(a["session"], "上下文快滿，提醒負責人換人", f"{use['pct']:.0f}%（{fmt_tokens(use['used'])}／{fmt_tokens(use['window'])}）")
+
+
 def context_loop():
-    """房間開的成員（背景跑的）上下文快滿時，提醒他房間的負責人開新成員接著做（核心那邊每個成員只提醒一次）。"""
+    """房間開的成員（背景跑的）上下文快滿時，提醒他房間的負責人開新成員接著做。"""
     while True:
         try:
-            members = {Path(f).stem: "codex" for f in glob.glob(os.path.join(CODEX_MEMBERS, "*.json"))}
-            members.update({Path(f).stem: "claude" for f in glob.glob(os.path.join(CLAUDE_MEMBERS, "*.json"))
-                            if Path(f).stem != "quota"})
-            for a in call("GET", "/api/overview")["agents"]:
-                kind = members.get(a["session"])
-                if not kind or not a.get("room_id") or a.get("off"):
-                    continue
-                pct = context_used(a["session"], kind)
-                if pct is not None and pct >= CONTEXT_WARN:
-                    got = call("POST", "/api/context_alert", session=a["session"], percent=round(pct))
-                    if got:
-                        log(a["session"], "上下文快滿，提醒負責人換人", f"{pct:.0f}%")
+            context_scan()
         except Exception as error:
             log("context", "量上下文時出錯", error)
         time.sleep(120)

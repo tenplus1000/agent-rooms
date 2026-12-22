@@ -455,10 +455,19 @@ def _unlink(line, changes):
 
 def forget_links(bridges, home, log=print, name=""):
     """要開的帳號設定裡記著這段對話的 RC 連線（remoteControlChosenLinks、replBridgePlaceholders）就拿掉：
-    記著的話，Claude Code 不帶 --remote-control 也會自己接回那條連線。"""
+    記著的話，Claude Code 不帶 --remote-control 也會自己接回那條連線。
+    remoteControlChosenLinks 舊版是單獨的 cse_ id，2.1.355 起是「cse_… <對話 session id>」一個字串：
+    前面那段比紀錄裡的 bridge id，後面那段比這段對話的 session id（紀錄裡的 bridge 行換帳號時已經拿掉過，只能靠它）。
+    主帳號有兩個可能的設定檔，每個都檢查：第一個沒記著不代表第二個也沒有。"""
     ids = set(bridges)
-    if not ids:
+    session = name[:-len(".jsonl")] if name.endswith(".jsonl") else ""
+    if not ids and not session:
         return
+
+    def ours(link):
+        parts = str(link).split()
+        return bool(parts) and (parts[0] in ids or (bool(session) and len(parts) > 1 and parts[1] == session))
+
     places = [os.path.join(home.rstrip("/"), ".claude.json")]
     if os.path.basename(home.rstrip("/")) == ".claude":
         places.append(os.path.join(os.path.dirname(home.rstrip("/")), ".claude.json"))
@@ -472,17 +481,19 @@ def forget_links(bridges, home, log=print, name=""):
             continue
         links = data.get("remoteControlChosenLinks") or []
         held = data.get("replBridgePlaceholders") or {}
-        if not (ids & set(links) or ids & set(held)):
-            return
-        data["remoteControlChosenLinks"] = [x for x in links if x not in ids]
-        data["replBridgePlaceholders"] = {k: v for k, v in held.items() if k not in ids}
+        gone = [x for x in links if ours(x)]
+        dropped = ids | {x.split()[0] for x in gone if str(x).split()}       # 那條連線的占位也一起拿掉
+        if not gone and not (dropped & set(held)):
+            continue
+        data["remoteControlChosenLinks"] = [x for x in links if not ours(x)]
+        data["replBridgePlaceholders"] = {k: v for k, v in held.items() if k not in dropped}
         tmp = conf + ".rooms.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.chmod(tmp, os.stat(conf).st_mode & 0o777)
         os.replace(tmp, conf)
-        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", name, sorted(ids))
-        return
+        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", name, conf,
+            sorted({str(x).split()[0] for x in gone} | (dropped & set(held))))
 
 
 def claim(path, home, homes=None):

@@ -592,6 +592,36 @@ def check_gallery(mobile):
     js(f"closeWin('{gallery_room}')"); settle()
 
 
+def check_context_panel(mobile):
+    """設定面板已經打開：成員上下文那段在畫面內、能存到核心；按鈕列那項只有手機有。"""
+    device = "手機" if mobile else "電腦"
+    box = ".mobilePanel"
+    check(f"{device}：設定面板有成員上下文（怎麼算、固定分母、提醒門檻、儲存）且都在畫面內",
+          visible(f"{box} [data-ctxmode=auto]") and visible(f"{box} [data-ctxwarn]") and visible(f"{box} [data-ctxsave]")
+          and not visible(f"{box} [data-ctxwindow]")
+          and js("""[...document.querySelectorAll('.mobilePanel [data-ctxmode], .mobilePanel [data-ctxwarn], .mobilePanel [data-ctxsave]')]
+              .every(n => { const r = n.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })"""))
+    check(f"{device}：職位按鈕列那項{'有' if mobile else '沒有'}", visible(f"{box} [data-bar]") == mobile)
+    press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
+    lit = """(which) => { const bg = k => getComputedStyle(document.querySelector('.mobilePanel [data-ctxmode=' + k + ']')).backgroundColor;
+        const other = which === 'auto' ? 'fixed' : 'auto';
+        return document.querySelector('.mobilePanel [data-ctxmode=' + which + ']').getAttribute('aria-pressed') === 'true'
+            && bg(which) !== bg(other); }"""
+    check(f"{device}：預設選「自動」，自動那顆亮起來、固定分母沒亮", js(f"({lit})('auto')"))
+    press(f"{box} [data-ctxmode=fixed]")
+    check(f"{device}：選了固定分母，固定分母那顆亮起來、自動沒亮", js(f"({lit})('fixed')"))
+    check(f"{device}：選固定分母才出現分母欄", visible(f"{box} [data-ctxwindow]"))
+    js("""(() => { const set = (sel, v) => { const n = document.querySelector(sel); n.value = v; n.dispatchEvent(new Event('input', {bubbles: true})); };
+        set('.mobilePanel [data-ctxwindow]', '200000'); set('.mobilePanel [data-ctxwarn]', '65'); })()""")
+    shot(f"{device}設定面板")
+    press(f"{box} [data-ctxsave]")
+    until("document.querySelector('.mobilePanel [data-ctxmsg]').textContent === '已儲存'")
+    saved = call("GET", "/api/settings/context")
+    check(f"{device}：儲存後核心有這份設定", saved == {"mode": "fixed", "window": 200000, "warn": 65})
+    call("POST", "/api/settings/context", settings=None)
+    js("(S.ov.settings = S.ov.settings || {}).context = {}")
+
+
 def check_hidden_actions(hidden):
     row = f'[data-hidden-room="{hidden}"]'
     for paused, first, second in ((False, "暫停", "顯示"), (True, "啟用", "啟用並顯示")):
@@ -615,6 +645,50 @@ def check_hidden_actions(hidden):
         tap(".hid-acts > span:last-of-type > button:first-child"); sync()
         state = call("GET", f"/api/rooms/{hidden}")
         check(f"手機：點「{first}」只切換暫停狀態，房間仍隱藏", state.get("hidden") and bool(state.get("paused")) != paused)
+
+
+def check_notes_clamp(label, room):
+    # 待處理三層：超過三則先收成一行 → 點開列清單（每則兩行、區塊不超過視窗 40%、可捲）→ 點某則看全文
+    long_text = "很長的待處理訊息 " * 60
+    W = f"S.wins['{room}']"
+    def feed(n):
+        # 暫時讓這間房的提醒清單回 n 則很長的 @你，同時記下「知道了」送出的關閉請求
+        js(f"""(() => {{ if (!window.__realApi) window.__realApi = api; window.__closed = [];
+            window.api = async (m, p, b) => {{
+                if (m === 'GET' && p === '/api/rooms/{room}/threads') return Array.from({{length: {n}}}, (_, i) => ({{id: 'fake' + i, whose: S.ov.user.id, kind: 'mention', text: {long_text!r}, updated: Date.now() / 1000}}));
+                if (m === 'POST' && p.endsWith('/close')) {{ window.__closed.push(p); return {{}}; }}
+                return window.__realApi(m, p, b); }};
+            delete {W}.notesOpen; {W}.notesExp = new Set(); fillNotes('{room}'); }})()""")
+        settle(0.5)
+    rows = lambda: js(f"{W}.notes.querySelectorAll('.nr').length")
+    state = lambda: js(f"{W}.notes.querySelector('[data-notesfold]').dataset.notesfold")
+    lines = lambda: js(f"(() => {{ const x = {W}.notes.querySelector('.nr .x'); return Math.round(x.getBoundingClientRect().height / parseFloat(getComputedStyle(x).lineHeight)); }})()")
+    cap = lambda: js(f"(() => {{ const w = {W}; return w.notes.getBoundingClientRect().height <= w.el.getBoundingClientRect().height * 0.401; }})()")
+    feed(3)
+    check(f"{label}：剛好三則：不收成一行、三則都列、每則兩行", state() == "" and rows() == 3 and lines() == 2)
+    feed(4)
+    check(f"{label}：四則：預設收成一行「待處理 4 則」、不列任何一則", state() == "shut" and rows() == 0
+          and "待處理 4 則" in js(f"{W}.notes.querySelector('.nh').textContent")
+          and js(f"{W}.notes.getBoundingClientRect().height") < 60)
+    feed(14)
+    check(f"{label}：十四則也只佔一行", state() == "shut" and rows() == 0 and js(f"{W}.notes.getBoundingClientRect().height") < 60)
+    shot(f"{label}待處理收成一行")
+    js(f"{W}.notes.querySelector('[data-notesfold]').click()"); settle(0.4)
+    check(f"{label}：點那一行展開清單、每則兩行", state() == "open" and rows() == 14 and lines() == 2)
+    check(f"{label}：清單不超過對話視窗 40%、超過可捲", cap() and js(f"(() => {{ const n = {W}.notes; return n.scrollHeight > n.clientHeight; }})()"))
+    shot(f"{label}待處理清單")
+    js(f"{W}.notes.querySelector('.nr .x').click()"); settle(0.2)
+    check(f"{label}：點某一則展開全文、區塊仍在上限內", lines() > 2 and cap())
+    shot(f"{label}待處理展開一則")
+    js(f"{W}.notes.querySelector('.nr .x').click()"); settle(0.2)
+    check(f"{label}：再點收回兩行", lines() == 2)
+    js(f"{W}.notes.querySelector('.nr .when').click()")
+    check(f"{label}：點時間不展開", lines() == 2)
+    js(f"{W}.notes.querySelector('.nr button').click()"); settle(0.3)
+    check(f"{label}：按知道了只送關閉、不改展開狀態", js("window.__closed.length") == 1 and state() == "open")
+    js(f"{W}.notes.querySelector('[data-notesfold]').click()"); settle(0.4)
+    check(f"{label}：再點那一行收回成一行", state() == "shut" and rows() == 0)
+    js(f"window.api = window.__realApi; delete window.__realApi; fillNotes('{room}')"); settle(0.5)   # 還原成真實的提醒
 
 
 def check_mobile_controls():
@@ -655,8 +729,9 @@ def check_mobile_controls():
         js("fitMobileMap()"); settle()
         tap("#mobileSettings")
         shot("手機設定面板")
-        check("手機：設定只有職位按鈕列，預設完整", visible('[data-bar="full"][aria-pressed="true"]')
+        check("手機：設定有職位按鈕列（預設完整）和成員上下文", visible('[data-bar="full"][aria-pressed="true"]')
               and not visible(".mobilePanel #mobileTools"))
+        check_context_panel(True)
         tap('[data-bar="compact"]')
         back()
         check("手機：返回關設定", not visible(".mobilePanel") and visible("#mobileSettings"))
@@ -702,7 +777,8 @@ def check_mobile_controls():
         back()
         check("手機：返回從提醒回到房間選取", visible("#roombar") and not visible("#mobileRooms"))
         tap("#mobileSettings")
-        touch_at(30, 250)
+        touch_at(*js("""(() => { const r = document.querySelector('.mobilePanel').getBoundingClientRect();
+            return [Math.max(2, r.left / 2), r.bottom - 20]; })()"""))
         check("手機：點設定面板外關閉", not visible(".mobilePanel"))
         tap("#mobileMenu")
         opened = visible("#quota")
@@ -834,6 +910,10 @@ try:
     check_deadlines(False)
     check_canvas(False)
     check_desk(False)
+    click(*center("#deskSettings")); settle()
+    check_context_panel(False)
+    click(*center(".mobilePanel h3 button")); settle()
+    check("電腦：設定面板關得掉", not visible(".mobilePanel"))
     click(*center('#outside [data-global="m"]')); settle()
     click(*center('#roombar button:first-child')); settle()
     check("電腦：從職位打開對話", visible(".win"))
@@ -921,6 +1001,16 @@ try:
     check("圓點提示寫帳號名", "claude2" in (js("[...document.querySelectorAll('[data-session=\"a3\"] title')].map(t => t.textContent).join(' ')") or ""))
     js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
     check("點成員的面板也寫帳號名", "claude2" in (js("document.querySelector('.pop .name').textContent") or ""))
+    # 按成員的「等這一輪做完再收」：選單裡一顆開關，按了存進核心，再開選單顯示「開」
+    check("成員選單有「等這一輪做完再收：關」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "等這一輪做完再收：關")
+    shot("成員選單等這一輪做完再收")
+    js("document.querySelector('#memberMenu [data-wait-turn]').click()"); settle(1.0)
+    check("按了存進核心", next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a3").get("wait_turn") is True)
+    js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
+    check("再開選單顯示「開」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "等這一輪做完再收：開")
+    js("document.querySelector('#memberMenu [data-wait-turn]').click()"); settle(1.0)
+    check("再按一次改回關", not next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a3").get("wait_turn"))
+    js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
     key("Escape"); settle(0.2)
     # 視窗開著就畫綠（線上）：轉送程式回報哪些對話有視窗，Codex、背景成員不用自己來聽房間
     state = lambda sid: js(f"stateOf(S.ov.rooms.flatMap(r => r.members).find(m => m.session === '{sid}'))[0]")
@@ -1421,6 +1511,8 @@ try:
     rows = js(f"[...S.wins['{ra}'].notes.querySelectorAll('.nr .k')].map(n => n.textContent)")
     check("點那行打開對話、上面列出每一條", rows == ["送不到", "送不到"])
     shot("對話視窗上方的提醒")
+    check_notes_clamp("電腦", ra)
+    sync()
     js(f"[...S.wins['{ra}'].notes.querySelectorAll('.nr button')][0].click()"); sync()
     check("按一條知道了：少一條、圖上跟著變", js(f"S.wins['{ra}'].notes.querySelectorAll('.nr').length") == 1
           and js(f"(document.querySelector('#svg [data-room=\"{ra}\"] .room-note') || {{}}).textContent") == "● 待處理：送不到 1")
@@ -2443,7 +2535,7 @@ try:
     check("手機：成員縮小後仍可點到直徑 40px", has_actions(".pop", "小青", "改名"))
     touch_at(15, 510)
     tap(dot)
-    check("手機：觸控點成員開同一份選單", has_actions(".pop", "小青", "@ 他", "改名", "在做什麼", "勿擾", "標下線", "移房"))
+    check("手機：觸控點成員開同一份選單", has_actions(".pop", "小青", "@ 他", "改名", "在做什麼", "勿擾", "等這一輪做完再收", "標下線", "移房"))
     shot("手機成員選單")
     check("手機：開視窗、換帳號和 acc 入口", visible("#memberMenu .acctarrow") and has_actions("#memberMenu", "開視窗", "acc"))
     check("手機：換帳號選單緊貼箭頭且在畫面內", tap_dropdown("#memberMenu .acctarrow", ".acctmenu"))
@@ -2662,6 +2754,7 @@ try:
     check("手機：對話只有一組輸入和送出、可附檔", visible("#input") and visible("#send") and visible("#clip") and not visible(".win .wform"))
     check("手機：對話輸入列送到打開的房間", js(f"targetInfo().room === '{r1}' && $('targetName').innerText.includes('{r1}')"))
     shot("手機進房")
+    check_notes_clamp("手機", r1)
     check("手機：輸入框佔畫面七成以上寬", js("document.getElementById('input').getBoundingClientRect().width >= innerWidth * 0.7"))
     # 提示（toast）不能壓在任何輸入框上：底下那欄、開著的對話視窗裡那格
     js("toast('送到 專案甲')"); settle(0.2)
@@ -2942,6 +3035,37 @@ try:
     polled_room = f"S.ov.rooms.some(r => r.room_id === {json.dumps(polled)})"
     until(polled_room)
     check("事件串流斷線後以輪詢更新總覽", js(polled_room))
+    # 核心連不到（攔截請求）：固定提示出現、不擋輸入列；恢復後自動消失並重抓總覽與開著的對話（手機 412、電腦 1400 各一）
+    js("""(() => { if (window.__linkWrapped) return; window.__linkWrapped = true; window.__offline = false;
+        const inner = window.fetch;
+        window.fetch = (u, o) => window.__offline && !String(u).includes(":18800")
+            ? Promise.reject(new TypeError("Failed to fetch")) : inner(u, o); })()""")
+    for label, width, height, is_mobile in (("手機", 412, 860, True), ("電腦", 1400, 900, False)):
+        ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=is_mobile); settle(0.8)
+        if not js("!!S.wins[%s]" % json.dumps(r1)):
+            js(f"openWin({json.dumps(r1)})"); until(f"!!S.wins[{json.dumps(r1)}]")
+        banner = "(() => { const b = $('linkbar'), r = b.getBoundingClientRect(); return getComputedStyle(b).display !== 'none' && r.width > 0; })()"
+        check(f"{label}：核心連得到時沒有斷線提示", not js(banner))
+        js("window.__offline = true")
+        until(banner, 14)
+        shot(f"斷線提示-{label}")
+        check(f"{label}：連不到核心時出現固定提示（本機頁面寫核心可能沒在跑）", js(banner) and "核心可能沒在跑" in js("$('linkbar').textContent"))
+        check(f"{label}：從 tailnet 名稱開的頁面提示寫 Tailscale", "Tailscale" in js("linkText('pc.tailnet.ts.net')"))
+        check(f"{label}：提示放得下、不擋輸入列", js("""(() => { const r = $('linkbar').getBoundingClientRect(), b = $('bar').getBoundingClientRect(),
+            i = $('input').getBoundingClientRect(), c = document.elementFromPoint(i.x + i.width / 2, i.y + i.height / 2);
+            return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= b.top && (c === $('input') || $('input').contains(c)); })()"""))
+        time.sleep(6)
+        check(f"{label}：斷線期間提示一直在", js(banner))
+        missed = f"斷線補抓{label}"
+        call("POST", f"/api/rooms/{r1}/post", text=missed, **{"as": "user"})
+        newroom = call("POST", "/api/rooms", name="斷線期間新房" + label)["room_id"]
+        js("window.__offline = false")
+        until(f"!{banner}", 12)
+        check(f"{label}：連上後提示自動消失", not js(banner))
+        until(f"S.ov.rooms.some(r => r.room_id === {json.dumps(newroom)})", 8)
+        check(f"{label}：連上後自動重抓總覽", js(f"S.ov.rooms.some(r => r.room_id === {json.dumps(newroom)})"))
+        until(f"S.wins[{json.dumps(r1)}].el.innerText.includes({json.dumps(missed)})", 8)
+        check(f"{label}：連上後補抓開著的對話紀錄", js(f"S.wins[{json.dumps(r1)}].el.innerText.includes({json.dumps(missed)})"))
     shot("結束")
 finally:
     chrome.terminate(); core.terminate()

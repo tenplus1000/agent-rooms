@@ -428,3 +428,77 @@ class ToolProxyTest(unittest.TestCase):
                 self.action(path, data, 400)
             post.assert_not_called()
             get.assert_not_called()
+
+
+class TwoEntriesTest(unittest.TestCase):
+    """http（tcp 轉發）和 https（tailscale serve）兩個入口：各自一組埠、各自換票，互相不能冒用。"""
+    HTTPS = "https://laptop.test"
+    serve, request, exchange = ToolProxyTest.serve, ToolProxyTest.request, ToolProxyTest.exchange
+
+    def setUp(self):
+        ToolProxyTest.setUp(self)
+        self.secure = self.serve(make_proxy(self.HTTPS, "K1", self.tool.server_port, self.local.server_port,
+                                            offset=100))
+
+    def ticket_for(self, origin, tool="K1"):
+        status, _, body = self.request(self.remote, "/api/tools/ticket", json.dumps({"id": tool}),
+                                       {"Authorization": "Bearer " + self.key, "Origin": origin})
+        self.assertEqual(status, 200)
+        return json.loads(body)["result"]
+
+    def secure_request(self, path, body=None, headers=None):
+        return self.request(self.secure, path, body, {"Host": "laptop.test:18901", **(headers or {})})
+
+    def test_ticket_port_follows_the_page_entry(self):
+        self.assertEqual(self.ticket_for(ROOM)["port"], 18801)
+        self.assertEqual(self.ticket_for(self.HTTPS)["port"], 18901)
+        self.assertEqual(self.ticket_for(self.HTTPS, "K0")["port"], 18900)
+        self.assertEqual(self.ticket_for("")["port"], 18801)       # 沒帶 Origin（不是瀏覽器）照舊給 http 那組
+
+    def test_each_entry_logs_in_on_its_own_ports(self):
+        status, headers, _ = self.exchange(self.ticket_for(ROOM)["ticket"])
+        self.assertEqual(status, 204)
+        self.assertNotIn("Secure", headers["Set-Cookie"])
+        plain = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+        self.assertEqual(self.request(self.proxy, "/api/data", headers=plain)[0], 200)
+
+        status, headers, _ = self.secure_request("/.rooms-ticket", self.ticket_for(self.HTTPS)["ticket"],
+                                                 {"Origin": self.HTTPS})
+        self.assertEqual(status, 204)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], self.HTTPS)
+        cookie = headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith("rooms_tool_K1_100="))
+        self.assertIn("; Secure", cookie)
+        secure = {"Cookie": cookie.split(";")[0]}
+        status, response, _ = self.secure_request("/api/data", headers=secure)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["Content-Security-Policy"], "frame-ancestors " + self.HTTPS)
+
+    def test_entries_cannot_borrow_each_other(self):
+        # 票：http 那組發的票，帶對 https 的 Host／Origin 也換不到；反過來一樣
+        self.assertEqual(self.secure_request("/.rooms-ticket", self.ticket_for(ROOM)["ticket"],
+                                             {"Origin": self.HTTPS})[0], 403)
+        self.assertEqual(self.exchange(self.ticket_for(self.HTTPS)["ticket"])[0], 403)
+        # 來源：拿對的票但 Origin 或 Host 是另一個入口的
+        self.assertEqual(self.secure_request("/.rooms-ticket", self.ticket_for(self.HTTPS)["ticket"],
+                                             {"Origin": ROOM})[0], 403)
+        self.assertEqual(self.request(self.secure, "/.rooms-ticket", self.ticket_for(self.HTTPS)["ticket"],
+                                      {"Origin": self.HTTPS})[0], 403)      # Host 是 http 那組的 18801
+        # 登入：一組的 cookie 改名送到另一組也不算
+        _, headers, _ = self.exchange(self.ticket_for(ROOM)["ticket"])
+        plain = headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.secure_request("/", headers={"Cookie": plain.replace("rooms_tool_K1=", "rooms_tool_K1_100=")})[0], 403)
+        _, headers, _ = self.secure_request("/.rooms-ticket", self.ticket_for(self.HTTPS)["ticket"], {"Origin": self.HTTPS})
+        secure = headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.request(self.proxy, "/", headers={"Cookie": secure.replace("rooms_tool_K1_100=", "rooms_tool_K1=")})[0], 403)
+        self.assertEqual(len(self.tool.calls), 0)
+
+    def test_origin_arguments(self):
+        import argparse
+        from rooms.tool_proxy import _origin
+        self.assertEqual(_origin("http://laptop.test:8775"), ("http://laptop.test:8775", 0))
+        self.assertEqual(_origin("https://laptop.test"), ("https://laptop.test", 100))
+        self.assertEqual(_origin("https://laptop.test=+100"), ("https://laptop.test", 100))
+        for bad in ("https://laptop.test=+200", "http://laptop.test:8775=+100", "https://laptop.test/", "laptop.test"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                _origin(bad)

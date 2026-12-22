@@ -325,7 +325,12 @@ def make_handler(core, remote=False):
                     return core.keep_shelve_hint(actor, a["session"])
                 return core.judge_shelve(actor, a["session"], a.get("evidence") or {}, a.get("key", ""))
             if method == "POST" and path == "/api/context_alert":
-                return core.context_alert(actor, a["session"], a.get("percent", 0))
+                return core.context_alert(actor, a["session"], a.get("percent", 0), a.get("used"), a.get("window"),
+                                          a.get("mode"), a.get("warn"))
+            if path == "/api/settings/context":
+                if method == "POST":
+                    return core.set_context_settings(actor, a.get("settings"))
+                return core.context_settings()
             if method == "POST" and path == "/api/rewind":
                 return core.rewind(actor, a["session"], a["room_id"], a.get("seq", 0))
             if path.startswith("/api/push"):
@@ -384,6 +389,8 @@ def make_handler(core, remote=False):
                 return core.user_here(a["session"])
             if method == "POST" and path == "/api/dnd":
                 return core.set_dnd(actor, a["session"], a.get("on") in (True, "1", "true", 1))
+            if method == "POST" and path == "/api/wait_turn":
+                return core.set_wait_turn(actor, a["session"], a.get("on") in (True, "1", "true", 1))
             if method == "GET" and path == "/api/listen":
                 flag = lambda k, d: str(a.get(k, d)).lower() in ("1", "true")
                 return core.listen(a["session"], float(a.get("wait", 50)), int(a.get("limit", 200)),
@@ -436,11 +443,13 @@ def make_handler(core, remote=False):
             if method == "POST" and path == "/api/tools/ticket":
                 if not remote or self.headers.get("X-Rooms-Signature"):
                     raise RoomError("請用遠端入口和使用者的 Bearer 鑰匙", 403)
-                return core.tool_ticket(self._bearer_token(), str(a.get("id", "")))
+                # 用瀏覽器帶的 Origin 分 http／https 入口：tcp 轉發不加任何標頭，Origin 兩邊都有。
+                return core.tool_ticket(self._bearer_token(), str(a.get("id", "")), self.headers.get("Origin", ""))
             if method == "POST" and path == "/api/tools/access":
                 if remote or self.headers.get("X-Rooms-Proxy") != "1":
                     raise RoomError("只限本機工具轉送程式", 403)
-                return core.tool_access(str(a["kind"]), str(a["token"]), str(a["id"]), int(a["port"]))
+                return core.tool_access(str(a["kind"]), str(a["token"]), str(a["id"]), int(a["port"]),
+                                        int(a["entry"]))
             if path == "/api/tools":
                 if method == "POST":
                     return core.set_tool(actor, a)

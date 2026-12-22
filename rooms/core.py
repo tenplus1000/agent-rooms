@@ -78,6 +78,12 @@ def gate_enforce_ready():
     return os.environ.get("ROOMS_GATE_ENFORCE", "").strip().lower() == "ready"
 
 
+def _tokens_wan(n):
+    """14.4 萬、100 萬。"""
+    wan = n / 10000
+    return (f"{wan:.1f}".rstrip("0").rstrip(".") if wan < 100 else f"{wan:.0f}") + " 萬"
+
+
 class RoomError(Exception):
     """給呼叫端看的錯誤；HTTP 層轉成 4xx。"""
 
@@ -93,6 +99,9 @@ def _now():
 # 工具的分類：畫面右側照這三類排，加新工具時照該類的模板填（見 contrib/tool-templates.md）
 TOOL_KINDS = {"dashboard": "儀表板", "database": "資料庫與檢視介面", "assistant": "助手工具"}
 TOOL_PORT_BASE = 18800
+# https 入口的工具轉送另開一組埠（同一個 tailnet 埠只能是 http 轉發或 https 其中一種），= 原埠 + 這個位移。
+# 要跟 rooms.tool_proxy 的 --origin https://…=+N 一致。
+TOOL_HTTPS_OFFSET = int(os.environ.get("ROOMS_TOOL_HTTPS_OFFSET", "100"))
 TOOL_SESSION_SECONDS = 1800
 HELPER_ID = "K0"   # 保留，工具登記從 K1 開始
 HELPER_PORT = 8777
@@ -630,14 +639,14 @@ class Core:
         with self.cond:
             return [dict(t) for t in self.state.get("tools", {}).values()]
 
-    def _tool_grant(self, kind, tool_id, url, key_hash, seconds):
+    def _tool_grant(self, kind, tool_id, url, key_hash, seconds, entry):
         now = time.monotonic()
         self._tool_grants = {k: v for k, v in self._tool_grants.items() if v["expires"] > now}
         if len(self._tool_grants) >= 2048:
             raise RoomError("開啟的工具過多，請稍後再試", 429)
         token = secrets.token_urlsafe(32)
         self._tool_grants[token] = {"expires": now + seconds, "kind": kind, "id": tool_id,
-                                    "url": url, "key_hash": key_hash}
+                                    "url": url, "key_hash": key_hash, "entry": entry}
         return token
 
     def _tool_url(self, tool_id):
@@ -645,35 +654,37 @@ class Core:
             return f"http://127.0.0.1:{HELPER_PORT}/"
         return self.state.get("tools", {}).get(tool_id, {}).get("url", "")
 
-    def tool_ticket(self, key, tool_id):
+    def tool_ticket(self, key, tool_id, origin=""):
+        """origin 是頁面的來源：https 頁拿 https 那組埠（原埠＋TOOL_HTTPS_OFFSET），其餘拿原本那組。票只能在那組換。"""
         with self.cond:
             if self.identity_for_key(key) != USER:
                 raise RoomError("只有使用者的鑰匙能開遠端工具", 403)
             url = self._tool_url(tool_id)
             if not url:
                 raise RoomError("找不到工具", 404)
-            port = TOOL_PORT_BASE + int(tool_id[1:])
+            offset = TOOL_HTTPS_OFFSET if origin.startswith("https://") else 0
+            port = TOOL_PORT_BASE + offset + int(tool_id[1:])
             match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", url)
             if port > 65535 or not match or not 1024 <= int(match[1]) <= 65535:
                 raise RoomError("只支援登記在 127.0.0.1 根路徑的 HTTP 工具")
             if tool_id != HELPER_ID and int(match[1]) == HELPER_PORT:
                 raise RoomError("小幫手只開放專用入口", 403)
             digest = hashlib.sha256(key.encode()).hexdigest()
-            return {"ticket": self._tool_grant("ticket", tool_id, url, digest, 60), "port": port}
+            return {"ticket": self._tool_grant("ticket", tool_id, url, digest, 60, port), "port": port}
 
-    def tool_access(self, kind, token, tool_id, port):
+    def tool_access(self, kind, token, tool_id, port, entry):
         """只給主機轉送程式。票只換一次，每個資源再核對登記、主機白名單和原鑰匙。"""
         with self.cond:
             grant = self._tool_grants.get(token)
             url = self._tool_url(tool_id)
             if (not grant or grant["expires"] <= time.monotonic() or grant["kind"] != kind
-                    or grant["id"] != tool_id or grant["url"] != url
+                    or grant["id"] != tool_id or grant["url"] != url or grant["entry"] != entry
                     or url not in (f"http://127.0.0.1:{port}", f"http://127.0.0.1:{port}/")
                     or self.state.get("keys", {}).get(grant["key_hash"], {}).get("identity") != USER):
                 raise RoomError("工具授權失效，請從房間重新開啟", 403)
             if kind == "ticket":
                 del self._tool_grants[token]
-                session = self._tool_grant("session", tool_id, url, grant["key_hash"], TOOL_SESSION_SECONDS)
+                session = self._tool_grant("session", tool_id, url, grant["key_hash"], TOOL_SESSION_SECONDS, entry)
                 return {"session": session}
             return {"valid": True}
 
@@ -998,7 +1009,7 @@ class Core:
                             "platform": a.get("platform", ""), "account": a.get("account", ""),
                             "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
-                            "did": did[sid]})
+                            "wait_turn": bool(a.get("wait_turn")), "did": did[sid]})
         lit = [t for t in self.state["threads"].values()
                if t["room_id"] == room_id and not t.get("closed") and t["whose"] == USER]
         kinds = {}
@@ -1785,7 +1796,7 @@ class Core:
 
     def push_test(self, actor):
         pusher = self._require_push(actor)
-        return {"sent": pusher.notify(USER, {"kind": "test", "title": "房間", "body": "通知開好了", "tag": "test", "url": "./"})}
+        return {"sent": pusher.notify(USER, {"kind": "test", "title": "Agent Rooms", "body": "通知開好了", "tag": "test", "url": "./"})}
 
     def push_message(self, kind, room_id, actor):
         """要推的那則（dict）：只有發話的人和房名，沒有訊息內容。"""
@@ -2360,6 +2371,20 @@ class Core:
             self._commit()
             return dict(agent)
 
+    def set_wait_turn(self, actor, session, on):
+        """按成員的「等這一輪做完再收」：開了就不在它做事途中插話（Claude 不走 PostToolUse、Codex 不送 turn/steer），
+        等那一輪結束再用新的一輪送。預設關＝照原設計做事途中就送進去。誰能切跟勿擾一樣：使用者、維修或本人。"""
+        if not self._admin(actor) and actor != session:
+            raise RoomError("只有使用者、維修或本人能切「等這一輪做完再收」", 403)
+        with self.cond:
+            agent = self._agent(session)
+            if on:
+                agent["wait_turn"] = True
+            else:
+                agent.pop("wait_turn", None)
+            self._commit()
+            return dict(agent)
+
     def shelve(self, actor, session, shelved):
         """收起來：使用者或維修整理下線的人，畫面上不再列在狀態列與 @ 名單；紀錄都留著。
         要收先得下線、也不能在房裡；他回到線上（自己回來或被叫回來）就自動拿出來。"""
@@ -2490,7 +2515,7 @@ class Core:
                     rows = self._fit(session, rows, limit)
                     self._save_listen(consume, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "events": rows}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "events": rows}
                 left = deadline - time.time()
                 if left <= 0:
                     # 只剩他自己的事件時推進游標，不然下次還會掃到它們
@@ -2500,7 +2525,7 @@ class Core:
                         agent["cursor"][room_id] = self.events[room_id][-1]["seq"]
                     self._save_listen(moved, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "events": []}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "events": []}
                 self.cond.wait(left)
 
     def set_windows(self, sessions):
@@ -2550,7 +2575,47 @@ class Core:
             self._commit()
             return agent["cursor"][room_id]
 
-    def context_alert(self, actor, session, percent):
+    CONTEXT_MODES = ("auto", "fixed")
+
+    def context_settings(self):
+        """使用者設的「成員上下文怎麼算」：mode（auto／fixed）、window（固定分母）、warn（幾 % 提醒負責人）。
+        沒設的欄位不在裡面，轉送程式用環境變數的預設補。"""
+        return dict(self.state.get("settings", {}).get("context") or {})
+
+    def set_context_settings(self, actor, settings):
+        """手機和電腦共用的一份，只有使用者能改；傳 null 或空欄位還原預設。"""
+        if actor != USER:
+            raise RoomError("只有使用者能改上下文的算法", 403)
+        if settings is not None and not isinstance(settings, dict):
+            raise RoomError("上下文設定要是 {mode, window, warn}")
+        new = {}
+        for key, value in (settings or {}).items():
+            if value in (None, ""):
+                continue
+            if key == "mode":
+                if value not in self.CONTEXT_MODES:
+                    raise RoomError("上下文怎麼算只有 auto（自動）和 fixed（固定分母）")
+            elif key == "window":
+                if type(value) is not int or not 10_000 <= value <= 100_000_000:
+                    raise RoomError("固定分母請填 1 萬到 1 億之間的整數（token 數）")
+            elif key == "warn":
+                if type(value) is not int or not 1 <= value <= 100:
+                    raise RoomError("提醒門檻請填 1 到 100 的整數（%）")
+            else:
+                raise RoomError(f"不認得的上下文設定：{key}")
+            new[key] = value
+        if new.get("mode") == "fixed" and "window" not in new:
+            raise RoomError("固定分母要同時填分母（token 數）")
+        with self.cond:
+            store = self.state.setdefault("settings", {})
+            if new:
+                store["context"] = new
+            else:
+                store.pop("context", None)
+            self._commit()
+            return dict(new)
+
+    def context_alert(self, actor, session, percent, used=None, window=None, mode=None, warn=None):
         """成員的上下文快滿了（轉送程式量的）：在他的房裡記一筆、叫醒負責人，提醒開新成員接著做。每個成員只提醒一次。"""
         if actor and not self._admin(actor):
             raise RoomError("只有本機的轉送程式、使用者或全域角色能發這個提醒", 403)
@@ -2561,7 +2626,12 @@ class Core:
                 return None
             owner = self.state["rooms"][room_id].get("owner")
             agent["ctx_alerted"] = int(percent)
-            text = (f"{agent['name']} 的上下文用到 {int(percent)}%，再做下去會越來越貴、也容易忘前面的事："
+            detail = ""
+            if type(used) is int and type(window) is int and window > 0:
+                how = "固定分母" if mode == "fixed" else "自動算的分母"
+                detail = f"（{_tokens_wan(used)}／{_tokens_wan(window)}，{how}"
+                detail += f"，提醒門檻 {warn}%）" if type(warn) is int else "）"
+            text = (f"{agent['name']} 的上下文用到 {int(percent)}%{detail}，再做下去會越來越貴、也容易忘前面的事："
                     f"等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。")
             event = self._emit(room_id, "notice", "", from_name="房間", text=text, about=session,
                                wake=[owner] if owner and owner != USER and owner != session else [])
@@ -3504,6 +3574,7 @@ class Core:
                                "platform": a.get("platform", ""), "account": a.get("account", ""),
                                "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                                "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
+                               "wait_turn": bool(a.get("wait_turn")),
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
@@ -3530,5 +3601,6 @@ class Core:
                     "role_perms": self.role_perms(),
                     "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
+                    "settings": {"context": self.context_settings()},
                     "gate_enforce_ready": gate_enforce_ready()}
 

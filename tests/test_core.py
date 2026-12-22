@@ -141,6 +141,27 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(RoomError):
             self.core.context_alert("s-cx2", "s-cx2", 90)                # 成員自己不能發
 
+    def test_context_alert_text_shows_used_and_window(self):
+        self.other_room()
+        got = self.core.context_alert("", "s-cx2", 72, 144000, 200000, "fixed", 70)
+        self.assertIn("用到 72%（14.4 萬／20 萬，固定分母，提醒門檻 70%）", got["text"])
+
+    def test_context_settings_are_user_only_and_validated(self):
+        c = self.core
+        self.assertEqual(c.context_settings(), {})
+        with self.assertRaises(RoomError):
+            c.set_context_settings("s-cx1", {"mode": "auto"})
+        for bad in ({"mode": "x"}, {"mode": "fixed"}, {"mode": "fixed", "window": 5}, {"warn": 0}, {"warn": 101}, {"warn": True}, {"nope": 1}):
+            with self.assertRaises(RoomError):
+                c.set_context_settings(USER, bad)
+        c.set_context_settings(USER, {"mode": "fixed", "window": 200000, "warn": 60})
+        self.assertEqual(c.context_settings(), {"mode": "fixed", "window": 200000, "warn": 60})
+        self.assertEqual(c.overview(USER)["settings"]["context"]["warn"], 60)
+        c.set_context_settings(USER, {"mode": "auto", "warn": None})
+        self.assertEqual(c.context_settings(), {"mode": "auto"})
+        c.set_context_settings(USER, None)
+        self.assertEqual(c.context_settings(), {})
+
     def test_rewind_only_moves_back_and_only_for_admins(self):
         self.core.ack("s-claude", self.room, 9)
         with self.assertRaises(RoomError):

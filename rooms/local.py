@@ -162,7 +162,9 @@ def open_window(session, account=""):
         return {"opened": False, "background": True, "why": "正在背景跑一輪，做完才能開視窗（按「做完自動開」）"}
     if dispatch.window_alive(session):
         return {"opened": False, "why": "這個對話已經有視窗開著了"}
-    why = dispatch.open_claude(session, session[:8], found[1], found[2], home, prompt=None)
+    # 權限模式照實際開的那個帳號的設定：選了另一個帳號時，found[2] 是原帳號設定的，不能沿用
+    mode = (dispatch.configured_mode(home) or found[4]) if home != found[3] else found[2]
+    why = dispatch.open_claude(session, session[:8], found[1], mode, home, prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
 
 
