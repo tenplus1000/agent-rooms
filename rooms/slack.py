@@ -281,16 +281,20 @@ class SlackWorker(dispatch.Worker):
 
     def deliver(self, room_id, events):
         """叫醒它的訊息一則發一則（不合併），每發成一則就推進游標；沒叫醒它的當成下一則的前情。
-        Slack 明確拒絕就停在那一則，之後再試。"""
-        room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
-        before, first, posted = [], True, []
+        Slack 明確拒絕就停在那一則，之後再試。
+        room_id 是它人在的那間；一批可能跨房（它負責的那間叫它的也在裡面），已讀、前情、紀錄都照訊息所在的那間算。"""
+        names = {r["room_id"]: r["name"] for r in call("GET", "/api/overview")["rooms"]}
+        posted = []
         try:
-            self._deliver(room_id, room, events, before, first, posted)
+            self._deliver(room_id, names, events, posted)
         finally:
             self.wake(room_id, posted)
 
-    def _deliver(self, room_id, room, events, before, first, posted):
+    def _deliver(self, here, names, events, posted):
+        context, first = {}, True               # context：{房號: 還沒附出去的前情}，別間的對話不當這則的前情
         for k, event in enumerate(events):
+            room_id = event.get("room_id") or here
+            before = context.setdefault(room_id, [])
             if event.get("from") == self.session:
                 # 它自己的話（回覆裡提到自己的名字會被當成 @自己）：不送回去給它
                 call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
@@ -302,7 +306,7 @@ class SlackWorker(dispatch.Worker):
                 time.sleep(SEND_GAP)
             first = False
             files = self.sendable(event)
-            text = self.footed(render(event, room["name"], before, attached=[f["rel"] for f in files], me=self.session))
+            text = self.footed(render(event, names, before, attached=[f["rel"] for f in files], me=self.session))
             board = self.board(room_id)
             if board:
                 text += "\n" + escape(board)
@@ -324,11 +328,11 @@ class SlackWorker(dispatch.Worker):
                 # 送出後連線斷了：不知道 Slack 收了沒有，不重送
                 call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
                 self.fail("uncertain", f"#{event['seq']} 發到 Slack 後結果不確定（不會自動重送），請看頻道有沒有：{error}", [event])
-                before = []
+                context[room_id] = []
                 continue
             call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
             call("POST", "/api/touch", session=self.session)
-            before = []
+            context[room_id] = []
             posted.append(event)
             if not got["ts"]:
                 self.fail("uncertain", f"#{event['seq']} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", [event])
@@ -340,6 +344,8 @@ class SlackWorker(dispatch.Worker):
                 quiet = False
             self.state["sent"][got["ts"]] = {"room_id": room_id, "seq": event["seq"], "from": event.get("from"),
                                              "at": time.time(), "replied": None, "seen": [], "warned": quiet}
+            if room_id != here:         # 它本人只能在所在的那間說話：討論串的回覆照舊貼到那裡
+                self.state["sent"][got["ts"]]["reply_to"] = here
             self.save()
             self.last_sent = time.time()
             self.sent.append(self.last_sent)
@@ -350,7 +356,7 @@ class SlackWorker(dispatch.Worker):
         """設了叫醒網址的：這批發到頻道後按一次門鈴（一批一次，不是一則一次）。"""
         if not self.conf.get("fire") or not posted:
             return None
-        newest = posted[-1]["seq"]
+        newest, room_id = posted[-1]["seq"], posted[-1].get("room_id") or room_id
         try:
             run_id = self.ring("", room_id, newest)
         except Exception as error:
@@ -471,7 +477,7 @@ class SlackWorker(dispatch.Worker):
                         log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                         files.append((f.get("name") or "file", None))
                 given_files, files = self.files_for_commands(commands, files)
-                if (text or files) and not self.relay(row["room_id"], text, files):
+                if (text or files) and not self.relay(row.get("reply_to") or row["room_id"], text, files):
                     continue                    # 貼不回去：下一輪再試（指令也還沒做）
                 row["seen"].append(msg["ts"])
                 row["replied"] = row["replied"] or now

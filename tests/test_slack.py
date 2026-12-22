@@ -110,6 +110,63 @@ class SlackMemberTest(unittest.TestCase):
         agent = next(a for a in self.core.overview()["agents"] if a["session"] == "dots-x")
         self.assertEqual(agent["delivery"]["action"], "slack_sent")
 
+    def away(self):
+        """它負責 self.room、人在別間：self.room 裡有人找它，它在的那間也有背景對話。"""
+        self.home = self.core.create_room(USER, "它現在在的房")["room_id"]
+        self.core.set_owner(USER, self.room, "dots-x")
+        self.core.move("dots-x", "dots-x", self.home)
+        self.core.listen("dots-x", wait=0)
+        for i in range(8):                                    # 負責的那間訊息比較多：編號比它人在的那間大
+            self.core.post("s-a", self.room, f"背景 {i}")
+        self.core.listen("dots-x", wait=0)
+        self.core.register("s-new", "codex", "同房的人")
+        self.core.move("s-new", "s-new", self.home)
+        self.core.post("s-new", self.home, "這間的閒聊")
+        self.asked = self.core.post("s-a", self.room, "@小點 主持的事")["seq"]
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+
+    def test_owner_away_is_delivered_once_and_acked_where_it_was_said(self):
+        self.away()
+        self.assertEqual(len(self.fake.posts), 1)
+        self.assertEqual(self.pending()["events"], [])               # 送過的不再送
+        cursor = self.core.state["agents"]["dots-x"]["cursor"]
+        self.assertGreaterEqual(cursor[self.room], self.asked)
+        self.assertLessEqual(cursor[self.home], len(self.core.events[self.home]))
+        self.core.post("s-new", self.home, "@小點 這間的事")           # 它人在的那間之後找它的不能漏
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        self.assertEqual(len(self.fake.posts), 2)
+        self.assertIn("這間的事", self.fake.posts[1][1])
+        self.assertIn("這間的閒聊", self.fake.posts[1][1])             # 這間的前情跟著這間的訊息
+
+    def test_owner_away_message_is_labelled_with_its_own_room(self):
+        self.away()
+        text = self.fake.posts[0][1]
+        self.assertIn(f"【房間 房（{self.room}）", text)
+        self.assertNotIn("這間的閒聊", text)                          # 別間的對話不當它的前情
+        row = next(iter(self.worker.state["sent"].values()))
+        self.assertEqual((row["room_id"], row["seq"]), (self.room, self.asked))
+
+    def test_owner_away_no_reply_reminds_the_asker_in_the_right_room(self):
+        self.away()
+        row = next(iter(self.worker.state["sent"].values()))
+        row["at"] -= slack.NO_REPLY + 1
+        self.worker.poll()
+        last = self.core.events[self.room][-1]
+        self.assertEqual((last["type"], last["action"]), ("delivery", "no_reply"))
+        self.assertIn("s-a", last["wake"])
+
+    def test_owner_away_reply_still_goes_where_it_sits(self):
+        """它本人的發言規則沒變：在討論串回的照舊貼進它人在的那間。"""
+        self.away()
+        ts = self.fake.posts[0][0]
+        self.fake.replies[ts] = [{"ts": "2000.1", "user": "UDOT", "text": "收到"}]
+        self.worker.poll()
+        said = {rid: [e["text"] for e in self.core.events[rid] if e["type"] == "post" and e["from"] == "dots-x"]
+                for rid in (self.home, self.room)}
+        self.assertEqual(said, {self.home: ["收到"], self.room: []})
+
     def test_sleeping_member_is_woken_once_per_batch_after_posting(self):
         """同時設了叫醒網址的（平時睡著、不會自己看頻道）：一批發完按一次門鈴，沒設的不按。"""
         fired = []
