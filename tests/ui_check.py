@@ -693,7 +693,10 @@ def side_layout(win):
             const t = [...range.getClientRects()];
             return {{ mine: m.classList.contains('mine'), text: body.textContent, l: b.left - left, r: right - b.right, ratio: b.width / (right - left),
                 framed: s.borderTopWidth === '1px' && s.borderTopStyle === 'solid' && s.borderTopColor === accent && s.backgroundColor === bg
-                    && parseFloat(s.borderTopLeftRadius) > 0,
+                    && parseFloat(s.borderTopLeftRadius) >= 16 && parseFloat(s.borderTopLeftRadius) <= 18 && s.borderBottomRightRadius === '0px'
+                    && s.filter.startsWith('drop-shadow'),
+                tail: (() => {{ const n = m.querySelector('.tail'); if (!n) return null; const q = n.getBoundingClientRect();
+                    return [b.right - q.right, q.top - b.bottom, q.bottom - b.bottom, q.width]; }})(),
                 border: parseFloat(s.borderTopWidth), top: body.firstElementChild.getBoundingClientRect().top - b.top,
                 bottom: b.bottom - body.lastElementChild.getBoundingClientRect().bottom, metaL: Math.min(...t.map(c => c.left)) - left, metaR: right - Math.max(...t.map(c => c.right)),
                 att: [...m.querySelectorAll('.att')].every(a => box.contains(a)) }}; }}); }})()""")
@@ -705,9 +708,11 @@ def check_sides(label, win):
     mine, other = [m for m in got if m["mine"]], [m for m in got if not m["mine"]]
     check(label + "：使用者訊息右緣貼右（名字時間行也是）", mine and all(abs(m["r"]) < 1.5 and abs(m["metaR"]) < 1.5 for m in mine))
     check(label + "：使用者訊息有 1px 藍框、底色同頁面、附件在框內", mine and all(m["framed"] and m["att"] for m in mine))
+    check(label + "：框的右下角有尾巴，貼著右框線往下伸出、接在底邊上", mine and all(
+          m["tail"] and abs(m["tail"][0]) < .6 and abs(m["tail"][1] + 1) < .6 and 7 < m["tail"][2] < 11 for m in mine))
     check(label + "：框寬不超過 85%", mine and all(m["ratio"] <= .851 for m in mine))
     check(label + "：成員訊息靠左、不加框",
-          other and all(abs(m["l"]) < 1.5 and abs(m["metaL"]) < 1.5 and m["border"] == 0 for m in other))
+          other and all(abs(m["l"]) < 1.5 and abs(m["metaL"]) < 1.5 and m["border"] == 0 and m["tail"] is None for m in other))
     return mine
 
 
@@ -727,7 +732,7 @@ def check_room_sides(mobile):
     mine = check_sides(device + "房間", f'.win[data-win="{room}"]')
     short = next((m for m in mine if m["text"] == "好"), None)
     check(device + "房間：短訊息的框隨內容變窄", short and short["ratio"] < .3)
-    check(device + "房間：框內上下留白一樣、沒有多出段落邊距", short and short["top"] < 8.5 and abs(short["top"] - short["bottom"]) < 1)
+    check(device + "房間：框內上下留白一樣、沒有多出段落邊距", short and short["top"] < 9.5 and abs(short["top"] - short["bottom"]) < 1)
     shot(device + "房間-使用者靠右")
     js(f"closeWin('{room}')"); settle()
     call("POST", "/api/move", session="a4", room_id=None, **{"as": "a4"})

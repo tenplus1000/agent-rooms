@@ -480,8 +480,12 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 /* 使用者自己的訊息靠右、框起來（內文與附件）；框寬隨內容，上限 85% */
 .msg.mine { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.mine .meta { max-width: 85%; text-align: right; }
-.msg.mine .box { max-width: 85%; min-width: 0; box-sizing: border-box; padding: 6px 10px; background: var(--bg);
-  border: 1px solid var(--accent); border-radius: 12px; }
+.msg.mine .box { max-width: 85%; min-width: 0; box-sizing: border-box; position: relative; padding: 8px 14px; background: var(--bg);
+  border: 1px solid var(--accent); border-radius: 18px 18px 0 18px;
+  filter: drop-shadow(0 3px 5px rgba(0,0,0,.6)) drop-shadow(0 2px 9px rgba(108,182,255,.24)); }   /* 底色很深，只用黑影看不出浮起，疊一層很淡的藍光 */
+/* 右下角的尾巴：蓋掉底邊那 1px，右框線直直往下收成尖，再彎回底邊 */
+.msg.mine .tail { position: absolute; right: -1px; top: 100%; width: 14px; height: 10px; pointer-events: none; }
+.msg.mine { padding-bottom: 9px; }
 .msg.mine .md > :first-child { margin-top: 0; }
 .msg.mine .md > :last-child { margin-bottom: 0; }
 .wake { color: var(--dim); font-size: 11px; }
@@ -2765,6 +2769,9 @@ function msgBody(text) {
   mdRender(body, text);
   return body;
 }
+const bubbleTail = () => el("svg", { class: "tail", viewBox: "0 0 14 10", "aria-hidden": "true" },
+  el("path", { d: "M0 0H13.5V9.5C9.5 5 5 1.5 0 .5Z", fill: "var(--bg)" }),
+  el("path", { d: "M0 .5C5 1.5 9.5 5 13.5 9.5V0", fill: "none", stroke: "var(--accent)", "stroke-width": 1 }));
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
@@ -2774,7 +2781,7 @@ function msgEl(e) {
     return el("div", { class: "msg" + (mine ? " mine" : "") },
       el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
         woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
-      ...(mine ? [el("div", { class: "box" }, ...content)] : content));
+      ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
     room_created: "開了這間房", hidden: "把這間房從圖上收起來了（照常運作）", shown: "把這間房顯示回圖上", resumed: "啟用了這間房（暫停時找人的訊息會補送）",
