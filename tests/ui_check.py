@@ -1225,6 +1225,48 @@ def check_dm(mobile):
     js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal;"); windows(); settle()
 
 
+def check_role_dm(mobile):
+    """維修、常駐的「對話」鈕：開的是跟它的私訊，不是它的專屬管道；標記掛在職位鈕上。"""
+    device = "手機" if mobile else "電腦"
+    press = (lambda s: tap(s)) if mobile else (lambda s: (click(*center(s)), settle()))
+    has = lambda sel: js(f"!!document.querySelector('{sel}')")
+    js("""(() => { window.__chat = []; window.__realLocal = local; window.__hadLocal = S.local;
+        S.local = { open: true, window_accounts: {} };
+        local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return { state: 'opening' }; } return {}; }; })()""")
+    if mobile and not js("document.body.classList.contains('mobileMap')"):
+        js("$('fit').click()"); settle()
+    for who, kind in (("m", "維修"), ("r", "常駐")):
+        chip = f'#outside [data-global="{who}"]'
+        press(chip); until(f"!!document.querySelector('#roombar [data-dm={who}]')")
+        names = js("[...$('roombar').querySelectorAll('button')].slice(0, 2).map(b => b.textContent)")
+        check(f"{device}：{kind}的按鈕列有「看對話」和「對話」", names == ["看對話", "對話"])
+        if who == "m":
+            shot(f"職位對話-{device}-按鈕列")
+        press(f"#roombar [data-dm={who}]"); until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
+        room, desk = js("document.querySelector('.win[data-win^=D]').dataset.win"), js(f"S.ov.rooms.find(r => r.desk === '{who}')?.room_id")
+        check(f"{device}：{kind}開的是私訊頻道，不是專屬管道", room.startswith("D") and room != desk and js("__chat.splice(0)") == [who]
+              and "跟 " in js("document.querySelector('.win[data-win^=D] .t').textContent"))
+        call("POST", "/api/windows", sessions=[who], windows=[who]); sync()
+        call("POST", f"/api/rooms/{room}/post", text="在嗎")
+        call("POST", "/api/ack", session=who, room_id=room, seq=call("GET", f"/api/rooms/{room}/history")[-1]["seq"])
+        call("POST", "/api/dm/answer", session=who, text="在。"); sync()
+        check(f"{device}：{kind}的回答進私訊，不進專屬管道", "在。" in js("document.querySelector('.win[data-win^=D] .log').textContent")
+              and not any(e.get("text") == "在。" for e in (call("GET", f"/api/rooms/{desk}/history") if desk else [])))
+        until(f"!!document.querySelector('{chip} [data-dm-mark]')")
+        check(f"{device}：開著時職位鈕上有私訊標記", has(chip + " [data-dm-mark]") and not has(chip + " [data-dm-unread]"))
+        js(f"closeWin('{room}')"); until(f"!document.querySelector('{chip} [data-dm-mark]')")
+        call("POST", f"/api/rooms/{room}/post", text="主動講一句", **{"as": who}); sync()
+        check(f"{device}：{kind}主動私訊、人不在對話框時掛紅點，鈕寫「對話（新）」", has(chip + " [data-dm-unread]") and not has(chip + " [data-dm-mark]")
+              and js(f"document.querySelector('#roombar [data-dm={who}]').textContent") == "對話（新）")
+        if who == "m":
+            shot(f"職位對話-{device}-紅點")
+        js(f"openWin('{room}')"); until(f"!document.querySelector('{chip} [data-dm-unread]')")
+        check(f"{device}：看過紅點就消", not has(chip + " [data-dm-unread]"))
+        js(f"closeWin('{room}')"); settle()
+        press(chip)
+    js("local = __realLocal; S.local = __hadLocal;"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
+
+
 def check_desk(mobile):
     device = "手機" if mobile else "電腦"
     role = '#outside [data-global="m"]'
@@ -1327,6 +1369,7 @@ try:
         ws.cdp("Emulation.setTouchEmulationEnabled", enabled=_mobile, maxTouchPoints=5 if _mobile else 1); settle()
         check_at_order(_mobile, r1, r2)
         check_dm(_mobile)
+        check_role_dm(_mobile)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]

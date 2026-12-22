@@ -310,6 +310,22 @@ class ClaudeWindowTest(DmBase):
         self.assertEqual(self.said(room)[-1], ("s-claude", "做到第三步"))
         self.assertNotIn("做到第三步", json.dumps(self.core.events[self.room], ensure_ascii=False))
 
+    def test_global_roles_answer_in_the_channel_not_the_desk(self):
+        """維修、常駐：私訊跟它的專屬管道是兩個頻道，做事途中收得到、最後的回答只貼回私訊。"""
+        for who, kind in (("s-m", "maintainer"), ("s-r", "resident")):
+            self.core.register(who, "claude", kind)
+            self.core.set_global(USER, who, kind)
+            desk, room = self.core.desk(USER, who)["room_id"], self.dm(who)
+            self.assertNotEqual(desk, room)
+            self.core.post(USER, desk, "管道裡的事")
+            self.core.post(USER, room, "私下問你")
+            got = self.run_hook(who, "PostToolUse")
+            self.assertIn("私下問你", got)
+            self.assertNotIn("管道裡的事", got)
+            self.stop(who, "私下答你")
+            self.assertEqual(self.said(room)[-1], (who, "私下答你"))
+            self.assertNotIn("私下答你", json.dumps(self.core.events[desk], ensure_ascii=False))
+
     def test_wait_turn_member_is_not_interrupted(self):
         self.core.set_wait_turn(USER, "s-claude", True)
         self.core.post(USER, self.dm("s-claude"), "不急")

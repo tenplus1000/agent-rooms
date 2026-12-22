@@ -453,6 +453,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .dmbar.bad { color: var(--warn); }
 .win .dmbar button { margin-left: auto; flex: none; }
 .dmark { pointer-events: none; }
+.gchip :is(.dmtalk, .dmred) { position: absolute; left: -4px; pointer-events: none; }
+.gchip .dmred { top: -4px; width: 9px; height: 9px; border-radius: 50%; background: #f47067; border: 1px solid var(--bg); }
+.gchip .dmtalk { bottom: -4px; width: 11px; height: 8px; border-radius: 4px 4px 4px 1px; background: var(--accent); border: 1px solid var(--bg); }
 .win .wform textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
 .msg { margin: 0 0 8px; word-break: break-word; }
 .msg.sys { white-space: pre-wrap; }
@@ -1788,7 +1791,10 @@ function drawOutside() {
     const chip = el("span", { class: "gchip" + (gl ? "" : " empty") + (S.mode === key ? " on" : ""), "data-global": key, "data-role": kind,
       title: `${gl ? nameOf(gl.sid) : "還沒指定"}・職位：${title}（${ROLE_KIND[kind]}：${ROLE_INFO[kind]}）` },
       document.createTextNode(gl ? nameOf(gl.sid) : "未指定"), el("small", { text: title }),     // 大字是誰、小字是職位
-      n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null);
+      n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null,
+      // 地圖上沒有它的點，私訊標記掛在職位鈕上：意思跟成員點上的一樣
+      gl && agentBy(gl.sid)?.dm?.open ? el("span", { class: "dmtalk", "data-dm-mark": gl.sid }) : null,
+      gl && dmUnread(agentBy(gl.sid)) ? el("span", { class: "dmred", "data-dm-unread": gl.sid }) : null);
     chip.addEventListener("click", () => {
       if (mobileLayout()) {
         mobilePage = ""; S.multi.clear(); S.addRooms = false;
@@ -2978,6 +2984,9 @@ function placeRoombar() {
     if (!S.mode.startsWith("role:")) bar.append(el("button", { text: "看對話", on: { click: async () => {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
+    // 「看對話」是它的專屬管道（一間房，成員和主持都在裡面）；「對話」是只有使用者和它的私訊
+    const chat = g && chatBtn(agentBy(g.sid) || { session: g.sid, name: g.name });
+    if (chat) bar.append(chat);
     if (desk) roomActions(bar, desk);
     roleActions(bar, g, g ? g.kind : S.mode.slice(5), desk);
     if (desk) {
