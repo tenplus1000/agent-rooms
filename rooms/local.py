@@ -168,6 +168,48 @@ def open_window(session, account=""):
     return {"opened": not why, "why": why, "cwd": found[1]}
 
 
+CHAT_JUST_OPENED = 10        # 這幾秒內剛開過（這裡或轉送程式開的）就等它起來，不再開一個
+
+
+def open_chat(session):
+    """使用者按「對話」：它的視窗沒開著就用上次的帳號開（跟「開視窗」不選帳號同一條路）；背景正在跑一輪就排在做完之後。
+    回 state：open 已經開著、opening 正在開、queued 等背景那一輪、failed 開不了（why 是原因）。
+    視窗真的開好由 _report_when_open 馬上回報核心（不等轉送程式 15 秒一次的回報），頁面看核心的狀態解鎖輸入框。"""
+    from rooms import dispatch
+    if not session:
+        raise ValueError("沒有指定對話")
+    if session in dispatch.open_windows():
+        dispatch.report_windows()
+        return {"state": "open"}
+    if time.time() - dispatch.reopened(session)[1] < CHAT_JUST_OPENED:
+        got = {"state": "opening"}
+    else:
+        r = open_after(session)
+        if not (r.get("queued") or r.get("opened")):
+            return {"state": "failed", "why": r.get("why") or "開不了視窗"}
+        if r.get("opened"):
+            dispatch.reopened(session, 0)          # 轉送程式看得到剛開過：它這時收到找這個人的訊息就不會再開一個
+        got = {"state": "queued" if r.get("queued") else "opening"}
+    threading.Thread(target=_report_when_open, args=(session,), daemon=True).start()
+    return got
+
+
+def _report_when_open(session, limit=90, poll=1):
+    from rooms import dispatch
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        try:
+            if os.path.exists(dispatch.open_after_path(session)):
+                deadline = time.time() + limit     # 還在等背景那一輪做完：從開始開視窗才算時間
+            windows = dispatch.open_windows()
+            if session in windows:
+                dispatch.report_windows(windows)
+                return
+        except Exception as error:
+            print("回報視窗開好了失敗", session, error, flush=True)
+        time.sleep(poll)
+
+
 def window_state(session):
     """給「開視窗」那顆鈕看：成員是不是正在背景跑一輪、是不是已經按了做完自動開。"""
     from rooms import dispatch
@@ -550,6 +592,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(window_states(data.get("sessions")))
             if urlparse(self.path).path == "/local/open":
                 return self._send(open_window(data.get("session", ""), data.get("account") or ""))
+            if urlparse(self.path).path == "/local/chat":
+                return self._send(open_chat(data.get("session", "")))
             if urlparse(self.path).path == "/local/open_after":
                 return self._send(open_after(data.get("session", "")))
             if urlparse(self.path).path == "/local/tools/start":

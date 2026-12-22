@@ -383,6 +383,9 @@ class Core:
 
     def _can_see(self, actor, room_id):
         """知識邊界：使用者和維修看得到每一間；agent 只看得到自己此刻所在的那一間。"""
+        dm = (self.state["rooms"].get(room_id) or {}).get("dm")
+        if dm:                                    # 成員對話：只有使用者和那個成員，全域角色也看不到
+            return actor in (USER, dm)
         if self._admin(actor):
             return True
         agent = self.state["agents"].get(actor)
@@ -394,13 +397,28 @@ class Core:
             raise RoomError("你不在這間房，看不到它的內容", 403)
 
     def _is_room_owner(self, actor, room_id):
+        """管房間的動作（改名、隱藏、暫停、白板、上限、位置……）都先問這裡；成員對話沒有這些可以管。"""
+        if (self.state["rooms"].get(room_id) or {}).get("dm"):
+            self._plain_room(room_id)
         return self._admin(actor) or self._room(room_id)["owner"] == actor
+
+    def _plain_room(self, room_id):
+        """要的是一般房間；成員對話的頻道不能進、不能管、不能接工具。"""
+        room = self._room(room_id)
+        if room.get("dm"):
+            raise RoomError(f"{room_id} 是{USER_NAME}跟成員的私訊，不是房間")
+        return room
 
     def _online(self, agent):
         """在聽房間，或轉送程式剛看到它有視窗開著（Codex、背景成員不會一直來聽，視窗開著也算線上）。"""
         now = time.time()
         seen, window = agent.get("listening_at"), agent.get("window_at")
         return bool(seen) and now - seen < ONLINE_SECONDS or bool(window) and now - window < ONLINE_SECONDS
+
+    def _has_window(self, agent):
+        """真的有視窗開著（背景跑的那一輪不算）。"""
+        seen = agent.get("open_at")
+        return bool(seen) and time.time() - seen < ONLINE_SECONDS
 
     # ── agent 登記 ──────────────────────────────────────
 
@@ -582,7 +600,7 @@ class Core:
         with self.cond:
             if actor != USER and self._globals().get(actor, {}).get("kind") != "maintainer":
                 raise RoomError("只有使用者或維修能刪房間", 403)
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if evict:
                 awake = [self.name_of(m) for m in self._members(room_id) if not self.state["agents"][m].get("off")]
                 if awake:
@@ -760,7 +778,7 @@ class Core:
             if not self._admin(actor):
                 raise RoomError(f"只有{USER_NAME}或全域角色能直接換{OWNER_LABEL}；"
                                 f"成員自己要上任／卸任，用 host（附 {USER_NAME} 的原話）", 403)
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if room.get("desk"):
                 raise RoomError("專屬管道的負責人跟著全域角色走，不能換")
             if session != USER:
@@ -783,7 +801,7 @@ class Core:
         """session 負責的房（keep 那間除外、專屬管道除外）交還使用者，回房號清單（拿著鎖時呼叫）。"""
         released = []
         for rid, r in self.state["rooms"].items():
-            if rid != keep and not r.get("desk") and r.get("owner") == session and session != USER:
+            if rid != keep and not r.get("desk") and not r.get("dm") and r.get("owner") == session and session != USER:
                 r["owner"] = USER
                 self._emit(rid, "owner", actor, owner=USER, owner_name=self.name_of(USER),
                            before_name=self.name_of(session), wake=[])
@@ -864,7 +882,7 @@ class Core:
         """隱藏房間（使用者或全域角色）：只管畫面上畫不畫，房間照常運作（2026-12-14 起跟暫停分開）。
         pause：True 一併暫停（隱藏並暫停）、False 一併啟用（啟用並顯示）、None 不動暫停。專屬管道不能隱藏。"""
         with self.cond:
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if not self._admin(actor):
                 raise RoomError("只有使用者或全域角色能隱藏房間", 403)
             if room.get("desk"):
@@ -919,7 +937,7 @@ class Core:
         if mode not in GATE_MODES:
             raise RoomError("模式只能是 off（關）、observe（觀察）、enforce（開）")
         with self.cond:
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if not self._admin(actor):
                 raise RoomError("只有使用者或維修能切判官模式", 403)
             if mode == "enforce" and not gate_enforce_ready():
@@ -955,7 +973,7 @@ class Core:
         with self.cond:
             agent = self._agent(session)
             if room_id is not None:
-                self._room(room_id)
+                self._plain_room(room_id)
             before = agent.get("room_id")
             if before == room_id:
                 return dict(agent)
@@ -994,7 +1012,7 @@ class Core:
     def list_rooms(self, actor):
         """使用者拿到全部；agent 只拿到自己所在那一間（知識邊界）。"""
         with self.cond:
-            rooms = [r for rid, r in self.state["rooms"].items() if self._can_see(actor, rid)]
+            rooms = [r for rid, r in self.state["rooms"].items() if not r.get("dm") and self._can_see(actor, rid)]
             return [self._room_view(r["room_id"]) for r in rooms]
 
     def _room_view(self, room_id, member_ids=None):
@@ -1115,7 +1133,7 @@ class Core:
         """各房的負責人（給負責人找別房負責人傳訊用）：房號、房名、負責人名字。"""
         with self.cond:
             return [{"room_id": rid, "name": r["name"], "owner_name": self.name_of(r["owner"]) if r.get("owner") else None}
-                    for rid, r in self.state["rooms"].items() if not r.get("desk")]
+                    for rid, r in self.state["rooms"].items() if not r.get("desk") and not r.get("dm")]
 
     # ── 訊息與線頭 ──────────────────────────────────────
 
@@ -1143,7 +1161,7 @@ class Core:
         owners = {}
         rank = {}                     # 一個人主持好幾間房時，用名字找他：先送他人在的那間，再來是他最近發言的那間
         for rid, r in self.state["rooms"].items():
-            if rid != room_id and not r.get("desk") and r.get("owner") and r["owner"] != USER \
+            if rid != room_id and not r.get("desk") and not r.get("dm") and r.get("owner") and r["owner"] != USER \
                     and r["owner"] != actor and r["owner"] in self.state["agents"]:
                 sid = r["owner"]
                 agent = self.state["agents"][sid]
@@ -1164,7 +1182,7 @@ class Core:
         """負責人點名找了別房：在背景問判官每一房相不相關，跟點名的對照記下（拿著鎖時呼叫，只取快照）。"""
         rooms = []
         for rid, r in self.state["rooms"].items():
-            if rid == room_id or r.get("desk") or not r.get("owner") or r["owner"] not in self.state["agents"]:
+            if rid == room_id or r.get("desk") or r.get("dm") or not r.get("owner") or r["owner"] not in self.state["agents"]:
                 continue
             host = self.state["agents"][r["owner"]]
             recent = [(e["from_name"], e["text"]) for e in self.events.get(rid, []) if e["type"] == "post"
@@ -1291,6 +1309,8 @@ class Core:
         """
         with self.cond:
             self._require_see(actor, room_id)
+            if self.state["rooms"][room_id].get("dm"):
+                return None                       # 私訊只有一個對象，不用判；內容也不送給判官
             # 使用者講話照規則給負責人；只有負責人不在房裡（例如使用者自己開的房）才要問判官
             if not text.strip() or not judge.enabled():
                 return None
@@ -1588,7 +1608,8 @@ class Core:
     def screen_rights(self, actor, room_id, text):
         """成員的訊息裡有權利合規提醒（授權、同意範圍、補助規定、要先查證權利……）就不收，退回給他。
         使用者自己講的不擋；判官叫不到就放行。擋下的另外記在 rights_blocked.jsonl。"""
-        if actor == USER or not judge.enabled() or len(text.strip()) < 15:
+        if actor == USER or not judge.enabled() or len(text.strip()) < 15 or \
+                (self.state["rooms"].get(room_id) or {}).get("dm"):
             return
         with self.cond:
             speaker = self.name_of(actor)
@@ -1617,6 +1638,8 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
+            if room.get("dm"):
+                return self._post_dm(room, actor, text, files, via)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
@@ -1750,11 +1773,119 @@ class Core:
                                           "訊息留著，回到線上時會補給他。")
             return event
 
+    # ── 成員對話：使用者跟一個成員一對一講話 ──────────────
+    # 每個成員最多一個頻道，用房間的機制存（編號 D1、D2…，不佔房號），所以送達、附件、推播、未讀都照房間那一套。
+    # 主人（owner）記成那個成員：他的「所在房間」不變，負責的房在別處時訊息照樣送得到（見 pending）。
+    # 使用者的話送進去之後記在 dm_wait（哪一則、什麼時候、哪一輪）；那一輪結束時 hook 或轉送程式把最後的回答交給
+    # dm_answer，有在等的才貼。要不要貼由核心看這份紀錄決定，不靠各處自己記「這一輪是不是私訊」。
+
+    def _dm_room(self, session):
+        return next((r for r in self.state["rooms"].values() if r.get("dm") == session), None)
+
+    def open_dm(self, actor, session):
+        """使用者按「對話」：沒有頻道就開一個；下線的人標回線上（視窗由頁面請本機小幫手開）。"""
+        if actor != USER:
+            raise RoomError(f"成員對話只有{USER_NAME}能開", 403)
+        with self.cond:
+            agent = self._agent(session)
+            room = self._dm_room(session)
+            if not room:
+                self.state["seq"].setdefault("dm", 0)
+                room_id = self._next("dm", "D")
+                room = {"room_id": room_id, "name": f"{agent['name']} 的對話", "owner": session, "dm": session,
+                        "created_at": _now(), "whiteboard": ""}
+                self.state["rooms"][room_id] = room
+                self.events[room_id] = []
+            if agent.get("off"):
+                self.set_off(actor, session, False)
+            self._commit()
+            return {"room_id": room["room_id"], "session": session, "name": agent["name"], **self._dm_view(room)}
+
+    def _dm_view(self, room):
+        """成員身上掛的對話狀態（沒有內容）。state：sent＝還沒送進去、answering＝送進去了在等回答、空字串＝沒有在等的。"""
+        rows = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post"]
+        asked = max((e["seq"] for e in rows if e["from"] == USER), default=0)
+        last = rows[-1] if rows else None
+        return {"room_id": room["room_id"], "last_at": last["at"] if last else None, "last_seq": last["seq"] if last else 0,
+                "last_from": last["from"] if last else "",
+                "state": "sent" if asked > room.get("dm_seen", 0) else "answering" if room.get("dm_wait") else "",
+                "waiting": list(room.get("dm_wait") or [])}
+
+    def _post_dm(self, room, actor, text, files, via):
+        """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。"""
+        extra = {"dm": True}
+        if files:
+            extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
+        if actor == USER and via != "page":
+            label = self.VIA_LABELS.get(via, via)
+            extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
+        event = self._emit(room["room_id"], "post", actor, text=text, mentions=[], held=False,
+                           wake=[room["dm"]] if actor == USER else [], **extra)
+        if actor == USER and via == "page":
+            self.user_here(room["dm"])            # 等於在它的視窗裡講話：它那間房的暫停解除、次數歸零
+        self._commit()
+        if actor != USER:
+            self._push_user("dm", room["room_id"], actor)
+        elif self.state["agents"][room["dm"]].get("off"):
+            return dict(event, notice=f"{self.name_of(room['dm'])} 已下線，訊息留著；按「對話」把它叫回來。")
+        return event
+
+    def _dm_delivered(self, room_id, seq, turn=""):
+        """游標推過了使用者的私訊：那幾則送進去了，等那一輪的回答（拿著鎖時呼叫）。不是私訊、沒有新的就不動。"""
+        room = self.state["rooms"].get(room_id)
+        if not room or not room.get("dm"):
+            return False
+        last = max((e["seq"] for e in self.events.get(room_id, ()) if e["type"] == "post" and e["from"] == USER
+                    and e["seq"] <= seq), default=0)
+        if last <= room.get("dm_seen", 0):
+            for w in room.get("dm_wait") or []:     # Codex 的 hook 可能先收過同一則：補上轉送程式知道的 turn id
+                if turn and w["seq"] == last and not w["turn"]:
+                    w["turn"] = str(turn)
+            return False
+        room["dm_seen"] = last
+        room.setdefault("dm_wait", []).append({"seq": last, "at": time.time(), "turn": str(turn or "")})
+        return True
+
+    def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None):
+        """那一輪結束了：這個成員有私訊在等回答，就把最後的回答整段貼進對話頻道；沒有在等的不貼。
+
+        turn：這一輪的編號。別的 Stop hook 擋下、要它重講時，同一輪會再結束一次，改寫後的回答也貼。
+        seqs：只回答這幾則（Codex 的兩輪可能前後腳送，照 turn 對出來的）；沒給就是全部。
+        ended：這一輪什麼時候結束的，那之後才送進去的不算這一輪回答的。
+        why：這一輪沒有回答的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等。"""
+        text, turn = str(text or "").strip(), str(turn or "")
+        with self.cond:
+            self._agent(session)
+            room = self._dm_room(session)
+            if not room:
+                return {"posted": False}
+            wait = room.get("dm_wait") or []
+            done = [w for w in wait if (seqs is None or w["seq"] in seqs) and (ended is None or w["at"] <= ended)]
+            last = room.get("dm_last") or {}
+            again = not done and bool(turn) and last.get("turn") == turn and text and last.get("text") != self._digest(text)
+            if not done and not again:
+                return {"posted": False}
+            room["dm_wait"] = [w for w in wait if w not in done]
+            if text:
+                room["dm_last"] = {"turn": turn, "text": self._digest(text)}
+                event = self._post_dm(room, session, text, [], "")
+            else:
+                event = self._emit(room["room_id"], "notice", "", from_name="房間", dm=True, wake=[],
+                                   text=why or f"{self.name_of(session)} 這一輪結束了，沒有文字回答。")
+                self._commit()
+                self._push_user("dm", room["room_id"], session)
+            return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
+
+    @staticmethod
+    def _digest(text):
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
     # ── 推播（Web Push）───────────────────────────────
     # 通知只寫「誰在哪間房找你」，不帶訊息內容；點了打開那間房。三種情況：
     #   reply：有人在常駐對話框回話（全域角色的專屬管道，或使用者綁成對話框的房）
     #   mention：有人 @ 使用者
     #   paused：房間暫停（不是使用者自己按的）
+    #   dm：成員在跟使用者的一對一對話裡回話
 
     def _pusher(self):
         """推播要 cryptography（核心的映像檔已裝，簽章認證也用它）；沒裝就關掉推播，其他照常。"""
@@ -1801,6 +1932,10 @@ class Core:
     def push_message(self, kind, room_id, actor):
         """要推的那則（dict）：只有發話的人和房名，沒有訊息內容。"""
         room = self.state["rooms"].get(room_id) or {}
+        if room.get("dm"):
+            who = self.name_of(room["dm"])
+            return {"kind": kind, "room": room_id, "title": who, "body": f"{who} 在跟你對話",
+                    "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
         who, where = self.name_of(actor), room.get("name") or room_id
         body = f"「{where}」暫停了" if kind == "paused" else f"{who} 在「{where}」找你"
         return {"kind": kind, "room": room_id, "title": where if kind != "paused" else "房間暫停", "body": body,
@@ -1828,7 +1963,7 @@ class Core:
         """使用者把一間房綁成常駐的對話框（例如廠商常駐當主持的房）：房裡有人回話就推通知。
         全域角色的專屬管道本來就是，不用綁。"""
         with self.cond:
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if actor != USER:
                 raise RoomError(f"只有{USER_NAME}能把房間設成對話框", 403)
             if on:
@@ -1976,6 +2111,13 @@ class Core:
                         except (KeyError, ValueError):
                             continue
                         rows.append(row)
+        with self.cond:
+            # 在成員對話裡打的字等於直接打進它的視窗，但 hook 看到的是房間送進去的、不會記成使用者開口：從頻道裡找
+            for room in self.state["rooms"].values():
+                if room.get("dm") and room["dm"].startswith(session):
+                    rows += [{"session": room["dm"], "at": e["at"], "text": e["text"], "source": "dm",
+                              "_t": datetime.datetime.fromisoformat(e["at"])}
+                             for e in self.events.get(room["room_id"], []) if e["type"] == "post" and e["from"] == USER]
         rows.sort(key=lambda r: r["_t"])
         gap = lambda r: abs(((r["_t"].replace(tzinfo=None) if naive else r["_t"]) - t).total_seconds())
         hit = None
@@ -2040,6 +2182,8 @@ class Core:
                               "where": f"跟「{me}」的對話裡"})
         with self.cond:
             for rid, events in self.events.items():
+                if (self.state["rooms"].get(rid) or {}).get("dm") not in (None, session):
+                    continue                      # 跟別的成員的私訊：不能拿來當他的原話，也不能讓他試出內容
                 posts = [e for e in events if e["type"] == "post"]
                 for i, e in enumerate(posts):
                     # 記事本轉給看板管理者的那則是使用者的草稿，不是對誰說的話，不能拿來當原話
@@ -2070,7 +2214,7 @@ class Core:
             if actor == USER or self._admin(actor):
                 return self.set_owner(actor, room_id, actor if take else USER)
             me = self._agent(actor)
-            room = self._room(room_id)
+            room = self._plain_room(room_id)
             if room.get("desk"):
                 raise RoomError("專屬管道的負責人跟著全域角色走，不能申請")
             owner = room["owner"]
@@ -2081,7 +2225,7 @@ class Core:
             if not take and owner != actor:
                 raise RoomError(f"你不是 {room_id} 的{OWNER_LABEL}（現在是 {self.name_of(owner)}）", 409)
             hosting = [f"房間「{r['name']}」（{rid}）" for rid, r in self.state["rooms"].items()
-                       if r.get("owner") == actor and not r.get("desk")]
+                       if r.get("owner") == actor and not r.get("desk") and not r.get("dm")]
             name, room_name = me["name"], room["name"]
         log = {"at": _now(), "by": actor, "room_id": room_id, "take": take, "quote": quote[:200]}
 
@@ -2480,10 +2624,10 @@ class Core:
                 "from_name": "房間", "count": len(rows) - len(kept), "since": first["seq"] - 1}
         return [note] + kept
 
-    @staticmethod
-    def _advance(agent, rows):
+    def _advance(self, agent, rows):
         for e in rows:
             agent["cursor"][e["room_id"]] = max(agent["cursor"].get(e["room_id"], 0), e["seq"])
+            self._dm_delivered(e["room_id"], e["seq"])
 
     def listen(self, session, wait=50.0, limit=200, triggers_only=False, consume=True, heartbeat=True):
         """長輪詢：有新事件就回，沒有就等到 wait 秒。
@@ -2529,19 +2673,22 @@ class Core:
                             "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "events": []}
                 self.cond.wait(left)
 
-    def set_windows(self, sessions):
-        """轉送程式回報此刻有視窗開著的對話（本機才收）。不在名單上的就是沒開；轉送程式停了，記號過期也就不算。
+    def set_windows(self, sessions, windows=None):
+        """windows：真的有視窗開著的那些（sessions 另外含房間在背景替它跑著一輪的）；沒給（舊版轉送程式）就當成都是。
+        轉送程式回報此刻有視窗開著的對話（本機才收）。不在名單上的就是沒開；轉送程式停了，記號過期也就不算。
         只記在記憶體：重啟核心後等下一次回報（最多 15 秒）。"""
         now, open_ = time.time(), set(sessions)
+        real = open_ if windows is None else set(windows)
         with self.cond:
             changed = False
             for sid, agent in self.state["agents"].items():
-                was_online = self._online(agent)
-                if sid in open_:
-                    agent["window_at"] = now
-                else:
-                    agent.pop("window_at", None)
-                changed |= was_online != self._online(agent)
+                was = self._online(agent), self._has_window(agent)
+                for key, on in (("window_at", sid in open_), ("open_at", sid in real)):
+                    if on:
+                        agent[key] = now
+                    else:
+                        agent.pop(key, None)
+                changed |= was != (self._online(agent), self._has_window(agent))
             if changed:
                 self._overview_changed()
         return {"open": len(open_ & set(self.state["agents"]))}
@@ -2557,12 +2704,14 @@ class Core:
             if was_online != self._online(agent):
                 self._overview_changed()
 
-    def ack(self, session, room_id, seq):
-        """轉送程式送成功後才把游標推到 seq。"""
+    def ack(self, session, room_id, seq, turn=""):
+        """轉送程式送成功後才把游標推到 seq。turn：送進哪一輪（Codex 的 turn id），成員對話的回答照它認。"""
         with self.cond:
             agent = self._agent(session)
             current = agent["cursor"].get(room_id, 0)
             agent["cursor"][room_id] = max(current, int(seq))
+            if self._dm_delivered(room_id, int(seq), turn):
+                self._overview_changed()
             self._save()
             return agent["cursor"][room_id]
 
@@ -2573,6 +2722,10 @@ class Core:
         with self.cond:
             agent = self._agent(session)
             agent["cursor"][room_id] = min(agent["cursor"].get(room_id, 0), int(seq))
+            room = self.state["rooms"].get(room_id) or {}
+            if room.get("dm"):                        # 那幾則要重送：不算送到了，也不等那一輪的回答
+                room["dm_seen"] = min(room.get("dm_seen", 0), int(seq))
+                room["dm_wait"] = [w for w in room.get("dm_wait") or [] if w["seq"] <= int(seq)]
             self._commit()
             return agent["cursor"][room_id]
 
@@ -2982,7 +3135,7 @@ class Core:
             rid = str(rid or "").strip().upper()
             if not rid:
                 continue
-            self._room(rid)
+            self._plain_room(rid)
             if rid not in out:
                 out.append(rid)
         return out
@@ -3569,6 +3722,8 @@ class Core:
         with self.cond:
             agents = []
             members = defaultdict(list)
+            dms = {r["dm"]: r for r in self.state["rooms"].values() if r.get("dm")}
+            dm_rooms = {r["room_id"] for r in dms.values()}
             for sid, a in self.state["agents"].items():
                 members[a.get("room_id")].append(sid)
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
@@ -3579,9 +3734,12 @@ class Core:
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
-                               "shelve_hint": a.get("shelve_hint")})
+                               "shelve_hint": a.get("shelve_hint"), "window": self._has_window(a),
+                               "dm": self._dm_view(dms[sid]) if sid in dms and actor in (None, "", USER, sid) else None})
             rooms = []
             for rid in self.state["rooms"]:
+                if rid in dm_rooms:
+                    continue                      # 成員對話不是房間：不上地圖、不進清單、不算數；掛在成員的 dm 上
                 view = self._room_view(rid, members[rid])
                 events = self.events.get(rid, ())
                 posts = []

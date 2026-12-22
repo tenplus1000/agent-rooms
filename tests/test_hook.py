@@ -50,7 +50,8 @@ class AutoRegisterTest(unittest.TestCase):
             with mock.patch.object(cli, "rewake") as wait, \
                     mock.patch("sys.stdin", mock.Mock(read=lambda: '{"session_id": "s-1", "hook_event_name": "%s"}' % event)):
                 cli.hook()
-            wait.assert_called_once_with("s-1")
+            wait.assert_called_once()
+            self.assertEqual(wait.call_args.args[0], "s-1")
 
 
 

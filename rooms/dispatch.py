@@ -431,6 +431,8 @@ def user_active(session, last_sent):
 
 def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
+    if is_dm(events):
+        return render_dm(events)
     from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
@@ -448,6 +450,23 @@ def render(room, session, events):
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
     return (REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
             + "\n\n房間的新訊息：\n" + "\n".join(lines))
+
+
+def batch_of(got):
+    """這一次要送哪些：(房號, 事件)。有使用者的私訊就先單獨送私訊（自己一輪或插進正在跑的那一輪），房間的留到下一圈。"""
+    from rooms.cli import dm_first
+    events = dm_first(got["events"])
+    return (events[0]["room_id"] if events and events[0].get("dm") else got["room_id"]), events
+
+
+def is_dm(events):
+    return bool(events) and bool(events[0].get("dm"))
+
+
+def render_dm(events):
+    """使用者的私訊：等於直接在它的視窗打字，不附房間規則和背景。開頭標 REOPEN_MARK：hook 看得出是房間送進去的。"""
+    from rooms.cli import line_for
+    return REOPEN_MARK + "\n".join(line_for(e, "") for e in events)
 
 
 def room_projects(room_id, session, codex=False):
@@ -512,11 +531,11 @@ class Worker(threading.Thread):
                     continue
                 if not got["events"]:
                     continue
-                room_id, events = got["room_id"], got["events"]
+                room_id, events = batch_of(got)
                 self.headless = got.get("headless")
                 self.wait_turn = bool(got.get("wait_turn"))
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
-                if len(self.sent) >= CAP_PER_HOUR:
+                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):      # 使用者自己打的字不受次數限制
                     if held != ("cap", events[-1]["seq"]):
                         self.note("capped", f"一小時內已叫醒 {CAP_PER_HOUR} 次，先停；訊息留著", light=True)
                         held = ("cap", events[-1]["seq"])
@@ -643,7 +662,9 @@ class Worker(threading.Thread):
             time.sleep(BACKOFF["detached"])
             return
         # 送出去了，或結果不確定：都推進游標，不自動重送
-        call("POST", "/api/ack", session=self.session, room_id=room_id, seq=events[-1]["seq"])
+        turn = result if isinstance(result, dict) else {}
+        call("POST", "/api/ack", session=self.session, room_id=room_id, seq=events[-1]["seq"],
+             turn=(turn.get("turn") or {}).get("id") or turn.get("turnId") or "")      # turn/start、turn/steer 的回應欄位不同
         self.last_sent = time.time()
         self.sent.append(self.last_sent)
         if error:
@@ -657,6 +678,46 @@ class Worker(threading.Thread):
         status = None if error else (after.get("threadRuntimeStatus") or {}).get("type")
         if status == "systemError":
             self.fail("failed_after", "訊息送進去了，但那一輪沒跑起來（對話變成錯誤狀態，常見是額度用完）", events)
+
+
+def codex_turn_ends(thread_id):
+    """這個 Codex 對話最近結束的幾輪（紀錄檔尾端），舊的在前：[{"turn", "at", "text", "aborted"}]。
+    task_complete 帶著那一輪最後的回答（last_agent_message），跟視窗裡看到的是同一段；被使用者中斷的是 turn_aborted。"""
+    roots = {WSL_SESSIONS, DESKTOP_SESSIONS} | {os.path.join(h, "sessions") for h in ACCOUNTS}
+    files = {os.path.realpath(f) for r in roots for f in glob.glob(os.path.join(r, "*", "*", "*", f"*{thread_id}*.jsonl"))}
+    if not files:
+        return []
+    ends = []
+    for line in _tail_lines(max(files, key=os.path.getmtime), 4_000_000):
+        if '"task_complete"' not in line and '"turn_aborted"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            p = row["payload"]
+            if row.get("type") == "event_msg" and p.get("type") in ("task_complete", "turn_aborted"):
+                at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                ends.append({"turn": p.get("turn_id") or "", "at": at, "text": p.get("last_agent_message") or "",
+                             "aborted": p["type"] == "turn_aborted"})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return ends
+
+
+def codex_dm_answers(agents):
+    """有使用者私訊在等回答的 Codex：那一輪結束了就把最後的回答交給核心貼進對話頻道。
+    在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。"""
+    for a in agents:
+        waiting = (a.get("dm") or {}).get("waiting")
+        if a.get("kind") != "codex" or not waiting:
+            continue
+        for end in codex_turn_ends(a["session"]):
+            seqs = [w["seq"] for w in waiting if (w["turn"] == end["turn"] if w.get("turn") else end["at"] >= w["at"])]
+            if not seqs:
+                continue
+            waiting = [w for w in waiting if w["seq"] not in seqs]
+            call("POST", "/api/dm/answer", session=a["session"], text=end["text"], turn=end["turn"], seqs=seqs,
+                 why="這一輪被中斷了，沒有回答。" if end["aborted"] else "")
+            log(a["session"], "私訊的回答貼進對話頻道", seqs)
 
 
 def spawn_claude(cwd, account, model=None, effort=None, mode=None):
@@ -1201,6 +1262,9 @@ class ClaudeWorker(Worker):
                            consume=0, heartbeat=0)
                 if not got["events"] or self.stop:
                     continue
+                seq, at = reopened(self.session)
+                if at > opened:                     # 使用者按「對話」剛開過視窗：等它起來，不再開一個
+                    opened_seq, opened = seq, at
                 if claude_alive(self.session):
                     # 開著：平常由 Stop／PostToolUse hook 送，這裡不插手。但 hook 等到 timeout 會被 Claude Code 結束
                     # （舊設定一天），之後視窗開著也叫不醒：閒著、訊息擺超過 HOOK_GRACE、又沒有 hook 在等，就亮燈說送不到
@@ -1439,12 +1503,13 @@ class HeadlessClaudeWorker(Worker):
                 if wait > 0:
                     time.sleep(min(wait, 60))   # 額度用完：訊息留著（游標沒推進），重置後補送
                     continue
+                room_id, events = batch_of(got)
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
-                if len(self.sent) >= CAP_PER_HOUR:
+                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):
                     self.note("capped", f"一小時內已叫醒 {CAP_PER_HOUR} 次，先停；訊息留著", light=True)
                     time.sleep(60)
                     continue
-                self.turn(got["room_id"], got["events"])
+                self.turn(room_id, events)
             except Exception as error:
                 log(self.session, "Claude 成員出錯", error)
                 time.sleep(BACKOFF["error"])
@@ -1585,6 +1650,7 @@ class HeadlessClaudeWorker(Worker):
             else:
                 self.note("model_fallback", f"這一輪被模型的安全過濾擋下，{how}（連續第 {member['blocked_streak']} 輪）")
             if errored:
+                self.dm_done("", "這一輪被模型的安全過濾擋下，沒有回答。")
                 return
         if done.returncode or result.get("is_error"):
             # 沒有 result 的錯誤（例如 2.1.355 跨帳號續接被拒：subtype=error_during_execution）原因在 errors 陣列，stderr 也有一份
@@ -1592,6 +1658,7 @@ class HeadlessClaudeWorker(Worker):
             why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
             self.fail("failed_after", f"那一輪沒跑完（{why[:200] or '程式被停掉或中斷，沒有留下原因'}）；"
                       f"訊息已送過不重送，可用 {claude_member_hint(self.session, member)} 接上看", events)
+            self.dm_done("", "這一輪沒跑完，沒有回答。")
             return
         self.reported = None
         log(self.session, "那一輪跑完", f"{result.get('duration_ms', 0) / 1000:.0f} 秒")
@@ -1599,8 +1666,33 @@ class HeadlessClaudeWorker(Worker):
         # 正式交件常在前面那段，代貼要整段一起貼，不能只貼最後一句
         earlier = result.get("earlier_results")
         earlier = [str(x).strip() for x in earlier if str(x).strip()] if isinstance(earlier, list) else []
-        self.relay_if_silent(room_id, events, "\n\n".join(earlier + ([said.strip()] if said.strip() else [])),
-                             retry=prompt is None)
+        answer = "\n\n".join(earlier + ([said.strip()] if said.strip() else []))
+        answered = self.dm_done(answer)
+        if is_dm(events):
+            return
+        if answered:
+            # 房間找它的這一輪中途收到使用者私訊：最後的回答是給使用者的，不能代貼進房間；只告訴找它的人沒等到回話
+            self.private_turn(room_id, events)
+            return
+        self.relay_if_silent(room_id, events, answer, retry=prompt is None)
+
+    def dm_done(self, text, why=""):
+        """這一輪結束了：有使用者私訊在等就貼進對話頻道（核心看紀錄決定）；回有沒有貼。"""
+        for wait in (0, 2, 5, 10, 20):
+            time.sleep(wait)
+            try:
+                return bool(call("POST", "/api/dm/answer", session=self.session, text=text, why=why).get("posted"))
+            except Exception as error:
+                log(self.session, "交私訊的回答失敗", error)
+        return False
+
+    def private_turn(self, room_id, events):
+        try:
+            after = call("GET", f"/api/rooms/{room_id}/history", since=events[-1]["seq"], limit=500, **{"as": self.session})
+            if not any(e.get("from") == self.session and e.get("type") == "post" for e in after):
+                self.fail("no_reply", f"這一輪中途 {USER_NAME} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", events)
+        except Exception as error:
+            log(self.session, "看不到它有沒有在房裡回話", error)
 
     # 5.6 的背景成員被安全過濾擋下時不讓 Claude Code 自己換模型（-p 沒設這個鍵就會換模型重跑，房間看起來像正常完成）
     NO_MODEL_SWITCH = json.dumps({"switchModelsOnFlag": False})
@@ -1681,6 +1773,8 @@ class HeadlessClaudeWorker(Worker):
 
 def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
+    if is_dm(events):
+        return render_dm(events)
     from rooms.cli import RULES, line_for, maintainer_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
@@ -1976,7 +2070,7 @@ def targets(agents, slack_members, fire_members=()):
     for a in agents:
         if a["session"] in slack_members or a["session"] in fire_members:
             wanted[a["session"]] = a["kind"]
-        elif a.get("room_id") and a["kind"] in ("codex", "claude"):
+        elif (a.get("room_id") or a.get("dm")) and a["kind"] in ("codex", "claude"):
             if not a.get("off"):
                 wanted[a["session"]] = a["kind"]
             elif a["kind"] == "codex":
@@ -2009,6 +2103,12 @@ def open_windows():
         except (OSError, ValueError):
             continue
     return windows.claude_open(claude_homes(), background) | windows.codex_open(ACCOUNTS)
+
+
+def report_windows(windows=None):
+    """告訴核心哪些對話有視窗開著（windows），和哪些算在線上（再加上房間在背景替它跑著一輪的）。"""
+    windows = open_windows() if windows is None else windows
+    call("POST", "/api/windows", sessions=sorted(windows | running_sessions()), windows=sorted(windows))
 
 
 def running_sessions():
@@ -2080,7 +2180,7 @@ def window_loop():
     """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
         try:
-            call("POST", "/api/windows", sessions=sorted(open_windows() | running_sessions()))
+            report_windows()
         except Exception as error:
             log("回報視窗狀態失敗", error)
         try:
@@ -2157,6 +2257,10 @@ def main():
             if time.time() - revived > 15:
                 revived = time.time()
                 revive(watch)
+            try:
+                codex_dm_answers(agents)
+            except Exception as error:
+                log("交 Codex 私訊的回答失敗", error)
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
                 if session in slack_members:

@@ -40,7 +40,7 @@ SigError = sigauth.SigError
 SSE_MAX_CONNECTIONS = 16        # 本機、遠端入口分開算
 SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
@@ -410,13 +410,18 @@ def make_handler(core, remote=False):
                                    triggers_only=flag("triggers_only", "0"), consume=flag("consume", "1"),
                                    heartbeat=flag("heartbeat", "1"))
             if method == "POST" and path == "/api/ack":
-                return core.ack(a["session"], a["room_id"], a["seq"])
+                return core.ack(a["session"], a["room_id"], a["seq"], a.get("turn", ""))
+            if method == "POST" and path == "/api/dm":
+                return core.open_dm(actor, a["session"])
+            if method == "POST" and path == "/api/dm/answer":
+                return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
+                                      float(a["ended"]) if a.get("ended") else None)
             if method == "POST" and path == "/api/accounts":
                 return core.set_accounts(a.get("accounts") or {}, a.get("settings"))
             if method == "POST" and path == "/api/autonames":
                 return core.set_auto_names(a.get("found") or {})
             if method == "POST" and path == "/api/windows":
-                return core.set_windows(a.get("sessions") or ())
+                return core.set_windows(a.get("sessions") or (), a.get("windows"))
             if method == "POST" and path == "/api/touch":
                 return core.touch(a["session"], a.get("gone") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/delivery":
@@ -476,7 +481,7 @@ def make_handler(core, remote=False):
                 if method == "POST":
                     return core.create_room(actor, a.get("name", ""), a.get("owner") or None)
                 return core.list_rooms(actor)
-            m = re.fullmatch(r"/api/rooms/(R\d+)(?:/(\w+))?", path)
+            m = re.fullmatch(r"/api/rooms/([RD]\d+)(?:/(\w+))?", path)
             if m:
                 room_id, sub = m.groups()
                 if sub is None and method == "GET":

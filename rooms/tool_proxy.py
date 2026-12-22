@@ -25,7 +25,7 @@ HELPER_GET = {"/local/accounts": "force", "/local/keys": "check", "/local/caps":
 TOOL_ACTIONS = {"/local/tools/start", "/local/tools/stop", "/local/tools/restart"}
 HELPER_POST = TOOL_ACTIONS | {"/local/accounts", "/local/accounts/remove", "/local/keys/add",
                               "/local/keys/switch", "/local/keys/scan", "/local/open",
-                              "/local/open_after", "/local/windows", "/local/folder", "/local/decide"}
+                              "/local/open_after", "/local/chat", "/local/windows", "/local/folder", "/local/decide"}
 
 
 def _identifier(value):
@@ -63,7 +63,7 @@ def _valid_action(path, data):
         return False
     if path in TOOL_ACTIONS:
         return set(data) == {"id"} and _tool_id(data["id"])
-    if path in ("/local/open", "/local/open_after"):
+    if path in ("/local/open", "/local/open_after", "/local/chat"):
         allowed = {"session", "account"} if path == "/local/open" else {"session"}
         account = data.get("account", "")
         return (data.keys() <= allowed and _identifier(data.get("session"))

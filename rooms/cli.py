@@ -138,6 +138,16 @@ def stdin_text(a):
 FYI_NOTE = "〔你沒被點名：這則是給別人的，房間判斷跟你的工作有關才讓你知道。不要動手做；要做什麼先在房裡問〕"
 
 
+# 每一則私訊都帶：Claude 有四個入口、Codex 有兩種送法，跟著訊息走才不會有哪個入口漏了規則
+DM_NOTE = (f"〔{USER_NAME} 在跟你一對一對話，等於直接在你的視窗打字。照常在這裡回答就好，這一輪最後的回答會整段原文出現在他的對話框；"
+           "不用 room say，內容也不要貼到房間〕")
+
+
+def dm_first(events):
+    """這一批裡有使用者私訊就先只送私訊：他等著回答，房間那些背景和找人的留著，下一次照常送（游標只推到送出去的）。"""
+    return [e for e in events if e.get("dm")] or events
+
+
 def line_for(event, room_name, me=None):
     """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
     me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。"""
@@ -145,6 +155,8 @@ def line_for(event, room_name, me=None):
         room_name = room_name.get(event["room_id"], event["room_id"])
     head = f"【房間 {room_name}（{event['room_id']}）｜來自 {event['from_name']}】"
     kind = event["type"]
+    if kind == "post" and event.get("dm"):
+        head = f"【使用者私訊｜來自 {event['from_name']}】{DM_NOTE}\n"
     if kind == "notice":
         return head + event["text"]
     if kind == "backlog":
@@ -355,6 +367,7 @@ def hook():
     """hook 不能擋住使用者：任何錯誤都不輸出、exit 0。"""
     global _hook_deadline
     _hook_deadline = time.monotonic() + HOOK_BUDGET
+    started = time.time()
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         session = payload.get("session_id", "")
@@ -371,9 +384,13 @@ def hook():
         if event_name in ("Stop", "SessionStart"):
             # Stop：每輪做完就等房間；SessionStart：剛開或 resume、還沒跑過任何一輪的對話也要等得到
             if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+                if event_name == "Stop":
+                    answer_dm(payload, session, started)
                 return            # `claude -p` 這類程式呼叫：它會等背景 hook 結束才退出，在這裡等房間會讓它卡死
             _hook_deadline = None    # 這條會一直等房間，時限不適用
-            return rewake(session)
+            if event_name == "SessionStart":
+                return rewake(session)
+            return rewake(session, lambda: answer_dm(payload, session, started))
         full = event_name == "UserPromptSubmit"
         overview = _quick("GET", "/api/overview", {})
         if not full and overview and any(a["session"] == session and a.get("wait_turn") for a in overview.get("agents", [])):
@@ -384,24 +401,30 @@ def hook():
             auto_register(session, payload)           # 沒登記過的對話：使用者開口就變成畫面上的一個點
         if overview and session in (overview.get("globals") or {}):
             return global_hook(session, event_name, full, overview)
-        rooms = _quick("GET", "/api/rooms", {"as": session})
-        if not rooms:
-            return
+        rooms = _quick("GET", "/api/rooms", {"as": session}) or []
         room = next((r for r in rooms if any(m["session"] == session for m in r["members"])), None)
         me = room and next(m for m in room["members"] if m["session"] == session)
-        if not me:
+        if not me and not any(a["session"] == session and a.get("dm") for a in (overview or {}).get("agents", [])):
             return
         # 房間叫醒那一輪也會觸發 UserPromptSubmit（task-notification），那不是使用者開口
         head = str(payload.get("prompt", ""))[:200]
         user_typed = full and "<task-notification>" not in head and not head.startswith(REOPEN_MARK)
         if user_typed:
             _quick("POST", "/api/user_here", {"session": session})   #使用者在場：互相 @ 的計數歸零
-        if user_typed and me.get("off"):
+        if user_typed and me and me.get("off"):
             _quick("POST", "/api/off", {"as": session, "session": session, "on": "0"})   #使用者回到這個對話了
         #使用者開口那一輪：把累積的都補上；做事中途：只有該叫醒他時才插話
         got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                             "triggers_only": "0" if full else "1"})
-        lines = [line_for(e, room["name"], session) for e in (got or {}).get("events", [])]
+        if not full and got:
+            got = dict(got, events=dm_first(got["events"]))
+        lines = [line_for(e, room["name"] if room else "", session) for e in (got or {}).get("events", [])]
+        if not me:                                # 沒進房的對話：只有使用者的私訊會找它，不附房間規則
+            if lines:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
+                                                         "additionalContext": "\n".join(lines)}}, ensure_ascii=False), flush=True)
+                _ack_shown(session, got)
+            return
         room_cmd = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "room")
         if str(payload.get("transcript_path", "")).startswith("/mnt/"):
             # Windows 那邊的 Claude（桌面版）：hook 經 wsl.exe 轉進來，它自己的 shell 要用 wsl.exe 叫房間
@@ -429,6 +452,30 @@ def hook():
         if _hook_deadline is None:              # 等房間的那條（Stop／SessionStart）出事：記下來，不然等待者默默消失
             wait_log(locals().get("session") or "?", "crash", repr(error)[:300])
         return
+
+
+DM_RETRY = (0, 2, 5, 10, 20, 30, 60, 60, 60)     # 核心剛好在重啟：回答不能丟，隔幾秒再交（秒）
+
+
+def answer_dm(payload, session, ended):
+    """這一輪做完了：把最後的回答交給核心，有使用者的私訊在等才會貼進對話頻道（要不要貼由核心看紀錄決定）。
+    ended：這一輪結束的時間；之後才送進去的私訊不是這一輪回答的。
+    Stop hook 在背景跑（asyncRewake），等核心回來不會卡住對話。"""
+    text = payload.get("last_assistant_message")
+    if not isinstance(text, str):
+        text = _last_assistant_text(payload.get("transcript_path", ""))      # 舊版沒帶這一欄才讀檔（可能落後一輪）
+    for wait in DM_RETRY:
+        time.sleep(wait)
+        try:
+            return call("POST", "/api/dm/answer", session=session, text=text, turn=payload.get("prompt_id") or "", ended=ended)
+        except CoreDown:
+            continue
+        except SystemExit:
+            return None                       # 沒登記過的對話、或舊版核心沒有這個入口
+        except Exception as error:
+            wait_log(session, "dm_error", repr(error)[:300])
+            return None
+    wait_log(session, "dm_lost", "核心一直連不上，私訊的回答沒貼成")
 
 
 def pre_tool(payload, session):
@@ -510,6 +557,8 @@ def global_hook(session, event_name, full, overview):
     """全域角色：不用待在房裡。開口那一輪給規則＋每間房的總覽＋找它的訊息；做事中途只在有人找它時插話。"""
     got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                         "triggers_only": "0" if full else "1"})
+    if not full and got:
+        got = dict(got, events=dm_first(got["events"]))
     names = {r["room_id"]: r["name"] for r in overview["rooms"]}
     lines = [line_for(e, names, session) for e in (got or {}).get("events", [])]
     if not full and not lines:
@@ -712,11 +761,13 @@ def summary_of(overview, budget=CONTEXT_BUDGET):
 FAILED = ("uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed")
 
 
-def rewake(session):
+def rewake(session, first=None):
     """Stop hook（asyncRewake）：這一輪做完就在背景等房間，有人找他時 exit 2 把他叫醒。
 
     閒著的 Claude 沒有別的入口叫得醒；Monitor 要它自己先開，所以改成每輪結束都自動接上。
     同一個對話只留最新的一個等待者（新的一輪結束會換掉舊的）。不在房裡就慢慢等，進房後自動接上。
+    first：開始等之前要做的事（交私訊的回答）。排在換掉舊的等待者之後：先交的話，舊的可能趁這時把新私訊送進去，
+    就會被當成這一輪已經回答的。
     """
     import signal
     import tempfile
@@ -732,6 +783,8 @@ def rewake(session):
             return False
     owner = claude_parent()
     wait_log(session, "start", f"owner={owner and owner[0]}")
+    if first:
+        first()
 
     def gone(signum=None, *_):
         # 視窗關了：這個等待者還是最新的那個，就馬上告訴核心他不在線上（畫面變回閒著、轉送程式改開視窗叫他）
@@ -762,7 +815,7 @@ def rewake(session):
             continue
         if not got["events"]:
             if not got["room_id"]:
-                time.sleep(10)
+                time.sleep(1)                   # 沒進房的對話也可能收到使用者的私訊：listen 自己會等，這裡只防空轉
             continue
         if not mine():
             wait_log(session, "superseded", "")
@@ -778,7 +831,13 @@ def rewake(session):
                 deferred = _last_seqs(got)
             time.sleep(BUSY_RECHECK)
             continue
+        if deferred:
+            # 剛從忙變閒＝那一輪剛結束，它的 Stop hook 正要起來接手：讓它先接（它會先交上一輪的回答），一秒後還是自己才送
+            deferred = None
+            time.sleep(1)
+            continue
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
+        got = dict(got, events=dm_first(got["events"]))
         lines = [line_for(e, names, session) for e in got["events"]]
         sys.stderr.write("\n".join(lines) + "\n")
         sys.stderr.flush()
