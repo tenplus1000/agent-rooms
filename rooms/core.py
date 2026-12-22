@@ -2878,7 +2878,9 @@ class Core:
             wake = [holder] if holder else []
         else:
             wake = []
-        wake = [w for w in wake if w in members]
+        # 人在別間也送得到的（見 pending）：這間的負責人、全域角色。其他人離開了就不叫
+        reach = members + [self.state["rooms"][task["room_id"]].get("owner"), *self._globals()]
+        wake = [w for w in wake if w in reach and w != actor and w in self.state["agents"]]
         self._emit(task["room_id"], "task", actor, task_id=task["id"], action=action,
                    status=task["status"], objective=task["objective"], note=note,
                    holder=holder, verifier=task["verifier"], wake=wake)

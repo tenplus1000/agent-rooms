@@ -179,6 +179,32 @@ class OwnRoomTest(OwnerAwayBase):
             self.assertEqual(sorted(got["wake"]), wake, (sender, text))
             self.assertEqual("s-claude" in got["mentions"], "@主持" in text)
 
+    def test_task_actions_reach_him_while_away(self):
+        def woken():
+            got = self.core.listen("s-claude", wait=0, triggers_only=True)["events"]
+            return [(e["room_id"], e["action"]) for e in got if e["type"] == "task"]
+        self.core.listen("s-claude", wait=0)
+        task = self.core.create_task("s-claude", self.room, "做這個", "做完")          # 檢查者沒指定：就是負責人
+        self.core.claim("s-cx", task["id"])
+        self.assertEqual(woken(), [])                                              # 領走只是記錄，照舊不叫
+        self.core.submit("s-cx", task["id"], "交了")
+        self.assertEqual(woken(), [(self.room, "submit")])
+        mine = self.core.create_task(USER, self.room, "他自己做的", "做完", USER)
+        self.core.claim("s-claude", mine["id"])
+        self.core.submit("s-claude", mine["id"], "交了")
+        self.core.close_task(USER, mine["id"], "achieved", "好")
+        self.assertEqual(woken(), [(self.room, "achieved")])                       # 他是做的人：結案也叫得到
+
+    def test_task_actions_reach_a_global_verifier_but_not_someone_who_left(self):
+        self.core.set_global(USER, "s-new", "maintainer")
+        task = self.core.create_task("s-claude", self.room, "給維修看", "做完", "s-new")
+        self.core.claim("s-cx", task["id"])
+        self.core.submit("s-cx", task["id"], "交了")
+        self.assertEqual(self.core.events[self.room][-1]["wake"], ["s-new"])
+        self.core.move("s-cx", "s-cx", self.home)                                  # 一般成員離開了：那間的事送不到他手上
+        self.core.close_task("s-new", task["id"], "achieved", "好")
+        self.assertEqual(self.core.events[self.room][-1]["wake"], [])
+
     def test_everyone_else_still_only_where_they_are(self):
         self.core.register("s-x", "codex", "路人")
         for who in ("s-new", "s-x"):
@@ -209,6 +235,9 @@ class OwnRoomTest(OwnerAwayBase):
         self.assertEqual(self.core.events[self.room][-1]["text"], "從 MCP 回")
 
     def test_hook_marks_the_other_room(self):
+        env = mock.patch.dict(os.environ, {"ROOMS_DISPATCHED": ""})                # 在背景成員裡跑測試時也一樣
+        env.start()
+        self.addCleanup(env.stop)
         text = self.run_hook("s-claude", "UserPromptSubmit")
         self.assertIn(f"【房間 房（{self.room}）｜來自 工人】〔不是你現在所在的房，回這間要加 --room {self.room}〕", text)
         self.assertIn("兩間都能發言、看紀錄", text)
