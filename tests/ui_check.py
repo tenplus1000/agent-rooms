@@ -539,6 +539,51 @@ def check_app():
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
 
 
+def check_reload():
+    """App 沒有網址列：手機頂端下拉重新載入、設定裡的重新載入鈕、新版提示（點了才重載）、sw 帶單色 badge。"""
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    until("navigator.serviceWorker.getRegistration().then(r => !!(r && r.active)) && !!navigator.serviceWorker.controller")
+    count = lambda: js("window.__reloads")
+    js("window.__reloads = 0; window.reloadPage = () => { window.__reloads++; }")
+    sw = js("fetch('/sw.js').then(r => r.text())")
+    check("重新載入：sw 的 showNotification 帶單色 badge（不是彩色圖示），icon 照舊", 'badge: "badge-96.png"' in sw
+          and 'icon: "icon-192.png"' in sw and "__BUILD__" not in sw)
+    gesture((200, 20, 0, 130)); settle()
+    check("重新載入：從頁面頂端下拉過門檻就重新載入", count() == 1)
+    gesture((200, 20, 0, 40)); settle()
+    check("重新載入：下拉不夠遠不重載", count() == 1)
+    gesture((200, 20, 0, -130)); settle()
+    gesture((200, 20, 130, 40)); settle()
+    check("重新載入：往上滑、橫著滑不重載", count() == 1)
+    gesture((200, 450, 0, 130)); settle()
+    check("重新載入：地圖上拖曳（不在頂端）不重載", count() == 1)
+    shot("手機 地圖上往下拖不重載")
+    tap("#mobileSettings")
+    check("重新載入：設定面板有重新載入鈕", visible(".mobilePanel [data-reload]"))
+    gesture((200, 20, 0, 130)); settle()
+    check("重新載入：面板開著時下拉不重載", count() == 1)
+    tap(".mobilePanel [data-reload]")
+    check("重新載入：設定的重新載入鈕會重載", count() == 2)
+    tap(".mobilePanel h3 button")
+    check("重新載入：沒有新版時不顯示更新提示", not visible("#updatebar"))
+    js("navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))"); settle()
+    check("重新載入：偵測到新版顯示提示，沒點之前不會自己重載", visible("#updatebar") and count() == 2
+          and "新版本" in js("document.getElementById('updatebar').textContent"))
+    shot("手機 有新版本提示")
+    tap("#updatebar")
+    check("重新載入：點提示才重載", count() == 3)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False); settle()
+    click(*center("#deskSettings")); settle()
+    check("重新載入：電腦的設定也有重新載入鈕", visible(".mobilePanel [data-reload]"))
+    click(*center(".mobilePanel h3 button")); settle()
+    ws.cdp("Emulation.clearDeviceMetricsOverride")
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+
+
+
 def double_tap(x, y):
     for _ in range(2):
         ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
@@ -1087,6 +1132,7 @@ def check_desk(mobile):
 
 try:
     check_app()
+    check_reload()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]
     sync(); js("fitAll()"); settle()
     images = []

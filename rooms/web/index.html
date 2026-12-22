@@ -21,7 +21,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-  font: 14px/1.45 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; overflow: hidden; }
+  font: 14px/1.45 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; overflow: hidden; overscroll-behavior-y: contain; }
 button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
@@ -520,6 +520,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   box-sizing: border-box; background: #4a2a12; color: #ffd8a8; border: 1px solid #c77a2e; border-radius: 8px; padding: 6px 12px;
   z-index: 55; display: none; font-size: 13px; line-height: 1.4; pointer-events: none; }
 #linkbar.on { display: block; }
+#pullhint { position: fixed; left: 50%; top: 0; z-index: 60; transform: translate(-50%, -60px); opacity: 0; pointer-events: none;
+  padding: 6px 14px; border-radius: 16px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; }
+#pullhint.on { opacity: 1; }
+#pullhint.ready { color: var(--accent); border-color: var(--accent); }
+#updatebar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--visible-top, 0px) + var(--top-h, 44px) + 8px); z-index: 61; display: none;
+  max-width: calc(100vw - 16px); border-color: var(--accent); color: var(--accent); background: var(--panel); box-shadow: 0 2px 10px rgba(0,0,0,0.5); }
+#updatebar.on { display: block; }
 #roomSettings { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
 :is(.mobilePanel, #mobileRooms) .line { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 :is(.mobilePanel, #mobileRooms) .line > span { flex: 1; min-width: 0; }
@@ -803,6 +810,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 <div id="attach"></div>
 <div id="linkbar" role="alert"></div>
 <div id="toast"></div>
+<div id="pullhint" aria-hidden="true"></div>
+<button id="updatebar" type="button">有新版本，點這裡更新</button>
 
 <script>
 "use strict";
@@ -4554,6 +4563,9 @@ function openSettings() {
     box.append(el("div", { class: "line" },
       el("span", {}, document.createTextNode("職位按鈕列"), el("small", { text: "選一排可左右滑動" })), ...modes));
   }
+  box.append(el("div", { class: "line" },
+    el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
+    el("button", { text: "重新載入", "data-reload": 1, on: { click: () => reloadPage() } })));
   contextSettings(box);
 }
 // 成員上下文怎麼算：存在核心（使用者層級），手機和電腦打開的是同一份
@@ -5588,6 +5600,65 @@ const sameKey = (buf, b64) => { if (!buf) return false; const a = new Uint8Array
 async function pushHash(endpoint) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
   return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join("").slice(0, 12);
+}
+// 重新載入：App（獨立視窗）沒有網址列，所以設定裡有鈕、手機頁面頂端可以下拉。service worker 是網路優先，重載拿到的就是新版。
+function reloadPage() { location.reload(); }
+// 下拉重新載入：只有手勢從頁面最上面開始才算（頂列、或已經在最頂的清單／抽屜）。
+// 對話視窗、地圖、看圖、面板和任何自己會捲動或拖曳的地方都不算，所以不會跟它們本來的拖曳打架。
+const PULL = { need: 90, max: 130, zone: "#top, #mobileRooms, #quota", skip: ".win, .layer, #stage, #toolpane, #bar, #roombar, #suggest, input, textarea, select" };
+const pull = { id: null, x: 0, y: 0, dy: 0, on: false };
+function pullAllowed(t) {
+  if (!mobileLayout() || S.layers.length || typingOpen() || !(t instanceof Element)) return false;
+  if (!t.closest(PULL.zone) || t.closest(PULL.skip)) return false;
+  for (let n = t; n && n !== document.documentElement; n = n.parentElement) {   // 往上找：任何一層已經捲下去就不算「在最頂」
+    if (n.scrollTop > 0) return false;
+  }
+  return true;
+}
+function pullDraw(dy) {
+  const h = $("pullhint");
+  h.classList.toggle("on", dy > 8);
+  h.classList.toggle("ready", dy >= PULL.need);
+  h.textContent = dy >= PULL.need ? "放開重新載入" : "下拉重新載入";
+  h.style.transform = `translate(-50%, ${Math.min(dy, PULL.max) - 40}px)`;
+}
+function pullEnd() {
+  const go = pull.on && pull.dy >= PULL.need;
+  pull.id = null; pull.on = false; pull.dy = 0;
+  $("pullhint").classList.remove("on", "ready");
+  if (go) reloadPage();
+}
+addEventListener("touchstart", e => {
+  pull.id = null; pull.on = false; pull.dy = 0;
+  if (e.touches.length !== 1 || !pullAllowed(e.target)) return;
+  const t = e.touches[0];
+  pull.id = t.identifier; pull.x = t.clientX; pull.y = t.clientY;
+}, { passive: true });
+addEventListener("touchmove", e => {
+  if (pull.id === null) return;
+  const t = [...e.touches].find(x => x.identifier === pull.id);
+  if (!t || e.touches.length !== 1) { pull.id = null; pull.on = false; $("pullhint").classList.remove("on", "ready"); return; }
+  const dx = t.clientX - pull.x, dy = t.clientY - pull.y;
+  if (!pull.on) {
+    if (Math.abs(dx) > 12 || dy < -12) { pull.id = null; return; }   // 橫著或往上滑：是別的手勢
+    if (dy > 12 && dy > Math.abs(dx) * 2) pull.on = true; else return;
+  }
+  pull.dy = dy;
+  pullDraw(dy);
+}, { passive: true });
+addEventListener("touchend", pullEnd, { passive: true });
+addEventListener("touchcancel", () => { pull.dy = 0; pullEnd(); }, { passive: true });
+// 新版提示：只提示，點了才重載（使用者可能正在打字）。
+const updateBar = $("updatebar");
+updateBar.onclick = () => reloadPage();
+function offerUpdate() { updateBar.classList.add("on"); }
+if (pwa.secure) {
+  const hadController = !!navigator.serviceWorker.controller;      // 第一次安裝（原本沒有 controller）不算「新版」
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController) offerUpdate(); });
+  let lastCheck = Date.now();
+  const checkUpdate = () => { lastCheck = Date.now(); pwa.reg?.update().catch(() => {}); };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastCheck > 5 * 60e3) checkUpdate(); });
+  setInterval(() => { if (!document.hidden && Date.now() - lastCheck > 30 * 60e3) checkUpdate(); }, 5 * 60e3);
 }
 if (pwa.secure) {
   navigator.serviceWorker.register("sw.js").then(r => { pwa.reg = r; drawQuota(); }).catch(e => { pwa.error = e.message; });

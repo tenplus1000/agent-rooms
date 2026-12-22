@@ -50,7 +50,18 @@ ICONS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/favicon.ico": ("fav
          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
          "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
          "/icon-192.png": ("icon-192.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png"),
-         "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png")}
+         "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png"),
+         "/badge-96.png": ("badge-96.png", "image/png")}
+
+
+def web_build():
+    """畫面檔（網頁、sw.js、manifest、圖示）的內容雜湊。送 sw.js 時換進 __BUILD__：畫面一改，sw.js 的位元組就變，
+    瀏覽器才認得有新版，已開著的 App 才能提示「有新版本」。"""
+    h = hashlib.sha256()
+    for path in sorted({INDEX_HTML, *(INDEX_HTML.parent / n for n, _ in ICONS.values())}):
+        if path.exists():
+            h.update(path.name.encode() + b"\0" + path.read_bytes())
+    return h.hexdigest()[:12]
 
 TASK_ACTIONS = {
     "claim": lambda c, a, t, b: c.claim(a, t),
@@ -315,6 +326,8 @@ def make_handler(core, remote=False):
                 name, kind = ICONS[path]
                 icon = INDEX_HTML.parent / name
                 if icon.exists():
+                    if name == "sw.js":
+                        return icon.read_bytes().replace(b"__BUILD__", web_build().encode()), kind
                     return icon.read_bytes(), kind
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():

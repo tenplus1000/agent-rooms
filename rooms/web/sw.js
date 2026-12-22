@@ -1,8 +1,11 @@
 // 房間 App 的 service worker：只快取畫面殼（網頁本身、圖示、manifest），讓「加到主畫面」的 App 離線也打得開；
 // /api/ 一律直接走網路、不經手，有鑰匙的請求和回應都不會進快取。另外接 Web Push：顯示通知、點了打開那間房。
-const SHELL = "rooms-shell-v1";
+// BUILD 由核心送出 sw.js 時換成畫面檔（index.html、圖示等）的雜湊：畫面一改，sw.js 的內容就變，
+// 瀏覽器偵測到新版，頁面才有辦法提示「有新版本」。
+const BUILD = "__BUILD__";
+const SHELL = "rooms-shell-" + BUILD;
 const FILES = ["./", "manifest.webmanifest", "favicon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png",
-  "icon-maskable-512.png"];
+  "icon-maskable-512.png", "badge-96.png"];
 const SHELL_URLS = new Set(FILES.map(f => new URL(f, self.registration.scope).href));
 const INDEX = new URL("./", self.registration.scope).href;
 
@@ -43,7 +46,7 @@ self.addEventListener("push", e => {
     tag: m.tag || m.room || "rooms",
     renotify: true,
     icon: "icon-192.png",
-    badge: "icon-192.png",
+    badge: "badge-96.png",           // 安卓狀態列的小圖示：只看透明度，要單色剪影，不然會變白方塊
     data: { room: m.room || "", url: m.url || "./" },
   }));
 });
