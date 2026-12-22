@@ -380,8 +380,10 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .msg .att { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .msg .att img { max-width: 220px; max-height: 160px; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; display: block; }
 .msg .att a { color: var(--accent); font-size: 12px; }
-.layer.gallery { background: #070a0f; padding: 60px 0; touch-action: pan-y pinch-zoom; }
-.gallery img { max-width: 100%; max-height: 100%; }
+.layer.gallery { background: #070a0f; padding: 60px 0; touch-action: none; overflow: hidden; overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
+.gallery img { max-width: 100%; max-height: 100%; transform-origin: 50% 50%; will-change: transform; cursor: zoom-in; -webkit-touch-callout: none; }
+.gallery img.zoomed { cursor: grab; }
+.gallery img.panning { cursor: grabbing; }
 .gallery nav { position: absolute; inset: 8px 12px auto; display: flex; align-items: center; gap: 12px; }
 .gallery nav span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gallery a { color: var(--accent); text-decoration: none; padding: 12px 4px; }
@@ -2124,6 +2126,7 @@ async function fillNotes(roomId) {
     el("b", { text: shut ? `待處理 ${mine.length} 則` : `待處理 ${mine.length}` }),
     fold ? el("span", { class: "fold-hint", text: shut ? "點開" : "收起" }) : null,
     el("button", { text: "全部知道了", on: { click: () => close(mine.map(t => t.id)) } })));
+  if (shut) return;
   for (const t of mine)
     w.notes.append(el("div", { class: "nr" },
       el("span", { class: "k", text: NOTE_KIND[t.kind] || t.kind }),
@@ -2299,6 +2302,9 @@ function fileUrl(f) { return `/api/files/${f.rel.split("/").map(encodeURICompone
 function openGallery(start) {
   const images = [...start.parentElement.querySelectorAll("img")];
   let index = images.indexOf(start), finger;
+  // 放大狀態：頁面本身不縮放也不捲動，兩指／滾輪放大後單指（滑鼠）拖曳平移；放大時左右滑不換張。
+  const view = { s: 1, x: 0, y: 0 }, ZMAX = 6, ZTAP = 2.5, pts = new Map();
+  let grip = null, tapAt = null, pinched = false, downOn = null;
   const photo = el("img", { draggable: "false" }), name = el("span"), count = el("output");
   const original = el("a", { text: "原圖 ↗", target: "_blank", rel: "noopener", title: "另開原圖" });
   const save = el("a", { text: "下載" });
@@ -2308,10 +2314,38 @@ function openGallery(start) {
   const prev = step(-1, "上一張", "prev"), next = step(1, "下一張", "next");
   const layer = el("div", { class: "layer gallery", role: "dialog", tabindex: "-1", "aria-label": "檢視圖片" },
     el("nav", {}, name, original, save, close), photo, prev, next, count);
+  const zoomed = () => view.s > 1.001;
+  function place() {
+    const b = layer.getBoundingClientRect(), w = photo.offsetWidth * view.s, h = photo.offsetHeight * view.s;
+    const mx = Math.max(0, (w - b.width) / 2), my = Math.max(0, (h - b.height) / 2);
+    view.x = Math.min(mx, Math.max(-mx, view.x));
+    view.y = Math.min(my, Math.max(-my, view.y));
+    photo.style.transform = zoomed() || view.x || view.y ? `translate(${view.x}px, ${view.y}px) scale(${view.s})` : "";
+    photo.classList.toggle("zoomed", zoomed());
+  }
+  function zoomTo(s, cx, cy) {
+    // 以 (cx, cy) 底下那一點為中心縮放
+    const b = layer.getBoundingClientRect(), lx = cx - b.left - b.width / 2, ly = cy - b.top - b.height / 2;
+    const ux = (lx - view.x) / view.s, uy = (ly - view.y) / view.s;
+    view.s = Math.min(ZMAX, Math.max(1, s));
+    view.x = lx - ux * view.s; view.y = ly - uy * view.s;
+    if (view.s === 1) view.x = view.y = 0;
+    place();
+  }
+  const toggleZoom = (cx, cy) => zoomTo(zoomed() ? 1 : ZTAP, cx, cy);
+  function rebase() {
+    const [a, c] = [...pts.values()];
+    if (!a) { grip = null; return; }
+    const b = layer.getBoundingClientRect(), m = c ? { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 } : a;
+    const lx = m.x - b.left - b.width / 2, ly = m.y - b.top - b.height / 2;
+    grip = { s: view.s, x: view.x, y: view.y, mx: m.x, my: m.y, d: c ? Math.hypot(a.x - c.x, a.y - c.y) : 0,
+      u: { x: (lx - view.x) / view.s, y: (ly - view.y) / view.s } };
+  }
   function show(i) {
     const thumb = images[i];
     if (!thumb) return;
     index = i;
+    view.s = 1; view.x = view.y = 0; place();
     prev.hidden = i === 0;
     next.hidden = i === images.length - 1;
     count.textContent = `${i + 1}／${images.length}`;
@@ -2332,22 +2366,75 @@ function openGallery(start) {
       show(index + (e.key === "ArrowLeft" ? -1 : 1));
     }
   }
+  layer.addEventListener("pointerdown", e => {
+    downOn = e.target;
+    if (e.target.closest("button, a") || (e.pointerType === "mouse" && e.button !== 0)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { layer.setPointerCapture(e.pointerId); } catch {}
+    pinched = pts.size > 1 || (pinched && pts.size > 0);
+    rebase();
+    if (e.pointerType === "mouse" && zoomed()) photo.classList.add("panning");
+  });
+  layer.addEventListener("pointermove", e => {
+    const p = pts.get(e.pointerId);
+    if (!p || !grip) return;
+    p.x = e.clientX; p.y = e.clientY;
+    const [a, c] = [...pts.values()], b = layer.getBoundingClientRect();
+    if (c) {
+      const m = { x: (a.x + c.x) / 2, y: (a.y + c.y) / 2 }, d = Math.hypot(a.x - c.x, a.y - c.y);
+      view.s = Math.min(ZMAX, Math.max(1, grip.d ? grip.s * d / grip.d : grip.s));
+      view.x = m.x - b.left - b.width / 2 - grip.u.x * view.s;
+      view.y = m.y - b.top - b.height / 2 - grip.u.y * view.s;
+      if (view.s === 1) view.x = view.y = 0;
+      place();
+    } else if (zoomed()) {
+      view.x = grip.x + a.x - grip.mx; view.y = grip.y + a.y - grip.my;
+      place();
+    }
+    if (e.cancelable) e.preventDefault();
+  });
+  const lift = e => {
+    if (!pts.has(e.pointerId)) return;
+    const dist = grip ? Math.hypot(e.clientX - grip.mx, e.clientY - grip.my) : 0;
+    pts.delete(e.pointerId);
+    photo.classList.remove("panning");
+    if (pts.size) { rebase(); return; }
+    grip = null;
+    const single = !pinched && e.type === "pointerup" && document.elementFromPoint(e.clientX, e.clientY) === photo && dist < 10;
+    pinched = false;
+    if (!single) { tapAt = null; return; }
+    if (e.pointerType === "mouse") { toggleZoom(e.clientX, e.clientY); return; }
+    const now = performance.now();
+    if (tapAt && now - tapAt.t < 380 && Math.hypot(e.clientX - tapAt.x, e.clientY - tapAt.y) < 40) {
+      tapAt = null; toggleZoom(e.clientX, e.clientY);
+    } else tapAt = { t: now, x: e.clientX, y: e.clientY };
+  };
+  layer.addEventListener("pointerup", lift);
+  layer.addEventListener("pointercancel", lift);
+  layer.addEventListener("wheel", e => {
+    e.preventDefault();
+    const dy = (e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY) * (e.ctrlKey ? 0.01 : 0.0025);
+    zoomTo(view.s * Math.exp(-dy), e.clientX, e.clientY);
+  }, { passive: false });
+  layer.addEventListener("touchmove", e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+  addEventListener("resize", place);
   layer.addEventListener("touchstart", e => {
-    finger = e.touches.length === 1 && !(window.visualViewport?.scale > 1) ? e.touches[0] : null;
+    finger = e.touches.length === 1 && !zoomed() ? e.touches[0] : null;
   }, { passive: true });
   layer.addEventListener("touchcancel", () => { finger = null; });
   layer.addEventListener("touchend", e => {
     if (!finger) return;
     const end = e.changedTouches[0], dx = end.clientX - finger.clientX, dy = end.clientY - finger.clientY;
     finger = null;
-    if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (!zoomed() && !pinched && Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (e.cancelable) e.preventDefault();
       show(index + (dx < 0 ? 1 : -1));
     }
   });
   [prev, next, close, original, save].forEach(bindTouchClick);
-  layer.addEventListener("click", e => { if (e.target === layer) closeLayer(id); });
-  const id = pushLayer(() => { removeEventListener("keydown", arrow); layer.remove(); });
+  // 在圖片上拖曳時指標被層捕捉，放開後的 click 會落在層上；只有一開始就按在空白處才算點背景關閉
+  layer.addEventListener("click", e => { if (e.target === layer && downOn === layer) closeLayer(id); });
+  const id = pushLayer(() => { removeEventListener("keydown", arrow); removeEventListener("resize", place); layer.remove(); });
   addEventListener("keydown", arrow);
   document.body.append(layer);
   show(index);

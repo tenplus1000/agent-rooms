@@ -539,6 +539,71 @@ def check_app():
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
 
 
+def double_tap(x, y):
+    for _ in range(2):
+        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        time.sleep(0.04)
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        time.sleep(0.08)
+    settle(0.5)
+
+
+def check_gallery_zoom(mobile, press, at, prev):
+    """放大後單指／滑鼠拖曳要能平移；放大時不換張，還原後才換；頁面本身不縮放、不捲動。"""
+    device = "手機" if mobile else "電腦"
+    pose = """(() => { const m = new DOMMatrix(getComputedStyle(document.querySelector('.gallery img')).transform);
+        return [m.a, m.e, m.f, document.querySelector('.gallery img').getBoundingClientRect().left,
+                window.visualViewport.scale, scrollX + scrollY, document.querySelector('.gallery .count, .gallery output').innerText]; })()"""
+    press(prev)
+    check(device + "：放大前先回到中間那張", at(2))
+    p0 = js(pose)
+    photo = center(".gallery img")
+    if mobile:
+        gesture((photo[0] - 30, photo[1], -90, 0), (photo[0] + 30, photo[1], 90, 0))
+    else:
+        mouse("mouseMoved", *photo)
+        for _ in range(4):
+            ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=photo[0], y=photo[1], deltaX=0, deltaY=-300)
+        settle(0.4)
+    p1 = js(pose)
+    check(device + "：放大後圖片變大、頁面沒被縮放或捲動",
+          p1[0] > 2 and p1[4] == 1 and p1[5] == 0 and js("document.querySelector('.gallery').scrollLeft + document.querySelector('.gallery').scrollTop") == 0)
+    shot(device + "放大後拖曳前")
+    if mobile:
+        gesture((300, 450, -130, -90))
+    else:
+        c = center(".gallery img")
+        drag((c[0] + 80, c[1] + 60), (c[0] - 60, c[1] - 40))
+    p2 = js(pose)
+    shot(device + "放大後拖曳後")
+    check(device + "：放大後拖曳，圖片左右上下都平移、沒有換張",
+          abs(p2[1] - p1[1]) > 30 and abs(p2[2] - p1[2]) > 20 and at(2) and p2[5] == 0 and p2[4] == 1)
+    if mobile:
+        gesture((300, 450, 130, 90))
+        p3 = js(pose)
+        check("手機：反方向拖曳回來（上下左右都能平移）", p3[1] > p2[1] and p3[2] > p2[2] and at(2))
+        gesture((100, 450, 200, 0))
+        check("手機：放大時往右滑不換張", at(2))
+        double_tap(*center(".gallery img"))
+    else:
+        click(*center(".gallery img")); settle(0.4)
+    p4 = js(pose)
+    check(device + ("：雙擊" if mobile else "：點擊") + "還原原尺寸", abs(p4[0] - p0[0]) < .01 and abs(p4[1]) < .5 and abs(p4[2]) < .5)
+    if mobile:
+        double_tap(*center(".gallery img"))
+        check("手機：雙擊放大", js(pose)[0] > 2)
+        double_tap(*center(".gallery img"))
+        gesture((300, 430, -190, 5))
+        check("手機：還原後左滑才換到下一張", at(3))
+    else:
+        click(*center(".gallery img")); settle(0.4)
+        check("電腦：點擊放大", js(pose)[0] > 2)
+        click(*center(".gallery img")); settle(0.4)
+        check("電腦：再點一次還原", abs(js(pose)[0] - p0[0]) < .01)
+        key("ArrowRight"); settle()
+        check("電腦：還原後右鍵仍可換到下一張", at(3))
+
+
 def check_gallery(mobile):
     device = "手機" if mobile else "電腦"
     prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
@@ -582,6 +647,7 @@ def check_gallery(mobile):
             check("電腦：左鍵上一張", at(2))
             key("ArrowRight"); settle()
             check("電腦：右鍵下一張", at(3))
+        check_gallery_zoom(mobile, press, at, prev)
         back()
         check(device + "：切圖後返回一次只關檢視器", not visible(".gallery") and visible(".win")
               and js("history.state.roomsDepth") == depth)
