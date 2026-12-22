@@ -505,6 +505,38 @@ class DetachOnSwitchTest(InPlaceTest):
         cr.strip_rc(self.path)
         self.assertTrue(cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)["same_account"])
 
+    def test_switching_keeps_the_conversation_chain_whole(self):
+        # Claude Code 把下一則訊息接在 RC 的 system 行後面；整行拿掉後要改接到它的 parent，鏈才不會斷
+        # （2026-12-22：斷了的對話 resume 只載到斷點之後，340、355 都一樣）
+        U = lambda n: f"{n:08d}-0000-4000-8000-000000000000"
+        first = C({"parentUuid": None, "uuid": U(1), "type": "user", "message": {"role": "user", "content": "一"}})
+        answer = C({"parentUuid": U(1), "uuid": U(2), "type": "assistant", "message": {"role": "assistant", "content": "好"}})
+        cmd = C({"parentUuid": U(2), "uuid": U(3), "type": "system", "subtype": "local_command",
+                 "content": "<command-name>/remote-control</command-name>"})
+        out = C({"parentUuid": U(3), "uuid": U(4), "type": "system", "subtype": "local_command",
+                 "content": "<local-command-stdout></local-command-stdout>"})
+        on = C({"parentUuid": U(4), "uuid": U(5), "type": "system", "subtype": "bridge_status",
+                "content": "/remote-control is active · code.claude.com/x"})
+        quoted = '\\"parentUuid\\":\\"' + U(5) + '\\"'
+        second = C({"parentUuid": U(5), "uuid": U(6), "type": "user", "message": {"role": "user", "content": "二 " + quoted}})
+        boundary = C({"parentUuid": None, "logicalParentUuid": U(5), "uuid": U(7), "type": "system", "subtype": "compact_boundary"})
+        before = self.write(owner(A1, O1), bridge(A1, O1), first, answer, cmd, out, on, second, boundary)
+        os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"
+        cr.prepare(self.path, self.second, self.homes, log=lambda *a: None)
+        rows = [json.loads(l) for l in open(self.path, encoding="utf-8")]
+        have = {r.get("uuid") for r in rows}
+        for r in rows:                                              # 每一行的 parent 都找得到
+            for key in ("parentUuid", "logicalParentUuid"):
+                self.assertTrue(r.get(key) is None or r[key] in have, (key, r))
+        by = {r.get("uuid"): r for r in rows}
+        self.assertEqual(by[U(6)]["parentUuid"], U(2))             # 連續拿掉三行，一路接回回答
+        self.assertEqual(by[U(7)]["logicalParentUuid"], U(2))
+        self.assertIn(U(5), by[U(6)]["message"]["content"])         # 訊息內文裡的字不動
+        saved = glob.glob(os.path.join(cr.STATE_DIR, "rc-strip", "*.removed.json"))
+        cr.restore(saved[0])
+        restored = open(self.path, "rb").read()
+        self.assertEqual(restored.replace(A2.encode(), A1.encode()).replace(O2.encode(), O1.encode()), before)
+
     def test_same_account_leaves_the_connection_alone(self):
         before = self.write(owner(A1, O1), bridge(A1, O1), RC_ON, TALK)
         os.environ["ROOMS_ACCOUNT_SWITCH"] = "1"

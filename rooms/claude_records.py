@@ -377,20 +377,57 @@ def _rc_record(line, after_rc_command):
     return False
 
 
+PARENT_KEY = re.compile(rb'(?<!\\)"(parentUuid|logicalParentUuid)":(null|"([0-9a-fA-F-]{36})")')
+
+
+def _relink(line, gone):
+    """這一行的 parentUuid／logicalParentUuid 指向被拿掉的行，就改接到那行自己的 parent。
+    回 (新的行, [[欄名, 原值, 新值], ...])；沒改回 (line, [])。只看 JSON 最外層的欄位（字串裡的會被跳脫，不會命中）。"""
+    changes, out, last = [], [], 0
+    for m in PARENT_KEY.finditer(line):
+        uid = m.group(3)
+        if uid is None or uid.decode() not in gone:
+            continue
+        new = gone[uid.decode()]
+        value = b"null" if new is None else b'"' + new.encode() + b'"'
+        out.append(line[last:m.start(2)])
+        out.append(value)
+        last = m.end(2)
+        changes.append([m.group(1).decode(), uid.decode(), new])
+    if not changes:
+        return line, []
+    out.append(line[last:])
+    return b"".join(out), changes
+
+
 def strip_rc(path):
     """換帳號開之前：拿掉紀錄裡所有 RC 的紀錄（連線、開關、「不顯示舊訊息」），讓 Claude Code 當成這段對話從沒開過 RC。
     RC 連線在伺服器上屬於開它的帳號；紀錄裡只要還有別的帳號開的連線，換帳號後開 RC 就是一條不補舊訊息的連線
     （noHistoryBackfill），手機上看不到之前的對話。2026-12-20 兩個帳號各實測過：拿光之後自己開 RC，舊對話都看得到。
-    逐塊讀寫、不留快取；拿掉的行連同行號存在 rc-strip/，可以用 restore() 放回。不改修改時間。回拿掉幾行。"""
+    Claude Code 會把下一則訊息的 parentUuid 接在 bridge_status／local_command 這些行後面；整行拿掉時，
+    指向它的後續行要改接到它自己的 parent（連續拿掉的一路往上接），不然對話鏈斷掉，resume 只載到斷點之後
+    （畫面出現「Earlier messages in this session weren't loaded」，模型也看不到前面；2026-12-22 340／355 都實測過）。
+    逐塊讀寫、不留快取；拿掉的行連同行號、改接過的行的原值存在 rc-strip/，可以用 restore() 放回。不改修改時間。回拿掉幾行。"""
     st = os.stat(path)
-    removed, tmp, after_cmd = [], path + ".rc-strip.tmp", False
+    removed, relinked, gone, tmp, after_cmd = [], [], {}, path + ".rc-strip.tmp", False
     with open(path, "rb") as src, open(tmp, "wb") as out:
         for no, line in enumerate(src, 1):
             if len(line) <= LINE_LIMIT and _rc_record(line, after_cmd):
                 removed.append([no, line.decode("utf-8", "replace")])
                 after_cmd = b"/remote-control" in line and b"command-name" in line
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    row = None
+                if isinstance(row, dict) and isinstance(row.get("uuid"), str):
+                    parent = row.get("parentUuid")
+                    gone[row["uuid"]] = gone.get(parent, parent) if isinstance(parent, str) else None
                 continue
             after_cmd = False
+            if gone and b"arentUuid" in line:
+                line, changes = _relink(line, gone)
+                if changes:
+                    relinked.append([no, changes])
             out.write(line)
         _drop_cache(src.fileno())
         out.flush()
@@ -401,11 +438,19 @@ def strip_rc(path):
     os.makedirs(os.path.join(STATE_DIR, "rc-strip"), exist_ok=True)
     keep = os.path.join(STATE_DIR, "rc-strip", f"{os.path.basename(path)}.{int(time.time())}.removed.json")
     with open(keep, "w", encoding="utf-8") as fh:
-        json.dump({"path": path, "removed": removed}, fh, ensure_ascii=False)
+        json.dump({"path": path, "removed": removed, "relinked": relinked}, fh, ensure_ascii=False)
     os.chmod(tmp, st.st_mode & 0o7777)
     os.replace(tmp, path)
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     return len(removed)
+
+
+def _unlink(line, changes):
+    """把 strip_rc 改接過的 parent 欄位放回原值（restore 用）。"""
+    for key, old, new in changes:
+        cur = b"null" if new is None else b'"' + new.encode() + b'"'
+        line = line.replace(b'"' + key.encode() + b'":' + cur, b'"' + key.encode() + b'":"' + old.encode() + b'"', 1)
+    return line
 
 
 def forget_links(bridges, home, log=print, name=""):
@@ -536,13 +581,14 @@ def restore(removed_json):
     path = info["path"]
     st = os.stat(path)                     # 放回去也不改修改時間：resume 清單照它排序
     rows = {no: text for no, text in info["removed"]}
+    relinked = {no: changes for no, changes in info.get("relinked") or []}   # 行號是原檔的行號
     tmp = path + ".restore.tmp"
     with open(path, "rb") as src, open(tmp, "wb") as out:
         no = 1
         for line in src:
             while no in rows:
                 out.write(rows.pop(no).encode("utf-8")); no += 1
-            out.write(line); no += 1
+            out.write(_unlink(line, relinked[no]) if no in relinked else line); no += 1
         for n in sorted(rows):
             out.write(rows[n].encode("utf-8"))
     os.replace(tmp, path)
