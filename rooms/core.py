@@ -396,6 +396,28 @@ class Core:
         if not self._can_see(actor, room_id):
             raise RoomError("你不在這間房，看不到它的內容", 403)
 
+    def _require_relay(self, actor, room_id, seq):
+        """房間代貼（轉送程式在一輪結束後替成員貼最後的輸出）能不能貼進這間（拿著鎖時呼叫）。
+        在房裡的照常；人在別間的，只限他負責的那間，而且那間叫醒過他、到 seq 為止都已經送到他手上
+        （seq 是那一批的最後一則，不一定就是叫他的那則：他可能是那一輪做到一半才被移走的）。
+        他自己發言不走這裡，照舊只能在所在的那間（_require_see）。"""
+        room = self._room(room_id)
+        if self._can_see(actor, room_id):
+            return
+        agent = self.state["agents"].get(actor)
+        if agent and not room.get("dm") and room["owner"] == actor and agent["cursor"].get(room_id, 0) >= seq and \
+                any(e["seq"] <= seq and actor in e.get("wake", ()) for e in self.events.get(room_id, [])):
+            return
+        raise RoomError("這間沒有叫他的訊息要回，不能代貼", 403)
+
+    def spoke(self, actor, room_id, since):
+        """他在這間、這一則之後說過話沒（轉送程式決定要不要代貼用）。只回有沒有，不給內容：
+        人在別間的負責人看不到他負責那間的紀錄，這裡也不替他開。"""
+        with self.cond:
+            self._require_relay(actor, room_id, since)
+            return {"spoke": any(e["seq"] > since and e["type"] == "post" and e["from"] == actor
+                                 for e in self.events.get(room_id, []))}
+
     def _is_room_owner(self, actor, room_id):
         """管房間的動作（改名、隱藏、暫停、白板、上限、位置……）都先問這裡；成員對話沒有這些可以管。"""
         if (self.state["rooms"].get(room_id) or {}).get("dm"):
@@ -1302,13 +1324,13 @@ class Core:
         kind = {"claude": "Claude", "codex": "Codex"}.get(agent["kind"], agent["kind"] or "agent")
         return kind + ("，房間負責人" if room["owner"] == sid else "") + "：" + doing
 
-    def judge_wake(self, actor, room_id, text):
+    def judge_wake(self, actor, room_id, text, relay=None):
         """成員發言時問判官：除了被 @ 的人，還有誰該被叫醒（呼叫時不拿鎖，判官慢不會卡住整個房間）。
 
         回 {"probs": {名字: 機率}} 或 {"error": 原因}；不用問（使用者講話、@all、判官關著、沒有別人可問）回 None。
         """
         with self.cond:
-            self._require_see(actor, room_id)
+            self._require_see(actor, room_id) if relay is None else self._require_relay(actor, room_id, relay)
             if self.state["rooms"][room_id].get("dm"):
                 return None                       # 私訊只有一個對象，不用判；內容也不送給判官
             # 使用者講話照規則給負責人；只有負責人不在房裡（例如使用者自己開的房）才要問判官
@@ -1625,9 +1647,10 @@ class Core:
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
-    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page"):
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", relay=None):
         """via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
-        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。"""
+        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
+        relay：房間代貼時填這間送給他的那一批最後一則的編號（只有本機的轉送程式能填），人在別間也貼得進他負責的那間。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
@@ -1636,7 +1659,7 @@ class Core:
         if not text.strip() and not files:
             raise RoomError("訊息不能是空的")
         with self.cond:
-            self._require_see(actor, room_id)
+            self._require_see(actor, room_id) if relay is None else self._require_relay(actor, room_id, relay)
             room = self.state["rooms"][room_id]
             if room.get("dm"):
                 return self._post_dm(room, actor, text, files, via)

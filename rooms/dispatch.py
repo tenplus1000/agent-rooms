@@ -1700,13 +1700,29 @@ class HeadlessClaudeWorker(Worker):
                 log(self.session, "交私訊的回答失敗", error)
         return False
 
+    def asked_in(self, room_id, events):
+        """這一批是哪幾間叫醒他的：{房號: 那間的事件}。主持人在別間時，叫他的那間跟他人在的那間（room_id）不是同一間。"""
+        rooms = {}
+        for e in events:
+            rooms.setdefault(e.get("room_id") or room_id, []).append(e)
+        woke = {rid: es for rid, es in rooms.items() if any(self.session in e.get("wake", ()) for e in es)}
+        return woke or {room_id: events}
+
+    def silent_in(self, room_id, events):
+        """叫醒他的那幾間裡，他這一輪沒說過話的。每間各看各的：在所在的那間說過話，不算回了別間。"""
+        silent = {}
+        for rid, es in self.asked_in(room_id, events).items():
+            try:
+                if not call("GET", f"/api/rooms/{rid}/spoke", since=last_seqs(es, rid)[rid], **{"as": self.session})["spoke"]:
+                    silent[rid] = es
+            except Exception as error:
+                log(self.session, "看不到它有沒有在房裡回話", rid, error)
+        return silent
+
     def private_turn(self, room_id, events):
-        try:
-            after = call("GET", f"/api/rooms/{room_id}/history", since=events[-1]["seq"], limit=500, **{"as": self.session})
-            if not any(e.get("from") == self.session and e.get("type") == "post" for e in after):
-                self.fail("no_reply", f"這一輪中途 {USER_NAME} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", events)
-        except Exception as error:
-            log(self.session, "看不到它有沒有在房裡回話", error)
+        silent = [e for es in self.silent_in(room_id, events).values() for e in es]
+        if silent:
+            self.fail("no_reply", f"這一輪中途 {USER_NAME} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", silent)
 
     # 5.6 的背景成員被安全過濾擋下時不讓 Claude Code 自己換模型（-p 沒設這個鍵就會換模型重跑，房間看起來像正常完成）
     NO_MODEL_SWITCH = json.dumps({"switchModelsOnFlag": False})
@@ -1746,43 +1762,53 @@ class HeadlessClaudeWorker(Worker):
 
         背景成員最後寫的話只在它自己的輸出裡，房間看不到；它忘了 say、或以為「等一下會被叫醒」時，
         找它的人會一直等（2026-12-15 R40 物資補帳：改完說「測試跑完房間會叫醒我」就結束，升級沒收到）。
-        不靠規則文字提醒它，由程式看這一輪有沒有發言。"""
+        不靠規則文字提醒它，由程式看這一輪有沒有發言。
+        貼回叫他的那間；一批跨好幾間就各間各貼一則、各 @ 那間找他的人：只貼一間，另一間的人照樣一直等。"""
         if not said.strip():
             return
+        text = said.strip()
+        if len(text) > self.RELAY_CLIP:
+            text = text[:self.RELAY_CLIP] + f"…（全文在 {os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl')}）"
+        silent = self.silent_in(room_id, events)
+        if not silent:
+            return
         try:
-            after = call("GET", f"/api/rooms/{room_id}/history", since=events[-1]["seq"], limit=500,
-                         **{"as": self.session})
-            if any(e.get("from") == self.session and e.get("type") == "post" for e in after):
-                return
-            me = call("GET", "/api/overview")["agents"]
-            names = {a["session"]: a["name"] for a in me}
+            names = {a["session"]: a["name"] for a in call("GET", "/api/overview")["agents"]}
+        except Exception as error:
+            log(self.session, "代貼最後的輸出失敗", error)
+            return
+        refused = {}                        # {房號: (原因, 找他的人)}
+        for rid, es in silent.items():
             askers = []
-            for e in events:
+            for e in es:
                 if self.session in e.get("wake", ()) and e.get("from") != self.session:
                     who = USER_NAME if e.get("from") == USER else names.get(e.get("from"))
                     if who and who not in askers:
                         askers.append(who)
-            text = said.strip()
-            if len(text) > self.RELAY_CLIP:
-                text = text[:self.RELAY_CLIP] + f"…（全文在 {os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl')}）"
             head = "（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）"
             try:
-                call("POST", f"/api/rooms/{room_id}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
-                     **{"as": self.session})
+                call("POST", f"/api/rooms/{rid}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
+                     relay=last_seqs(es, rid)[rid], **{"as": self.session})
+                self.note("relayed", f"這一輪沒在房裡回話，最後的輸出已代貼進 {rid}")
             except Refused as error:
-                # 房間明確不收（例如判官擋下）：代貼的人改不了內容，交回它自己照原因改寫再說。只補一輪，免得來回打轉
-                if not retry:
-                    self.note("relay_refused", f"代貼被房間拒收，補的那一輪也沒在房裡回話：{error}", light=True)
-                    return
-                self.note("relay_refused", f"代貼被房間拒收，交回它自己改寫：{error}")
-                who = "、".join(askers) or "找你的人"
-                self.turn(room_id, events, prompt=(
-                    f"（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{error}\n"
-                    f"請照這個原因改寫，自己用 room say 回給 {who}（房號 {room_id}）。"))
-                return
-            self.note("relayed", "這一輪沒在房裡回話，最後的輸出已代貼進房間")
-        except Exception as error:
-            log(self.session, "代貼最後的輸出失敗", error)
+                refused[rid] = (error, "、".join(askers) or "找你的人")
+            except Exception as error:      # 一間貼不了，其他間照貼
+                log(self.session, "代貼最後的輸出失敗", rid, error)
+        if not refused:
+            return
+        # 房間明確不收（例如判官擋下）：代貼的人改不了內容，交回它自己照原因改寫再說。只補一輪（幾間都不收也是一輪），免得來回打轉
+        why = "；".join(f"{rid}：{error}" for rid, (error, _) in refused.items())
+        if not retry:
+            self.note("relay_refused", f"代貼被房間拒收，補的那一輪也沒在房裡回話：{why}", light=True, rooms=list(refused))
+            return
+        self.note("relay_refused", f"代貼被房間拒收，交回它自己改寫：{why}")
+        # 人在別間時不能自己去那間 say：請它把改好的內容當最後的輸出，由房間再代貼一次
+        how = "\n".join(f"- 回給 {who}（房號 {rid}）：" + ("自己用 room say 說。" if rid == room_id else
+                        "你人不在那間，不能用 room say；把改好的內容完整寫成這一輪最後的輸出，房間會代貼過去。")
+                        for rid, (_, who) in refused.items())
+        self.turn(room_id, [e for rid in refused for e in silent[rid]], prompt=(
+            f"（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{why}\n"
+            f"請照這個原因改寫：\n{how}"))
 
 
 def render_claude(room, session, events):
