@@ -53,6 +53,7 @@ GLOBAL_KINDS = {
 }
 # 兩個職位在畫面上的預設叫法；使用者可以改（role_titles），程式不認任何特定的名字
 ROLE_TITLES = {"maintainer": "維修", "resident": "常駐"}
+DM_VIEW_SECONDS = 75      # 成員對話框：頁面每 20 秒報一次「開著」，這麼久沒報就算關了（手機收起、斷線、分頁被關）
 ONLINE_SECONDS = 75          # 監聽一輪最長 50 秒，再寬一點才算離線
 MAX_HOPS = int(os.environ.get("ROOMS_MAX_HOPS", "60"))   # agent 之間連續互相 @ 幾次就暫停（agentchattr 的 loop guard）；每間房可另設，0＝不限
 JUDGE_CONTEXT = 4             # 判官看這則之前最近幾則發言（看得出誰派的工作）
@@ -137,6 +138,7 @@ class Core:
         self.data = Path(data_dir)
         (self.data / "rooms").mkdir(parents=True, exist_ok=True)
         self.cond = threading.Condition()
+        self._dm_viewers = {}   # session -> {開著它對話框的那一頁: (到期時間, 到期計時器)}；只在記憶體
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
         self._overview_condition = threading.Condition()
@@ -1812,6 +1814,45 @@ class Core:
             self._commit()
             return {"room_id": room["room_id"], "session": session, "name": agent["name"], **self._dm_view(room)}
 
+    def _dm_open(self, session):
+        """使用者此刻有沒有開著跟這個成員的對話框（任何一台裝置）。"""
+        now = time.time()
+        return any(until > now for until, _ in self._dm_viewers.get(session, {}).values())
+
+    def dm_viewing(self, actor, session, client, on=True, seen=0):
+        """頁面回報：這一頁（client）開著或剛關掉跟 session 的對話框。seen：畫面上看到第幾則，看到了就不算未讀。"""
+        if actor != USER:
+            raise RoomError(f"成員對話只有{USER_NAME}能開", 403)
+        with self.cond:
+            room = self._dm_room(session)
+            if not room:
+                return {"open": False}
+            was = self._dm_open(session)
+            viewers = self._dm_viewers.setdefault(session, {})
+            old = viewers.pop(client, None)
+            if old:
+                old[1].cancel()
+            if on:
+                timer = threading.Timer(DM_VIEW_SECONDS, self._dm_view_expire, (session, client))
+                timer.daemon = True
+                viewers[client] = (time.time() + DM_VIEW_SECONDS, timer)
+                timer.start()
+            if room.get("dm_unread") and seen >= room["dm_unread"]:
+                del room["dm_unread"]
+                self._commit()
+            elif was != self._dm_open(session):
+                self._overview_changed()
+            return {"open": self._dm_open(session)}
+
+    def _dm_view_expire(self, session, client):
+        """心跳停了：拿掉那一頁；沒有別頁開著就叫各裝置重抓總覽。"""
+        with self.cond:
+            viewers = self._dm_viewers.get(session, {})
+            if client in viewers and viewers[client][0] <= time.time():
+                del viewers[client]
+                if not self._dm_open(session):
+                    self._overview_changed()
+
     def _dm_view(self, room):
         """成員身上掛的對話狀態（沒有內容）。state：sent＝還沒送進去、answering＝送進去了在等回答、空字串＝沒有在等的。"""
         rows = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post"]
@@ -1819,6 +1860,7 @@ class Core:
         last = rows[-1] if rows else None
         return {"room_id": room["room_id"], "last_at": last["at"] if last else None, "last_seq": last["seq"] if last else 0,
                 "last_from": last["from"] if last else "",
+                "open": self._dm_open(room["dm"]), "unread": bool(room.get("dm_unread")),
                 "state": "sent" if asked > room.get("dm_seen", 0) else "answering" if room.get("dm_wait") else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
@@ -1832,6 +1874,10 @@ class Core:
             extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
         event = self._emit(room["room_id"], "post", actor, text=text, mentions=[], held=False,
                            wake=[room["dm"]] if actor == USER else [], **extra)
+        if actor == USER:
+            room.pop("dm_unread", None)
+        else:
+            room["dm_unread"] = event["seq"]       # 開著對話框的頁面回報看到了才清掉
         if actor == USER and via == "page":
             self.user_here(room["dm"])            # 等於在它的視窗裡講話：它那間房的暫停解除、次數歸零
         self._commit()

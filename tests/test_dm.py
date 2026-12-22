@@ -112,6 +112,44 @@ class ChannelTest(DmBase):
         self.assertTrue(again.dm_answer("s-cx", "好")["posted"])
 
 
+class ViewingTest(DmBase):
+    def shown(self):
+        dm = self.view("s-cx")["dm"]
+        return dm["open"], dm["unread"]
+
+    def test_mark_follows_open_dialogs_on_any_device(self):
+        self.dm("s-cx")
+        self.assertEqual(self.shown(), (False, False))
+        self.core.dm_viewing(USER, "s-cx", "phone")
+        self.core.dm_viewing(USER, "s-cx", "laptop")
+        self.core.dm_viewing(USER, "s-cx", "phone", on=False)
+        self.assertEqual(self.shown(), (True, False))
+        self.core.dm_viewing(USER, "s-cx", "laptop", on=False)
+        self.assertEqual(self.shown(), (False, False))
+        with self.assertRaises(RoomError):
+            self.core.dm_viewing("s-cx", "s-cx", "x")
+
+    def test_closes_by_itself_when_the_heartbeat_stops_and_tells_other_devices(self):
+        self.dm("s-cx")
+        with mock.patch("rooms.core.DM_VIEW_SECONDS", 0.2):
+            self.core.dm_viewing(USER, "s-cx", "phone")
+        revision = self.core.wait_for_overview_change(-1, 0)
+        self.assertEqual(self.shown(), (True, False))
+        self.assertGreater(self.core.wait_for_overview_change(revision, 3), revision)
+        self.assertEqual(self.shown(), (False, False))
+
+    def test_answer_stays_unread_until_a_dialog_has_shown_it(self):
+        room = self.dm("s-cx")
+        seq = self.core.post(USER, room, "做一下")["seq"]
+        self.core.ack("s-cx", room, seq)
+        answer = self.core.dm_answer("s-cx", "好了")["seq"]
+        self.assertEqual(self.shown(), (False, True))
+        self.core.dm_viewing(USER, "s-cx", "phone", seen=seq)             # 畫面還停在舊的
+        self.assertTrue(self.shown()[1])
+        self.core.dm_viewing(USER, "s-cx", "phone", on=False, seen=answer)
+        self.assertEqual(self.shown(), (False, False))
+
+
 class AnswerTest(DmBase):
     def test_answer_is_posted_whole_and_only_when_something_was_asked(self):
         room = self.dm("s-cx")

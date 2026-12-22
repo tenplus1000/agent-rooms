@@ -1152,9 +1152,7 @@ function roomOf(id) {
   const a = dmAgent(id);
   return a && { room_id: id, name: `跟 ${a.name} 對話`, dm: a.session, members: [], recent: [], lit_kinds: {} };
 }
-const DM_MARK = 10 * 60 * 1000;      // 這麼久沒有新的來回，地圖上的私訊標記就收掉
-const dmActive = a => !!a?.dm?.last_at && Date.now() - new Date(a.dm.last_at) < DM_MARK;
-const dmUnread = a => !!a?.dm && a.dm.last_seq > (seenSeq[a.dm.room_id] || 0) && a.dm.last_from !== S.ov.user.id;
+const dmUnread = a => !!a?.dm?.unread;      // 核心記的：任何一台裝置看過就算看過
 const globals = () => S.ov ? Object.entries(S.ov.globals || {}).map(([sid, g]) => ({ sid, ...g, name: nameOf(sid) })) : [];
 const callOf = g => g.alias || g.name;
 // 兩個全域職位：種類固定，叫法（職位名稱）由使用者在畫面上改，存在核心
@@ -1544,12 +1542,15 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
   dot.append(el("text", { x, y: y + (isOwner ? 22 : 18), class: "dot-label", "text-anchor": "middle", text: m.name }));
   const chat = agentBy(m.session);
-  if (dmActive(chat)) {                        // 正在跟使用者私訊：左上角一個小泡泡，只表示在聊，不露內容
-    const bx = x - r - 12, by = y - lift - r - 9, fresh = dmUnread(chat);
+  if (chat?.dm?.open) {                        // 使用者正開著跟它的對話框：左上角一個小泡泡，只表示在聊，不露內容
+    const bx = x - r - 12, by = y - lift - r - 9;
     dot.append(el("g", { class: "dmark", "data-dm-mark": m.session, transform: `translate(${bx},${by})` },
       el("path", { d: "M3 0h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8l-4 3.5V10H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3z",
-        fill: fresh ? "var(--accent)" : "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.2 }),
-      ...[4.2, 7.5, 10.8].map(cx => el("circle", { cx, cy: 5, r: 1, fill: fresh ? "var(--bg)" : "var(--accent)" }))));
+        fill: "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.2 }),
+      ...[4.2, 7.5, 10.8].map(cx => el("circle", { cx, cy: 5, r: 1, fill: "var(--accent)" }))));
+  } else if (dmUnread(chat)) {                 // 它回了、使用者還沒看：左上角一個小紅點，看過才消
+    dot.append(el("circle", { class: "dmark", "data-dm-unread": m.session, cx: x - r - 3, cy: y - lift - r - 2, r: 5,
+      fill: "var(--bad)", stroke: "var(--bg)", "stroke-width": 1.2 }));
   }
   const waiting = S.badges[m.session];
   if (waiting) {                               // 有等使用者決定的建議：點上掛數字，點數字直接打開
@@ -2030,13 +2031,24 @@ function dmSync() {
   const lock = !!bar?.lock;
   for (const n of ["input", "send", "clip"]) $(n).disabled = lock;
   if (mobileLayout()) $("input").placeholder = lock ? bar.text : bar ? "跟它說話" : "輸入訊息，@名字 找人";
+  dmPresence();
 }
-// 標記到時間要自己收掉：總覽沒變時畫面不會重畫
-let dmMarks = "";
-setInterval(() => {
-  const now = agents().filter(dmActive).map(a => a.session).join();
-  if (now !== dmMarks) { dmMarks = now; render(); }
-}, 15000);
+// 跟核心說「我正開著誰的對話框」（地圖上的私訊標記照它畫）：開、關、看到新訊息時馬上報，開著的每 20 秒報一次；
+// 關閉事件在手機上不一定送得出去，核心靠心跳過期判斷。手機只算最上面那個對話，疊在底下的不算開著。
+const VIEWER = Math.random().toString(36).slice(2), DM_BEAT = 20000;
+let dmOpen = {};                               // session -> 上次報的「看到第幾則」
+function dmPresence(beat) {
+  const now = {};
+  for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
+  const reports = Object.entries(now).filter(([s, last]) => beat || dmOpen[s] !== last).map(([s, last]) => [s, last, true]);
+  for (const [s, last] of Object.entries(dmOpen)) if (!(s in now)) reports.push([s, last, false]);
+  const changed = reports.some(([s, last]) => dmOpen[s] !== last || !(s in now));
+  dmOpen = now;
+  if (!reports.length) return;
+  Promise.all(reports.map(([session, seen, on]) => api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen }).catch(() => {})))
+    .then(() => changed && refresh());
+}
+setInterval(() => dmPresence(true), DM_BEAT);
 
 // ── 房間資料夾：用這台電腦的檔案管理員（Finder／檔案總管／xdg-open）打開，本機小幫手做 ──
 async function openFolder(roomId) {
@@ -2339,6 +2351,7 @@ async function openWin(roomId) {
     markRead(roomId, w.last);
     log.scrollTop = log.scrollHeight;
   }
+  dmSync();
   render();
 }
 function olderBar(roomId) {
@@ -2401,6 +2414,7 @@ function closeWin(roomId) {
   w.resize.disconnect();
   w.el.remove(); delete S.wins[roomId];
   syncChat();
+  dmPresence();
   removeLayer(w.layer);
   render();
 }
@@ -2447,6 +2461,7 @@ async function refreshWin(roomId) {
     if (w.find && w.find.q && markMsg(m, w.find.q)) { w.find.hits.push(m); w.find.count(); }   // 搜尋開著時新進的也標
   }
   markRead(roomId, w.last);
+  dmPresence();
   if (atBottom || rows.length === w.log.children.length) w.log.scrollTop = w.log.scrollHeight;
 }
 function fileUrl(f) { return `/api/files/${f.rel.split("/").map(encodeURIComponent).join("/")}?as=${encodeURIComponent(S.ov.user.id)}`; }

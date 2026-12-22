@@ -413,6 +413,9 @@ def make_handler(core, remote=False):
                 return core.ack(a["session"], a["room_id"], a["seq"], a.get("turn", ""))
             if method == "POST" and path == "/api/dm":
                 return core.open_dm(actor, a["session"])
+            if method == "POST" and path == "/api/dm/viewing":
+                return core.dm_viewing(actor, a["session"], str(a.get("client", "")),
+                                       a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0))
             if method == "POST" and path == "/api/dm/answer":
                 return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
                                       float(a["ended"]) if a.get("ended") else None)
