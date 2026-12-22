@@ -45,6 +45,10 @@ PLAN_ROOM = field('string', '這一列是哪間房的事，例如 R2；空字串
 PLAN_TASK = field('string', '對應的任務，例如 T3；空字串是拿掉。')
 ROOMS = {'type': 'array', 'items': {'type': 'string'}, 'description': '相關的房號清單，例如 ["R1", "R2"]。'}
 
+FILES = {'type': 'array', 'description': '附件，可不填。每個是 {"path": 這台機器上的檔案路徑} 或 {"name": 檔名, "text": 檔案內容}'
+         '（寫不了檔的成員用後者，例如交一份 Markdown）。檔案放進那間房的資料夾、附在這則訊息上。',
+         'items': {'type': 'object', 'properties': {'path': {'type': 'string'}, 'name': {'type': 'string'}, 'text': {'type': 'string'}}}}
+
 
 def tool(name, description, properties=None, required=()):
     return {'name': name, 'description': description, 'inputSchema': {
@@ -64,11 +68,9 @@ TOOLS = [
         'room_id': ROOM, 'since': field('integer', '只取 seq 大於 since 的事件；不給就是最新的 limit 則。'),
         'before': field('integer', '只取 seq 小於 before 的最新 limit 則（往前翻）。'),
         'limit': field('integer', '事件數量，預設 200。')}),
-    tool('room_say', '向房間發送文字，可附檔（交件用）。', {'room_id': ROOM, 'text': TEXT, 'files': {
-        'type': 'array', 'description': '附件，可不填。每個是 {"path": 這台機器上的檔案路徑} 或 {"name": 檔名, "text": 檔案內容}'
-        '（寫不了檔的成員用後者，例如交一份 Markdown）。檔案放進那間房的資料夾、附在這則訊息上。',
-        'items': {'type': 'object', 'properties': {'path': {'type': 'string'}, 'name': {'type': 'string'},
-                                                   'text': {'type': 'string'}}}}}, ('text',)),
+    tool('room_say', '向房間發送文字，可附檔（交件用）。', {'room_id': ROOM, 'text': TEXT, 'files': FILES}, ('text',)),
+    tool('room_dm', '主動私訊使用者：寫進你和他的一對一對話框，會推播給他。房間的負責人和全域角色才能用；'
+         '有事要單獨跟他講才用，房間的事照常用 room_say。', {'text': TEXT, 'files': FILES}, ('text',)),
     tool('room_whiteboard_get', '讀取白板。', {'room_id': ROOM}),
     tool('room_whiteboard_set', '設定白板。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
     tool('room_neighbor_boards', '讀取畫面上跟這間接上的房的白板（只能看，不能改）。', {'room_id': ROOM}),
@@ -303,6 +305,10 @@ def invoke(name, arguments, meta=None):
         if not tool or not tool.get('repo'):
             raise ToolError(f"這間房沒有接上 {params['tool_id']}，或它沒登記 repo")
         return codemap.write(tool['id'], tool['repo'])[1]
+    if name == 'room_dm':
+        room_id = http('POST', '/api/dm', session=session, **actor)['room_id']
+        files = [upload(room_id, f, actor) for f in params.get('files') or []]
+        return http('POST', f'/api/rooms/{room_id}/post', text=params['text'], **({'files': files} if files else {}), **actor)
     if name == 'room_hosts':
         return http('GET', '/api/hosts', **actor)
     if name == 'room_host':

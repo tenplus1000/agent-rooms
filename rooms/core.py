@@ -1650,6 +1650,8 @@ class Core:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
             if room.get("dm"):
+                if actor != USER:
+                    self._require_dm_start(actor)          # 回答使用者走 dm_answer；自己開口的才經過這裡
                 return self._post_dm(room, actor, text, files, via)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
@@ -1795,12 +1797,26 @@ class Core:
     def _dm_room(self, session):
         return next((r for r in self.state["rooms"].values() if r.get("dm") == session), None)
 
+    def _require_dm_start(self, actor):
+        """誰能主動私訊使用者（拿著鎖時呼叫）：負責某間房的、全域角色。每一則都會推播，一般成員開放的話通知會太多。
+        只限 Claude、Codex：使用者的回覆靠它們的視窗或背景那一輪送達、貼回，別家的成員收了也回不到對話框。"""
+        agent = self._agent(actor)
+        if actor not in self._globals() and not any(
+                r.get("owner") == actor and not r.get("dm") for r in self.state["rooms"].values()):
+            raise RoomError(f"主動私訊{USER_NAME}只開放給房間的{OWNER_LABEL}和全域角色。要找他，請房間的{OWNER_LABEL}轉達，"
+                            f"或在房間發言寫 @{USER}。", 403)
+        if agent["kind"] not in ("claude", "codex", ""):      # 沒登記種類的是本機的（從 MCP 進房可以不填），頁面也這樣認
+            raise RoomError(f"主動私訊只支援 Claude 和 Codex 的對話（他在對話框的回覆送不到別家的成員）。要找他，在房間發言寫 @{USER}。", 403)
+
     def open_dm(self, actor, session):
-        """使用者按「對話」：沒有頻道就開一個；下線的人標回線上（視窗由頁面請本機小幫手開）。"""
-        if actor != USER:
+        """使用者按「對話」：沒有頻道就開一個；下線的人標回線上（視窗由頁面請本機小幫手開）。
+        負責人、全域角色要主動私訊使用者時也開得了自己的那一個（同一個頻道），不動它的上下線。"""
+        if actor not in (USER, session):
             raise RoomError(f"成員對話只有{USER_NAME}能開", 403)
         with self.cond:
             agent = self._agent(session)
+            if actor != USER:
+                self._require_dm_start(actor)
             room = self._dm_room(session)
             if not room:
                 self.state["seq"].setdefault("dm", 0)
@@ -1809,7 +1825,7 @@ class Core:
                         "created_at": _now(), "whiteboard": ""}
                 self.state["rooms"][room_id] = room
                 self.events[room_id] = []
-            if agent.get("off"):
+            if agent.get("off") and actor == USER:
                 self.set_off(actor, session, False)
             self._commit()
             return {"room_id": room["room_id"], "session": session, "name": agent["name"], **self._dm_view(room)}

@@ -1,4 +1,5 @@
 """成員對話（使用者跟一個成員一對一講話）：核心的頻道、三條送達路、那一輪的回答貼回來、推播、開視窗。"""
+import importlib.util
 import io
 import json
 import os
@@ -58,6 +59,79 @@ class ChannelTest(DmBase):
         self.assertIsNone(next(a for a in self.core.overview("s-claude")["agents"] if a["session"] == "s-cx")["dm"])
         with self.assertRaises(RoomError):
             self.core.open_dm("s-claude", "s-cx")
+
+    def test_lead_and_global_role_can_start(self):
+        """負責人、全域角色主動私訊使用者：沒有頻道就開，跟使用者按「對話」是同一個；算它回話（推播、未讀），不動上下線。"""
+        self.core.register("s-m", "codex", "修")
+        self.core.set_global(USER, "s-m", "maintainer")
+        for who in ("s-claude", "s-m"):
+            self.core.set_off(USER, who, True)
+            room = self.core.open_dm(who, who)["room_id"]
+            event = self.core.post(who, room, "有件事 @工人")
+            self.assertEqual((event["wake"], event["mentions"]), ([], []))
+            self.assertEqual(self.pushed[-1], ("dm", room, who))
+            self.assertTrue(self.view(who)["dm"]["unread"])
+            self.assertEqual(self.view(who)["dm"]["state"], "")                      # 沒有在等回答的
+            self.assertTrue(self.view(who)["off"])
+            self.assertEqual(self.dm(who), room)
+        self.core.post(USER, self.dm("s-claude"), "收到")                            # 他在對話框回：照現有私訊送達
+        self.assertEqual([e["text"] for e in self.core.pending("s-claude")[1] if e.get("dm")], ["收到"])
+
+    def test_ordinary_member_cannot_start_even_with_a_channel(self):
+        self.core.register("s-away", "claude", "沒進房")
+        for who in ("s-cx", "s-away"):
+            with self.assertRaisesRegex(RoomError, "只開放給"):
+                self.core.open_dm(who, who)
+            room = self.dm(who)                                                      # 使用者開過對話：它照樣不能自己開口
+            with self.assertRaisesRegex(RoomError, "只開放給"):
+                self.core.post(who, room, "嗨")
+            self.core.ack(who, room, self.core.post(USER, room, "問你")["seq"])
+            self.assertTrue(self.core.dm_answer(who, "回答")["posted"])               # 回答照常
+        with self.assertRaises(RoomError):
+            self.core.open_dm("s-claude", "s-cx")                                    # 只開得了自己的
+        self.core.set_owner(USER, self.room, USER)
+        with self.assertRaisesRegex(RoomError, "只開放給"):                             # 卸任就不能了
+            self.core.open_dm("s-claude", "s-claude")
+
+    def test_other_vendors_are_told_why(self):
+        self.core.register("s-duet", "duet", "雲端")
+        self.core.create_room(USER, "它的房", "s-duet")
+        with self.assertRaisesRegex(RoomError, "只支援 Claude 和 Codex"):
+            self.core.open_dm("s-duet", "s-duet")
+        self.assertIsNone(self.view("s-duet")["dm"])
+
+    def test_kind_not_registered_counts_as_local(self):
+        self.core.register("s-plain", "", "沒填種類")
+        self.core.create_room(USER, "它的房", "s-plain")
+        self.assertTrue(self.core.open_dm("s-plain", "s-plain")["room_id"])
+
+    def test_dm_command_with_file_and_stdin(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("sys.stdout", io.StringIO()):
+            path = os.path.join(d, "報告.md")
+            Path(path).write_text("內容", encoding="utf-8")
+            with mock.patch("sys.stdin", io.StringIO("花了 $13 !\n")):
+                cli.main(["dm", "-", "--file", path, "--session", "s-claude"])
+            room = self.view("s-claude")["dm"]["room_id"]
+            event = self.core.events[room][-1]
+            self.assertEqual((event["text"], event["files"][0]["name"]), ("花了 $13 !", "報告.md"))
+            for argv, why in ((["dm", "嗨", "--session", "s-cx"], "只開放給"), (["dm", "--session", "s-claude"], "不能是空的"),
+                              (["dm", "x", "--file", d + "/沒有", "--session", "s-claude"], "找不到檔案")):
+                with self.assertRaises(SystemExit) as stopped:
+                    cli.main(argv)
+                self.assertIn(why, str(stopped.exception))
+        self.assertIsNone(self.view("s-cx")["dm"])
+        self.assertEqual(len(self.core.events[room]), 1)
+
+    def test_dm_tool_for_codex(self):
+        self.core.set_owner(USER, self.room, "s-cx")
+        spec = importlib.util.spec_from_file_location("rooms_mcp_dm", os.path.join(dispatch.ROOT, "adapters", "mcp", "server.py"))
+        mcp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mcp)
+        with mock.patch.dict(os.environ, {"ROOMS_URL": cli.BASE}):
+            got = mcp.invoke("room_dm", {"text": "做完了", "files": [{"name": "a.md", "text": "x"}]}, {"threadId": "s-cx"})
+            self.assertEqual((got["room_id"], got["files"][0]["name"]), (self.view("s-cx")["dm"]["room_id"], "a.md"))
+            with self.assertRaisesRegex(mcp.ToolError, "只開放給"):
+                mcp.invoke("room_dm", {"text": "嗨"}, {"threadId": "s-claude"})
 
     def test_mentions_inside_reach_nobody_else(self):
         self.core.register("s-m", "claude", "修")
