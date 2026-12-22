@@ -1,0 +1,77 @@
+// 房間 App 的 service worker：只快取畫面殼（網頁本身、圖示、manifest），讓「加到主畫面」的 App 離線也打得開；
+// /api/ 一律直接走網路、不經手，有鑰匙的請求和回應都不會進快取。另外接 Web Push：顯示通知、點了打開那間房。
+const SHELL = "rooms-shell-v1";
+const FILES = ["./", "manifest.webmanifest", "favicon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png",
+  "icon-maskable-512.png"];
+const SHELL_URLS = new Set(FILES.map(f => new URL(f, self.registration.scope).href));
+const INDEX = new URL("./", self.registration.scope).href;
+
+self.addEventListener("install", e => {
+  e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== SHELL).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+
+// 殼：先走網路（核心更新了畫面就拿新的），連不上才用快取。index.html 帶查詢字串（?room=）也算同一份。
+self.addEventListener("fetch", e => {
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || req.headers.has("Authorization")) return;
+  const bare = url.origin + url.pathname;
+  const isPage = req.mode === "navigate" && (bare === INDEX || bare === INDEX + "index.html");
+  if (!isPage && !SHELL_URLS.has(bare)) return;          // /api/ 和其他一切：瀏覽器自己處理
+  const key = isPage ? INDEX : bare;
+  e.respondWith(fetch(req).then(resp => {
+    if (resp.ok && resp.type === "basic") {
+      const copy = resp.clone();
+      caches.open(SHELL).then(c => c.put(key, copy));
+    }
+    return resp;
+  }).catch(() => caches.match(key).then(hit => hit || Response.error())));
+});
+
+// 推播：核心送來的只有「誰在哪間房找你」，沒有訊息內容。
+self.addEventListener("push", e => {
+  let m = {};
+  try { m = e.data ? e.data.json() : {}; } catch { m = {}; }
+  const title = m.title || "房間";
+  e.waitUntil(self.registration.showNotification(title, {
+    body: m.body || "有人找你",
+    tag: m.tag || m.room || "rooms",
+    renotify: true,
+    icon: "icon-192.png",
+    badge: "icon-192.png",
+    data: { room: m.room || "", url: m.url || "./" },
+  }));
+});
+
+// 點通知：已經開著的房間畫面就叫它切到那間房，沒開就開一個新的。
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const { room, url } = e.notification.data || {};
+  const target = new URL(url || "./", self.registration.scope).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const mine = wins.find(w => new URL(w.url).origin === self.location.origin);
+    if (mine) {
+      if (room) mine.postMessage({ type: "open-room", room });
+      return mine.focus();
+    }
+    return self.clients.openWindow(target);
+  })());
+});
+
+// 瀏覽器自己換掉訂閱（金鑰輪替等）時，用同一把公鑰重訂；送回核心要鑰匙，交給開著的頁面去送。
+self.addEventListener("pushsubscriptionchange", e => {
+  e.waitUntil((async () => {
+    const old = e.oldSubscription;
+    const key = old && old.options && old.options.applicationServerKey;
+    if (!key) return;
+    const sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const w of wins) w.postMessage({ type: "push-renew", subscription: sub.toJSON(), old: old.endpoint });
+  })());
+});

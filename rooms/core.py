@@ -129,6 +129,7 @@ class Core:
         (self.data / "rooms").mkdir(parents=True, exist_ok=True)
         self.cond = threading.Condition()
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
+        self._push = None       # Web Push，第一次用到才載入（見 _pusher）
         self._overview_condition = threading.Condition()
         self._overview_revision = 0
         self.state = self._load()
@@ -885,6 +886,8 @@ class Core:
             return
         if on:
             room["paused"] = True
+            if actor != USER:
+                self._push_user("paused", room_id, actor)
             self._emit(room_id, "paused", actor, manual=True,
                        text=f"{self.name_of(actor)} 把這間房暫停了：訊息照記、不叫醒人；啟用或 {USER_NAME} 在房裡說話就恢復。")
         else:
@@ -1720,6 +1723,7 @@ class Core:
                 self._emit(room_id, "paused", actor, text=paused_text(limit),
                            wake=[w for w in [host] + self._woken_on("paused") if w])
             self._commit()
+            self._push_post(room_id, actor, mentions, held, just_paused)
             if relayed:
                 event = dict(event, relayed=relayed)
                 if judge.enabled():
@@ -1734,6 +1738,93 @@ class Core:
                 return dict(event, notice=f"{'、'.join(off)} 已下線（做完了或視窗關了），不會被叫醒；"
                                           "訊息留著，回到線上時會補給他。")
             return event
+
+    # ── 推播（Web Push）───────────────────────────────
+    # 通知只寫「誰在哪間房找你」，不帶訊息內容；點了打開那間房。三種情況：
+    #   reply：有人在常駐對話框回話（全域角色的專屬管道，或使用者綁成對話框的房）
+    #   mention：有人 @ 使用者
+    #   paused：房間暫停（不是使用者自己按的）
+
+    def _pusher(self):
+        """推播要 cryptography（核心的映像檔已裝，簽章認證也用它）；沒裝就關掉推播，其他照常。"""
+        if self._push is None:
+            try:
+                from rooms import webpush
+            except ImportError:
+                self._push = False
+            else:
+                self._push = webpush.Pusher(self.data / "push")
+        return self._push or None
+
+    def _require_push(self, actor):
+        if actor != USER:
+            raise RoomError(f"通知只給{USER_NAME}訂閱", 403)
+        pusher = self._pusher()
+        if not pusher:
+            raise RoomError("這套核心沒裝 cryptography，不能送推播", 501)
+        return pusher
+
+    def push_info(self, actor):
+        if actor != USER:
+            raise RoomError(f"通知只給{USER_NAME}訂閱", 403)
+        pusher = self._pusher()
+        if not pusher:
+            return {"supported": False, "reason": "這套核心沒裝 cryptography，不能送推播"}
+        return {"supported": True, "key": pusher.public_key(), "devices": pusher.devices(USER)}
+
+    def push_subscribe(self, actor, subscription, label=""):
+        pusher = self._require_push(actor)
+        from rooms.webpush import PushError
+        try:
+            return pusher.subscribe(USER, subscription, label)
+        except PushError as error:
+            raise RoomError(str(error))
+
+    def push_unsubscribe(self, actor, endpoint="", sub_id=""):
+        return {"removed": self._require_push(actor).unsubscribe(USER, endpoint, sub_id)}
+
+    def push_test(self, actor):
+        pusher = self._require_push(actor)
+        return {"sent": pusher.notify(USER, {"kind": "test", "title": "房間", "body": "通知開好了", "tag": "test", "url": "./"})}
+
+    def push_message(self, kind, room_id, actor):
+        """要推的那則（dict）：只有發話的人和房名，沒有訊息內容。"""
+        room = self.state["rooms"].get(room_id) or {}
+        who, where = self.name_of(actor), room.get("name") or room_id
+        body = f"「{where}」暫停了" if kind == "paused" else f"{who} 在「{where}」找你"
+        return {"kind": kind, "room": room_id, "title": where if kind != "paused" else "房間暫停", "body": body,
+                "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
+
+    def _push_user(self, kind, room_id, actor):
+        pusher = self._pusher()
+        if pusher:
+            pusher.notify(USER, self.push_message(kind, room_id, actor), topic=f"{room_id}{kind}")
+
+    def _push_post(self, room_id, actor, mentions, held, just_paused):
+        """使用者自己講的不推；@使用者和對話框回話同一則只推一次（@ 優先）。"""
+        if actor == USER:
+            return
+        room = self.state["rooms"][room_id]
+        if just_paused:
+            self._push_user("paused", room_id, actor)
+        if USER in mentions:
+            self._push_user("mention", room_id, actor)
+        elif (room.get("desk") or room.get("chat")) and not held:
+            self._push_user("reply", room_id, actor)
+
+    def set_chat(self, actor, room_id, on):
+        """使用者把一間房綁成常駐的對話框（例如廠商常駐當主持的房）：房裡有人回話就推通知。
+        全域角色的專屬管道本來就是，不用綁。"""
+        with self.cond:
+            room = self._room(room_id)
+            if actor != USER:
+                raise RoomError(f"只有{USER_NAME}能把房間設成對話框", 403)
+            if on:
+                room["chat"] = True
+            else:
+                room.pop("chat", None)
+            self._commit()
+            return self._room_view(room_id)
 
     def set_global(self, actor, session, kind, alias=""):
         """使用者指定全域角色（kind 見 GLOBAL_KINDS；kind 空字串＝取消）。alias 是房裡 @ 它的另一個叫法。"""

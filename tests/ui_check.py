@@ -108,6 +108,8 @@ H = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
 if not H:
     sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
 chrome = subprocess.Popen([H, "--no-sandbox", "--hide-scrollbars", "--remote-debugging-port=9333", "--window-size=1400,900",
+                           # http 非安全來源的對照：同一個核心用不是 localhost 的名字開，瀏覽器就不給 service worker／推播
+                           "--host-resolver-rules=MAP rooms-http.test 127.0.0.1",
                            f"--user-data-dir={data}/chrome", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 
@@ -495,6 +497,48 @@ def back():
     settle()
 
 
+def check_app():
+    """App（PWA）：localhost 算安全來源，要有 manifest、service worker、App 卡與面板；http 非安全來源完全不出現。"""
+    ws.cdp("Browser.grantPermissions", permissions=["notifications"], origin=BASE)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    manifest = js("""fetch(document.querySelector('link[rel=manifest]')?.href).then(r => r.json())
+        .then(m => [m.name, m.display, m.start_url, m.icons.map(i => i.sizes + ' ' + i.purpose)], () => null)""")
+    check("App：網頁帶 manifest（名稱、獨立視窗、192／512 與 maskable 圖示）", bool(manifest) and manifest[0] == "Agent Rooms"
+          and manifest[1] == "standalone" and {"192x192 any", "512x512 any", "512x512 maskable"} <= set(manifest[3]))
+    until("navigator.serviceWorker.getRegistration().then(r => !!(r && r.active))")
+    check("App：localhost 註冊 service worker", js("navigator.serviceWorker.getRegistration().then(r => !!(r && r.active && r.active.scriptURL.endsWith('/sw.js')))"))
+    js("""(() => { const e = new Event('beforeinstallprompt'); window.__installed = 0;
+        e.prompt = () => { window.__installed++; }; e.userChoice = Promise.resolve({ outcome: 'accepted' });
+        dispatchEvent(e); })()"""); settle()
+    tap("#mobileMenu")
+    check("App：手機個人抽屜有 App 卡", visible("#quota #appCard"))
+    if visible("#quota #appCard"):
+        tap("#quota #appCard"); until("!!document.querySelector('#appPanel #pushOn')")
+        check("App：面板有安裝鈕和通知開關", visible("#appPanel #installApp") and visible("#appPanel #pushOn"))
+        check("App：面板列出可綁成對話框的房", visible(f'#appPanel [data-chatbind="{r1}"]') and visible(f'#appPanel [data-chatbind="{r2}"]'))
+        shot("手機 App 面板")
+        tap(f'#appPanel [data-chatbind="{r2}"]')
+        until(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'true'")
+        check("App：綁成對話框存到核心", next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat") is True
+              and js(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]').textContent") == "會通知")
+        tap(f'#appPanel [data-chatbind="{r2}"]')
+        until(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'false'")
+        check("App：再按取消綁定", not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat"))
+        tap("#appPanel #installApp")
+        check("App：按安裝叫出瀏覽器的安裝視窗，面板關掉", js("__installed") == 1 and not visible("#appPanel"))
+    insecure = f"http://rooms-http.test:{PORT}/"
+    ws.cdp("Page.navigate", url=insecure); wait_load()
+    tap("#mobileMenu")
+    check("http：不是安全來源，沒有 service worker 也沒有 App 卡", js("isSecureContext") is False
+          and js("!('serviceWorker' in navigator)") and visible("#quota") and not js("!!document.getElementById('appCard')"))
+    shot("手機 http 沒有 App 選項")
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.clearDeviceMetricsOverride")
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+
+
 def check_gallery(mobile):
     device = "手機" if mobile else "電腦"
     prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
@@ -769,6 +813,7 @@ def check_desk(mobile):
 
 
 try:
+    check_app()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]
     sync(); js("fitAll()"); settle()
     images = []

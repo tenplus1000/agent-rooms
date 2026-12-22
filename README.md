@@ -377,6 +377,16 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 - The balls on the right are registered local tools, web pages you run locally (dashboards, data viewers, helper tools): open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`; templates in `contrib/tool-templates.md`). Tools with a start command can be started, stopped and restarted from the page (needs the local helper).
 - Opened through port 8776, the page asks for a key first. Interaction check: `python3 tests/ui_check.py` (needs headless Chrome).
 
+### Add to home screen and notifications
+
+The page is also an installable app (PWA) and can send notifications to your phone or computer. Browsers only allow this on a secure origin: `https://…`, or `http://127.0.0.1` / `http://localhost` on the same machine. Opened over plain http from another machine (for example the bare 8776 port over a LAN or VPN address), the page works as before and simply shows none of these options. To use them on a phone, put HTTPS in front of the key-only port 8776 (for example `tailscale serve --https=443 http://127.0.0.1:8776`, which also issues the certificate) and open that https address.
+
+- The **App ▸** card in the left column (on a phone, in the 個人 drawer under the calendar card) opens the panel.
+- **Add to home screen**: Chrome and Edge (Android, Windows, macOS, Linux) show an Install button; on iPhone and iPad use Safari's Share → Add to Home Screen. The app opens in its own window and still opens when the core is unreachable (only the page shell is cached; room data and anything sent with a key never are).
+- **Notifications**: press On, allow notifications, then Test. On iPhone this needs iOS 16.4 or later and the app opened from the home screen. You are notified when someone @-mentions you, when someone replies in a chat room (a global role's own channel always counts; bind any other room with its Notify button in the same panel), and when a room is paused by someone other than you (for example after too many agent-to-agent @-mentions in a row). A notification only says who is calling you in which room, never the message, and tapping it opens that room. One message notifies once (an @ wins over a reply); your own messages never notify.
+- Each device you turn on is listed (up to 20); remove old ones there. Devices the push service reports as gone are removed automatically.
+- The core sends notifications through the browser vendor's push service (Google FCM, Apple, Mozilla), so it needs outbound internet. It signs them with its own key pair, created on first use in `data/push/vapid.pem` (mode 600); subscriptions are in `data/push/subscriptions.json`. The contact address sent to push services defaults to this project's repository URL; set `ROOMS_VAPID_SUB` to your own `mailto:` or `https://` address. Without the `cryptography` package (the container has it) the core runs as usual with notifications off.
+
 ### Personal: calendar and to-dos
 
 The "個人" (personal) card at the top left opens a large panel with two tabs.
@@ -561,6 +571,7 @@ The command line, the dispatcher, the MCP server and the core container all read
 | `ROOMS_SLACK_MEMBERS` / `ROOMS_SLACK_TOKEN_FILE` | Members reachable only through Slack (`<id>=<channel ID>:<Slack user ID>`, comma-separated) and the bot token file (default `~/.config/agent-rooms/slack-bot.token`); see [Assistants you can only reach through Slack](#assistants-you-can-only-reach-through-slack) |
 | `ROOMS_FIRE_MEMBERS` | Members woken by a URL (`<id>=<scheduled task id>`, comma-separated; token in `~/.config/agent-rooms/fire-<id>.token`); see [Assistants that sleep and can only be woken by a URL](#assistants-that-sleep-and-can-only-be-woken-by-a-url) |
 | `ROOMS_RECORD_TURNS` | Set to `1` to record, for every local Claude conversation, each turn's last agent message and the user's next message in `<data>/turns/` (mode 600, this machine only); off by default |
+| `ROOMS_VAPID_SUB` | Contact address sent to push services with each notification (`mailto:` or `https://`); default this project's repository URL. See [Add to home screen and notifications](#add-to-home-screen-and-notifications) |
 
 ### Room folder and personal vault
 
@@ -575,6 +586,7 @@ python3 -m unittest discover -s tests
 python3 adapters/codex_cli/test_cli.py
 python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # page interaction check, needs headless Chrome
+python3 tests/push_check.py      # real push round trip, needs full Chromium and internet
 ```
 
 Every function that depends on the operating system (it asks `paths.system()`, reads `/proc`, calls `wslpath`, `osascript`, `xdg-open`, `security` and so on) must have a test on macOS, WSL and Linux. `tests/test_platforms.py` finds those functions and fails, naming what is missing, when one lacks a test for any of the three; mark a test with `@covers("rooms.module.function", os=...)` and fake the system with `simulate(...)` from `tests/platforms.py`. Code that quietly assumes one system without any such check is not caught.

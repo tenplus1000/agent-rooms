@@ -43,9 +43,14 @@ SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
-# 分頁圖示：瀏覽器也會自己來要 /favicon.ico，一併給 SVG
+# 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
+# service worker、各尺寸圖示。都是公開的畫面程式，不含任何房間資料。
 ICONS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/favicon.ico": ("favicon.svg", "image/svg+xml"),
-         "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png")}
+         "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+         "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+         "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+         "/icon-192.png": ("icon-192.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png"),
+         "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png")}
 
 TASK_ACTIONS = {
     "claim": lambda c, a, t, b: c.claim(a, t),
@@ -257,6 +262,18 @@ def make_handler(core, remote=False):
             given = (self.headers.get("X-Rooms-Via") or str(a.get("via") or "")).strip()
             return " ".join(given.split())[:24] or "program"
 
+        def _push(self, method, path, a, actor):
+            """Web Push：拿公鑰與已訂閱的裝置、訂閱、退訂、送一則測試。只給使用者。"""
+            if method == "GET" and path == "/api/push":
+                return core.push_info(actor)
+            if method == "POST" and path == "/api/push/subscribe":
+                return core.push_subscribe(actor, a.get("subscription"), a.get("label", ""))
+            if method == "POST" and path == "/api/push/unsubscribe":
+                return core.push_unsubscribe(actor, str(a.get("endpoint") or ""), str(a.get("id") or ""))
+            if method == "POST" and path == "/api/push/test":
+                return core.push_test(actor)
+            raise RoomError(f"沒有這個入口：{method} {path}", 404)
+
         def _plan(self, method, path, a, actor):
             """待辦：記事本、看板管理者、看板的卡與列。只傳有帶來的欄位，沒帶的就是不改。"""
             given = lambda *keys: {k: a[k] for k in keys if k in a}
@@ -311,6 +328,8 @@ def make_handler(core, remote=False):
                 return core.context_alert(actor, a["session"], a.get("percent", 0))
             if method == "POST" and path == "/api/rewind":
                 return core.rewind(actor, a["session"], a["room_id"], a.get("seq", 0))
+            if path.startswith("/api/push"):
+                return self._push(method, path, a, actor)
             if method == "GET" and path == "/api/hosts":
                 return core.hosts(actor)
             if method == "GET" and path == "/api/quote":
@@ -460,6 +479,8 @@ def make_handler(core, remote=False):
                     pause = a.get("pause")
                     return core.set_hidden(actor, room_id, a.get("hidden", True) not in (False, 0, "0", "false"),
                                            None if pause in (None, "") else pause not in (False, 0, "0", "false"))
+                if sub == "chat" and method == "POST":
+                    return core.set_chat(actor, room_id, a.get("on", True) not in (False, 0, "0", "false"))
                 if sub == "pause" and method == "POST":
                     return core.set_paused(actor, room_id, a.get("on", True) not in (False, 0, "0", "false"))
                 if sub == "gate" and method == "POST":

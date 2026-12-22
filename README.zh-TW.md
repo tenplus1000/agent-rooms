@@ -377,6 +377,16 @@ bin/room on 工人1                     # 把下線的人叫回來
 - 右邊的小球是登記的本機工具：本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具），點開成窄窗、展開成分頁、拖到房間上就接到那間房（房裡的人用 `room tools` 看得到、`room tools --map <代號>` 看程式圖；模板見 `contrib/tool-templates.md`）；有啟動指令的可以在畫面上啟動、停止、重開（要有本機小幫手）。
 - 從 8776 打開的話會先要鑰匙。互動檢查：`python3 tests/ui_check.py`（要有 headless Chrome）。
 
+### 加到主畫面與推播
+
+房間頁面也是一個可以安裝的 App（PWA），能送通知到手機或電腦。瀏覽器只在安全來源開放這些功能：`https://…`，或在同一台電腦上開的 `http://127.0.0.1`、`http://localhost`。從別台機器用純 http 開（例如經區網或 VPN 位址直接連 8776），頁面照常能用，只是不顯示這些選項。要在手機上用，在只收鑰匙的 8776 前面加一層 HTTPS（例如 `tailscale serve --https=443 http://127.0.0.1:8776`，憑證也由它發），用那個 https 網址打開。
+
+- 左欄（手機在「個人」抽屜、行程卡下面）的 **App ▸** 卡打開設定面板。
+- **加到主畫面**：Chrome、Edge（安卓、Windows、macOS、Linux）會出現「安裝」鈕；iPhone、iPad 用 Safari 的「分享」→「加到主畫面」。裝好的 App 用獨立視窗開，連不上核心時也打得開（只快取頁面本身；房間資料和帶鑰匙的請求一律不快取）。
+- **通知**：按「開啟」、允許通知，再按「測試」。iPhone 要 iOS 16.4 以上，而且要從主畫面打開 App 才能開。會通知的有三種：有人 @ 你、有人在對話框房回話（全域角色的專屬管道固定算；其他房在同一個面板按「不通知／會通知」綁上）、房間被你以外的人或規則暫停（例如 agent 連續互相 @ 超過上限）。通知只寫「誰在哪間房找你」，不帶訊息內容；點了打開那間房。同一則只通知一次（@ 你優先於回話）；你自己講的不通知。
+- 開過通知的裝置都列在面板上（最多 20 台），舊的在那裡移除；推播服務回報已失效的裝置會自動刪掉。
+- 核心經瀏覽器廠商的推播服務（Google FCM、Apple、Mozilla）送通知，要能連外網。核心用自己的一組金鑰簽章，第一次用到時產生在 `data/push/vapid.pem`（權限 600）；訂閱存在 `data/push/subscriptions.json`。送給推播服務的聯絡網址預設是這個專案的 repo 網址，用 `ROOMS_VAPID_SUB` 換成你自己的 `mailto:` 或 `https://` 網址。沒裝 `cryptography` 套件時（容器裡有裝）核心照常運作，只是不能開通知。
+
 ### 個人：行程與待辦
 
 左上的「個人」卡打開一個大的面板，上面兩個分頁。
@@ -561,6 +571,7 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 | `ROOMS_SLACK_MEMBERS`／`ROOMS_SLACK_TOKEN_FILE` | 只能從 Slack 叫醒的成員（`<身分>=<頻道 ID>:<Slack 使用者 ID>`，逗號分隔）與機器人 token 檔（預設 `~/.config/agent-rooms/slack-bot.token`），見[只能從 Slack 叫醒的助手](#只能從-slack-叫醒的助手) |
 | `ROOMS_FIRE_MEMBERS` | 用網址叫醒的成員（`<身分>=<排程任務 id>`，逗號分隔；token 在 `~/.config/agent-rooms/fire-<身分>.token`），見[平時睡著、只能用網址叫醒的助手](#平時睡著只能用網址叫醒的助手) |
 | `ROOMS_RECORD_TURNS` | 設成 `1` 才記：每個本機 Claude 對話每一輪最後說的話與使用者下一句，存在 `<data>/turns/`（權限 600，只在這台機器）；預設不記 |
+| `ROOMS_VAPID_SUB` | 每則通知附給推播服務的聯絡網址（`mailto:` 或 `https://`）；預設這個專案的 repo 網址。見[加到主畫面與推播](#加到主畫面與推播) |
 
 ### 房間資料夾與個人保管區
 
@@ -575,6 +586,7 @@ python3 -m unittest discover -s tests
 python3 adapters/codex_cli/test_cli.py
 python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
+python3 tests/push_check.py      # 推播真實收發，要完整版 Chromium 和網路
 ```
 
 跟作業系統有關的函式（問 `paths.system()`、讀 `/proc`、呼叫 `wslpath`、`osascript`、`xdg-open`、`security` 這類）每個都要有 macOS、WSL、Linux 的測試。`tests/test_platforms.py` 會找出這些函式，缺哪個系統就失敗並列出缺什麼；測試用 `tests/platforms.py` 的 `@covers("rooms.模組.函式", os=...)` 標記、`simulate(...)` 模擬系統。完全沒有系統判斷、默默假設某個系統的程式抓不到。
