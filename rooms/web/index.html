@@ -477,6 +477,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .msg.sys { color: var(--dim); font-size: 12px; }
 .win .older { color: var(--accent); font-size: 12px; text-align: center; cursor: pointer; margin-bottom: 8px; }
 .msg.mine .meta b { color: var(--accent); }
+/* 使用者自己的訊息靠右、框起來（內文與附件）；框寬隨內容，上限 85% */
+.msg.mine { display: flex; flex-direction: column; align-items: flex-end; }
+.msg.mine .meta { max-width: 85%; text-align: right; }
+.msg.mine .box { max-width: 85%; min-width: 0; box-sizing: border-box; padding: 6px 10px; background: var(--bg);
+  border: 1px solid var(--accent); border-radius: 12px; }
+.msg.mine .md > :first-child { margin-top: 0; }
+.msg.mine .md > :last-child { margin-bottom: 0; }
 .wake { color: var(--dim); font-size: 11px; }
 .find { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 .find input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
@@ -2748,11 +2755,11 @@ function msgEl(e) {
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
     const woke = e.dm ? "" : (e.wake || []).map(nameOf).join("、");      // 私訊只有一個對象，不用寫叫醒誰
+    const content = [msgBody(e.text), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
     return el("div", { class: "msg" + (mine ? " mine" : "") },
       el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
         woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
-      msgBody(e.text),
-      (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
+      ...(mine ? [el("div", { class: "box" }, ...content)] : content));
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
     room_created: "開了這間房", hidden: "把這間房從圖上收起來了（照常運作）", shown: "把這間房顯示回圖上", resumed: "啟用了這間房（暫停時找人的訊息會補送）",

@@ -679,6 +679,61 @@ def check_gallery_zoom(mobile, press, at, prev):
         check("電腦：還原後右鍵仍可換到下一張", at(3))
 
 
+def side_layout(win):
+    """對話視窗裡每則成員／使用者訊息的位置與外框。右緣、左緣都是跟訊息區內側的距離。"""
+    return js(f"""(() => {{
+        const log = document.querySelector({json.dumps(win)} + ' .log'), cs = getComputedStyle(log), r = log.getBoundingClientRect();
+        const left = r.left + parseFloat(cs.paddingLeft), right = r.left + log.clientWidth - parseFloat(cs.paddingRight);
+        const probe = v => {{ const n = document.createElement('i'); n.style.color = `var(${{v}})`; document.body.append(n);
+            const c = getComputedStyle(n).color; n.remove(); return c; }};
+        const accent = probe('--accent'), bg = probe('--bg');
+        return [...log.querySelectorAll('.msg:not(.sys)')].map(m => {{
+            const body = m.querySelector('.body'), box = body.parentElement === m ? body : body.parentElement, b = box.getBoundingClientRect();
+            const s = getComputedStyle(box), meta = m.querySelector('.meta'), range = document.createRange(); range.selectNodeContents(meta);
+            const t = [...range.getClientRects()];
+            return {{ mine: m.classList.contains('mine'), text: body.textContent, l: b.left - left, r: right - b.right, ratio: b.width / (right - left),
+                framed: s.borderTopWidth === '1px' && s.borderTopStyle === 'solid' && s.borderTopColor === accent && s.backgroundColor === bg
+                    && parseFloat(s.borderTopLeftRadius) > 0,
+                border: parseFloat(s.borderTopWidth), top: body.firstElementChild.getBoundingClientRect().top - b.top,
+                bottom: b.bottom - body.lastElementChild.getBoundingClientRect().bottom, metaL: Math.min(...t.map(c => c.left)) - left, metaR: right - Math.max(...t.map(c => c.right)),
+                att: [...m.querySelectorAll('.att')].every(a => box.contains(a)) }}; }}); }})()""")
+
+
+def check_sides(label, win):
+    """使用者訊息靠右加藍框，成員訊息靠左不加框。"""
+    got = side_layout(win) or []
+    mine, other = [m for m in got if m["mine"]], [m for m in got if not m["mine"]]
+    check(label + "：使用者訊息右緣貼右（名字時間行也是）", mine and all(abs(m["r"]) < 1.5 and abs(m["metaR"]) < 1.5 for m in mine))
+    check(label + "：使用者訊息有 1px 藍框、底色同頁面、附件在框內", mine and all(m["framed"] and m["att"] for m in mine))
+    check(label + "：框寬不超過 85%", mine and all(m["ratio"] <= .851 for m in mine))
+    check(label + "：成員訊息靠左、不加框",
+          other and all(abs(m["l"]) < 1.5 and abs(m["metaL"]) < 1.5 and m["border"] == 0 for m in other))
+    return mine
+
+
+def check_room_sides(mobile):
+    device = "手機" if mobile else "電腦"
+    room = call("POST", "/api/rooms", name="靠右樣本" + device)["room_id"]
+    call("POST", "/api/move", session="a4", room_id=room, **{"as": "a4"})
+    pic = call("POST", f"/api/rooms/{room}/upload", name="小圖.png", data=base64.b64encode(
+        base64.b64decode(ws.cdp("Page.captureScreenshot", clip=dict(x=0, y=0, width=400, height=240, scale=.5))["data"])).decode())
+    call("POST", f"/api/rooms/{room}/post", text="收到，我先看一下現在的排版。\n\n- 第一項\n- 第二項", **{"as": "a4"})
+    call("POST", f"/api/rooms/{room}/post", text="好")
+    call("POST", f"/api/rooms/{room}/post", text="這是一段比較長的訊息，用來看框寬到上限之後會不會換行，名字和時間那行也要跟著靠右。" * 2
+         + "\n\n1. **清單**也要照常\n2. `code`\n\n```\n" + "很長的一行程式碼 " * 12 + "\n```", files=[pic])
+    sync(); js(f"openWin('{room}')")
+    until("[...document.querySelectorAll('.win .msg.mine .att img')].some(i => i.complete && i.naturalWidth)", 6)
+    js(f"(() => {{ const l = S.wins['{room}'].log; l.scrollTop = l.scrollHeight; }})()"); settle()
+    mine = check_sides(device + "房間", f'.win[data-win="{room}"]')
+    short = next((m for m in mine if m["text"] == "好"), None)
+    check(device + "房間：短訊息的框隨內容變窄", short and short["ratio"] < .3)
+    check(device + "房間：框內上下留白一樣、沒有多出段落邊距", short and short["top"] < 8.5 and abs(short["top"] - short["bottom"]) < 1)
+    shot(device + "房間-使用者靠右")
+    js(f"closeWin('{room}')"); settle()
+    call("POST", "/api/move", session="a4", room_id=None, **{"as": "a4"})
+    call("POST", f"/api/rooms/{room}/delete"); sync()
+
+
 def check_markdown(mobile, room):
     """訊息內文轉排版：清單懸掛縮排、巢狀、粗體、程式碼、連結、XSS；搜尋高亮與複製原文不受影響。"""
     device = "手機" if mobile else "電腦"
@@ -1121,6 +1176,7 @@ def check_dm(mobile):
     if mobile:
         check("手機：對話框滿版", js("""(() => { const w = document.querySelector('.win[data-win^=D]').getBoundingClientRect(), b = $('bar').getBoundingClientRect();
             return w.left === 0 && w.right === innerWidth && w.top <= 1 && Math.abs(w.bottom - b.top) <= 1 && !document.querySelector('#top').offsetHeight; })()"""))
+    check_sides(f"{device}對話框", ".win[data-win^=D]")
     shot(f"成員對話-{device}-來回")
     windows()
     check(f"{device}：視窗狀態漏報一次不會馬上鎖住", not js(f"document.querySelector('{box}').disabled"))
@@ -1266,9 +1322,11 @@ try:
     sync()
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
     check_markdown(False, md_room)
+    check_room_sides(False)
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_markdown(True, md_room)
+    check_room_sides(True)
     call("POST", f"/api/rooms/{md_room}/delete"); sync()
     check_gallery(True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
