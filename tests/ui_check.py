@@ -592,7 +592,7 @@ def check_at_order(mobile, room, other):
     reopen(room)
     js(f"document.querySelector('{box}').value = ''; document.querySelector('{box}').focus()")
     type_text("@"); settle(0.5)
-    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'sep' ? '--' + d.textContent : d.firstChild.textContent)") or []
+    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'atsep' ? '--' + d.textContent : d.firstChild.textContent)") or []
     cut = rows.index("--其他房間") if "--其他房間" in rows else -1
     check(f"{device}@：@全部在最前、接著本房成員（主持在前）、維修／常駐", rows[:3] == ["@全部", "@主持甲", "@工人A"] and cut > 0
           and {"@工人B", "@總管", "@維修"} <= set(rows[3:cut]) and "@雲端甲" not in rows[:cut])
@@ -603,12 +603,12 @@ def check_at_order(mobile, room, other):
     check(f"{device}@：方向鍵會跳過分隔行", js("document.querySelector('#suggest .on').className") == "on" and js("document.querySelector('#suggest .on').textContent.startsWith('@')"))
     type_text("雲"); settle(0.4)
     typed = js("[...document.querySelectorAll('#suggest div')].map(d => d.firstChild.textContent)") or []
-    check(f"{device}@：打字篩選照樣找得到別房的人、沒有分隔行", typed == ["@雲端甲"] and not visible("#suggest .sep"))
+    check(f"{device}@：打字篩選照樣找得到別房的人、沒有分隔行", typed == ["@雲端甲"] and not visible("#suggest .atsep"))
     key("Escape"); js(f"document.querySelector('{box}').value = ''")
     reopen(other)
     js(f"document.querySelector('{box}').focus()")
     type_text("@"); settle(0.5)
-    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'sep' ? '--' + d.textContent : d.firstChild.textContent)") or []
+    rows = js("[...document.querySelectorAll('#suggest div')].map(d => d.className === 'atsep' ? '--' + d.textContent : d.firstChild.textContent)") or []
     check(f"{device}@：換到另一間房，本房的人換成那間的", rows[:2] == ["@全部", "@雲端甲"] and rows.index("--其他房間") > 1
           and rows.index("@主持甲") > rows.index("--其他房間"))
     key("Escape"); js(f"document.querySelector('{box}').value = ''; Object.keys(S.wins).forEach(closeWin)")

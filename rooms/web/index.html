@@ -513,8 +513,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   display: none; max-height: 320px; overflow: auto; min-width: 260px; }
 #suggest div span { color: var(--dim); font-size: 11px; }
 #suggest div { padding: 5px 10px; cursor: pointer; }
-#suggest div.sep { color: var(--dim); font-size: 11px; cursor: default; padding: 3px 10px; border-top: 1px solid var(--line); }
-#suggest div.sep:hover { background: none; color: var(--dim); }
+#suggest div.atsep { color: var(--dim); font-size: 11px; cursor: default; padding: 3px 10px; border-top: 1px solid var(--line); }
+#suggest div.atsep:hover { background: none; color: var(--dim); }
 #suggest div.on, #suggest div:hover { background: var(--panel2); color: var(--accent); }
 #toast { pointer-events: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
   padding: 6px 12px; border-radius: 8px; z-index: 60; display: none; }
@@ -5053,7 +5053,7 @@ function showSuggest() {
   const box = $("suggest"), frag = document.createDocumentFragment();
   sugg.forEach((x, i) => {
     const item = document.createElement("div"), hint = document.createElement("span");
-    if (x.sep) { item.className = "sep"; item.textContent = x.sep; frag.append(item); return; }   // 分隔行：選不到
+    if (x.sep) { item.className = "atsep"; item.textContent = x.sep; frag.append(item); return; }   // 分隔行：選不到
     item.classList.toggle("on", i === suggOn);
     if (x.dim) item.style.opacity = ".6";
     bindTypingControl(item, () => pickSuggest(x.name));                // 手機鍵盤開著點名字：鍵盤不收
