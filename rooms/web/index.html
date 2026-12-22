@@ -452,6 +452,20 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 :is(#send, #clip, .wform button):disabled { opacity: .45; cursor: not-allowed; }
 .win .dmbar.bad { color: var(--warn); }
 .win .dmbar button { margin-left: auto; flex: none; }
+/* 「正在回答…」點開：它這一輪在做什麼，一步一行。有高度上限、自己捲，不會佔滿畫面 */
+.win .dmbar button.dotoggle { margin: -3px 0 -3px -6px; padding: 3px 6px; border-color: transparent; background: transparent; color: inherit; font-size: inherit; }
+.win .dmdo { flex: none; max-height: min(40%, 32vh, 230px); overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
+  background: var(--panel2); padding: 6px 12px; font: 12px/1.7 ui-monospace, Menlo, Consolas, monospace; }
+.win .dmdo[hidden] { display: none; }
+.win .dmdo > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.win .dmdo > div::before { content: "●"; display: inline-block; width: 1.5em; font-size: .8em; color: var(--ok); }
+.win .dmdo > .run::before { color: var(--warn); }
+.win .dmdo > .bad::before { color: var(--bad); }
+.win .dmdo > .text::before { color: var(--text); }
+.win .dmdo > .think::before { content: "✻"; color: var(--dim); }
+.win .dmdo > .note::before { content: none; }
+.win .dmdo > :is(.think, .note) { color: var(--dim); }
+.win .dmdo b { font-weight: 600; }
 .dmark { pointer-events: none; }
 .gchip :is(.dmtalk, .dmred) { position: absolute; left: -4px; pointer-events: none; }
 .gchip .dmred { top: -4px; width: 9px; height: 9px; border-radius: 50%; background: #f47067; border: 1px solid var(--bg); }
@@ -704,6 +718,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .msg .body { overflow-wrap: anywhere; }
   .win .msg .body.md { font-size: 16.5px; }
   .win .dmbar { font-size: 14px; min-height: 38px; }
+  .win .dmbar button.dotoggle { min-height: 38px; }
+  .win .dmdo { font-size: 13px; }
   .win .notes { min-height: 0; }
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
@@ -2004,7 +2020,7 @@ function dmState(d) {
   if (!a) return { lock: true, text: "找不到這個成員" };
   if (a.window && !a.off) {
     Object.assign(d, { phase: "ready", lost: 0 });
-    return { text: { sent: "等它收到…", answering: "正在回答…" }[a.dm?.state] || "" };
+    return a.dm?.state === "answering" ? { doing: true } : { text: a.dm?.state === "sent" ? "等它收到…" : "" };
   }
   if (a.off) return d.asking ? { lock: true, text: "正在開視窗…" } : { lock: true, bad: true, text: "它下線了", retry: "叫回來並開視窗" };
   if (d.phase === "ready") {
@@ -2025,11 +2041,12 @@ function dmSync() {
   for (const [id, w] of Object.entries(S.wins)) {
     if (!w.dm) continue;
     const s = dmState(w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
-    const key = JSON.stringify(s);
+    if (!s.doing) doingOpen(id, false);        // 這一輪結束就收起來，只留最後的回答；下一輪從收著開始
+    const key = JSON.stringify([s, !!w.dm.doing]);
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
       strip.classList.toggle("bad", !!s.bad);
-      strip.replaceChildren(...(s.text ? [el("span", { text: s.text })] : []),
+      strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
         ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
     }
     const box = form.querySelector("textarea"), was = box.disabled;
@@ -2042,6 +2059,55 @@ function dmSync() {
   for (const n of ["input", "send", "clip"]) $(n).disabled = lock;
   if (mobileLayout()) $("input").placeholder = lock ? bar.text : bar ? "跟它說話" : "輸入訊息，@名字 找人";
   dmPresence();
+}
+// ── 「正在回答…」點開看它這一輪在做什麼：本機小幫手讀它的對話紀錄（rooms/doing.py），一步一行。只看，不能從這裡操作 ──
+const DOING = { answering: "正在回答…", open: "看它這一輪在做什麼", close: "收起來", loading: "讀取中…", empty: "還沒有動作",
+  helper: "看不到它在做什麼：這台電腦的本機小幫手要開著", old: "看不到它在做什麼：本機小幫手是舊版，重啟它就好",
+  missing: "這台電腦上找不到它的對話紀錄", failed: why => "看不到它在做什麼：" + why,
+  more: n => `前面還有 ${n} 步`, partial: "這一輪很長，更早的沒有列出來", state: { run: "還在跑", bad: "出錯" } };
+const DOING_EVERY = 2000;
+function doingBtn(id, d) {
+  return el("button", { class: "dotoggle", "data-act": "doing", "aria-expanded": String(!!d.doing), title: d.doing ? DOING.close : DOING.open,
+    text: (d.doing ? "▾ " : "▸ ") + DOING.answering, on: { click: () => { doingOpen(id, !d.doing); dmSync(); } } });
+}
+function doingOpen(id, on) {
+  const w = S.wins[id], d = w?.dm;
+  if (!d || !!d.doing === on) return;
+  const box = w.el.querySelector(".dmdo");
+  clearTimeout(d.doingTimer);
+  d.doing = on; d.doingKey = "";
+  const bottom = w.log.scrollHeight - w.log.scrollTop - w.log.clientHeight < 24;
+  box.hidden = !on;
+  if (bottom) requestAnimationFrame(() => { w.log.scrollTop = w.log.scrollHeight; });      // 清單把對話擠矮了，最新那則還要看得到
+  box.replaceChildren(...(on ? [el("div", { class: "note", text: DOING.loading })] : []));
+  if (on) doingLoad(id, d);
+}
+async function doingLoad(id, d) {
+  if (S.wins[id]?.dm !== d || !d.doing) return;
+  let rows;
+  if (!document.hidden) {
+    try {
+      const got = await local("GET", "/local/doing", { session: d.session });
+      const notes = got.partial ? [DOING.partial] : got.skipped ? [DOING.more(got.skipped)] : [];
+      rows = [...notes.map(text => ({ kind: "note", text })), ...got.steps];
+      if (!got.steps.length) rows = [{ kind: "note", text: got.found ? DOING.empty : DOING.missing }];
+    } catch (e) {
+      rows = [{ kind: "note", text: !S.local ? DOING.helper : e.message === "not found" ? DOING.old : DOING.failed(e.message) }];
+    }
+  }
+  const box = S.wins[id]?.dm === d && d.doing && S.wins[id].el.querySelector(".dmdo");
+  if (!box) return;                            // 等回應的時候關掉或收起來了
+  const key = JSON.stringify(rows);
+  if (rows && key !== d.doingKey) {
+    const follow = !d.doingKey || box.scrollHeight - box.scrollTop - box.clientHeight < 24, top = box.scrollTop;
+    d.doingKey = key;
+    box.replaceChildren(...rows.map(r => el("div", { class: r.kind + (r.state && r.state !== "done" ? " " + r.state : ""),
+      title: (DOING.state[r.state] ? `（${DOING.state[r.state]}）` : "") + [r.name, r.text].filter(Boolean).join(" ") },
+      r.name ? el("b", { text: r.name }) : null, document.createTextNode((r.name && r.text ? " " : "") + r.text))));
+    box.scrollTop = follow ? box.scrollHeight : top;      // 停在最底下就跟著最新的；往上捲去看時不搶位置
+  }
+  clearTimeout(d.doingTimer);
+  d.doingTimer = setTimeout(() => doingLoad(id, d), DOING_EVERY);
 }
 // 跟核心說「我正開著誰的對話框」（地圖上的私訊標記照它畫）：開、關、看到新訊息時馬上報，開著的每 20 秒報一次；
 // 關閉事件在手機上不一定送得出去，核心靠心跳過期判斷。手機只算最上面那個對話，疊在底下的不算開著。
@@ -2333,7 +2399,7 @@ async function openWin(roomId) {
       r.dm ? null : el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
       r.dm ? null : el("button", { class: "mobile", "data-act": "manage", text: "管理", on: { click: () => mobileManage(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
-    notes, log, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
+    notes, log, r.dm ? el("div", { class: "dmdo", tabindex: "0", hidden: "" }) : null, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
   document.body.append(win);
   dragWin(win, roomId);
   const g0 = winGeo(roomId); if (g0) placeWin(win, g0);

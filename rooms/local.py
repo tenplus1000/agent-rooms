@@ -5,6 +5,7 @@
   以及它專案上等使用者決定的 Super 建議。找法：PATH 上的 `acc`（或 ROOMS_ACC_REPO 指到 repo）。
 - 判斷層的建議佇列：ROOMS_JUDGMENT_LAYER 指到那個資料夾才接，照它的命令列介面 list／decide。
 - 本機工具（畫面右側的小球）：看有沒有在跑、照登記的指令啟動、產生 repo 的程式圖。
+- 成員這一輪在做什麼：讀它的對話紀錄整理成一步一行（rooms/doing.py），給私訊對話框點開看，只讀。
 - 開視窗：Claude 或 Codex 成員按一下，開新的終端機視窗接回那個對話（在它原本的資料夾、用原本的帳號；Codex 接上同一個背景服務）。
 
 核心跑在容器裡碰不到這些，所以由這支在主機上跑、頁面直接連。任何網頁都能連 127.0.0.1，
@@ -555,6 +556,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/local/window":
                 return self._send(window_state(parse_qs(url.query).get("session", [""])[0]))
+            if url.path == "/local/doing":
+                from rooms import doing
+                return self._send(doing.doing(q.get("session", "")))
             if url.path == "/local/caps":
                 return self._send(caps())
             if url.path == "/local/session":

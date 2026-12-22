@@ -1225,6 +1225,66 @@ def check_dm(mobile):
     js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal;"); windows(); settle()
 
 
+def check_doing(mobile):
+    """「正在回答…」點開看它這一輪在做什麼：預設收著、一步一行、有高度上限、跟著最新的捲、收得回去、這一輪結束自動收。"""
+    device = "手機" if mobile else "電腦"
+    who = "a3" if mobile else "a2"
+    press = (lambda s: tap(s)) if mobile else (lambda s: (click(*center(s)), settle()))
+    toggle, box = ".win[data-win^=D] .dotoggle", ".win[data-win^=D] .dmdo"
+    text = lambda: js(f"document.querySelector('{box}').textContent")
+    shown = lambda: js(f"!!document.querySelector('{box}')?.offsetHeight")
+    js("""(() => { window.__realLocal = local; window.__hadLocal = S.local; window.__asked = 0;
+        S.local = { open: true, window_accounts: {} };
+        const long = 'cd /home/user/project && ' + 'python3 -m pytest -q tests/test_something.py && '.repeat(8);
+        window.__doing = { found: true, running: true, skipped: 0, partial: false, steps: [
+          { kind: 'think', name: '', text: '先看失敗的測試在哪', state: 'done' }, { kind: 'text', name: '', text: '我先跑一次測試。', state: 'done' },
+          { kind: 'tool', name: 'Bash', text: long, state: 'done' }, { kind: 'tool', name: 'Read', text: '/home/user/<b>x</b>.py', state: 'bad' },
+          { kind: 'tool', name: 'Edit', text: 'rooms/core.py', state: 'run' }] };
+        local = async (method, path) => { if (path === '/local/doing') { __asked++; if (window.__doingFail) throw new Error(__doingFail); return __doing; }
+          return path === '/local/chat' ? { state: 'open' } : {}; }; })()""")
+    call("POST", "/api/windows", sessions=[who], windows=[who])
+    room = call("POST", "/api/dm", session=who)["room_id"]; sync()
+    js(f"openWin('{room}')"); settle()
+
+    def ask(words):
+        call("POST", f"/api/rooms/{room}/post", text=words)
+        call("POST", "/api/ack", session=who, room_id=room, seq=call("GET", f"/api/rooms/{room}/history")[-1]["seq"]); sync()
+
+    ask("幫我修測試")
+    check(f"{device}：預設收著，沒點開不去讀紀錄", js(f"document.querySelector('{toggle}').textContent") == "▸ 正在回答…" and not shown() and js("__asked") == 0)
+    press(toggle); until(f"document.querySelectorAll('{box} > div').length === 5")
+    check(f"{device}：點開看到它這一輪的步驟", all(t in text() for t in ("先看失敗的測試在哪", "我先跑一次測試。", "Bash cd /home/user/project", "Edit rooms/core.py"))
+          and js(f"document.querySelector('{toggle}').getAttribute('aria-expanded')") == "true")
+    check(f"{device}：一步一行，長的截斷、不撐寬", js(f"""(() => {{ const b = document.querySelector('{box}'), h = [...b.children].map(n => n.offsetHeight);
+        return new Set(h).size === 1 && h[0] < 30 && b.scrollWidth <= b.clientWidth && b.children[2].scrollWidth > b.children[2].clientWidth; }})()"""))
+    check(f"{device}：內容只當文字，跑到一半和出錯看得出來", "<b>x</b>" in text() and js(f"!!document.querySelector('{box} .run') && !!document.querySelector('{box} .bad')"))
+    shot(f"在做什麼-{device}-點開")
+    js("""__doing = { ...__doing, skipped: 7, steps: Array.from({ length: 60 }, (_, i) => ({ kind: 'tool', name: 'Bash', text: '第 ' + i + ' 步', state: 'done' })) }""")
+    until(f"document.querySelector('{box}').textContent.includes('第 59 步')", 6)
+    limits = js(f"""(() => {{ const b = document.querySelector('{box}'), w = b.closest('.win').getBoundingClientRect(), log = b.closest('.win').querySelector('.log');
+        return [b.offsetHeight / innerHeight, b.scrollHeight > b.clientHeight, b.scrollHeight - b.scrollTop - b.clientHeight, log.offsetHeight]; }})()""")
+    check(f"{device}：步驟多時有高度上限、自己捲、停在最新一步，對話還看得到", limits[0] <= .33 and limits[1] and limits[2] < 3 and limits[3] > 80 and "前面還有 7 步" in text())
+    shot(f"在做什麼-{device}-很多步")
+    js(f"document.querySelector('{box}').scrollTop = 40; __doing.steps.push({{ kind: 'tool', name: 'Bash', text: '新的一步', state: 'run' }})")
+    until(f"document.querySelector('{box}').textContent.includes('新的一步')", 6)
+    check(f"{device}：往上捲著看時，新的一步進來不搶位置", js(f"document.querySelector('{box}').scrollTop") == 40)
+    press(toggle)
+    asked = js("__asked"); time.sleep(2.6)
+    check(f"{device}：收得回去，收起來就不再讀", not shown() and js("__asked") == asked and js(f"document.querySelector('{toggle}').textContent") == "▸ 正在回答…")
+    press(toggle); until(f"document.querySelectorAll('{box} > div').length > 5")
+    call("POST", "/api/dm/answer", session=who, text="修好了，測試都過。"); sync()
+    check(f"{device}：這一輪結束自動收起，只留最後的回答", not shown() and not js(f"!!document.querySelector('{toggle}')")
+          and "修好了，測試都過。" in js("document.querySelector('.win[data-win^=D] .log').textContent") and "第 59 步" not in js("document.querySelector('.win[data-win^=D]').textContent"))
+    ask("再一件")
+    check(f"{device}：下一輪從收著開始", not shown() and js(f"document.querySelector('{toggle}').textContent") == "▸ 正在回答…")
+    js("__doingFail = 'not found'"); press(toggle); until(f"document.querySelector('{box}').textContent.includes('舊版')")
+    check(f"{device}：小幫手是舊版時說得出原因", "重啟" in text())
+    js("S.local = null; __doingFail = 'Failed to fetch'"); until(f"document.querySelector('{box}').textContent.includes('要開著')", 6)
+    check(f"{device}：小幫手沒開時說得出原因", "本機小幫手要開著" in text())
+    call("POST", "/api/dm/answer", session=who, text="好了")
+    js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal; delete window.__doingFail"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
+
+
 def check_role_dm(mobile):
     """維修、常駐的「對話」鈕：開的是跟它的私訊，不是它的專屬管道；標記掛在職位鈕上。"""
     device = "手機" if mobile else "電腦"
@@ -1370,6 +1430,7 @@ try:
         check_at_order(_mobile, r1, r2)
         check_dm(_mobile)
         check_role_dm(_mobile)
+        check_doing(_mobile)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]

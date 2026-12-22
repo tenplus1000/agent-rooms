@@ -20,7 +20,7 @@ RESPONSE_HEADERS = ("Content-Type", "Content-Length", "Content-Encoding", "Conte
                     "X-Frame-Options")
 
 HELPER_GET = {"/local/accounts": "force", "/local/keys": "check", "/local/caps": "",
-              "/local/window": "session", "/local/session": "sid", "/local/badges": "sids",
+              "/local/window": "session", "/local/doing": "session", "/local/session": "sid", "/local/badges": "sids",
               "/local/loose": "sids", "/local/tools/map": "id", "/local/tools/status": ""}
 TOOL_ACTIONS = {"/local/tools/start", "/local/tools/stop", "/local/tools/restart"}
 HELPER_POST = TOOL_ACTIONS | {"/local/accounts", "/local/accounts/remove", "/local/keys/add",
@@ -159,6 +159,10 @@ def _public_helper(path, data):
         return out
     if path == "/local/window":
         return _fields(data, "background pending")
+    if path == "/local/doing":
+        out = _fields(data, "found running skipped partial")
+        out["steps"] = [_fields(row, "kind name text state") for row in data.get("steps") or []]
+        return out
     if path == "/local/windows":
         return {s: _fields(row, "background pending") for s, row in data.items() if _identifier(s)}
     if path in ("/local/open", "/local/open_after", "/local/folder"):

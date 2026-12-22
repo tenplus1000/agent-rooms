@@ -692,15 +692,21 @@ class Worker(threading.Thread):
             self.fail("failed_after", "訊息送進去了，但那一輪沒跑起來（對話變成錯誤狀態，常見是額度用完）", events)
 
 
+def codex_rollout(thread_id):
+    """這個 Codex 對話的紀錄檔（各帳號、桌面版都找，拿最近寫過的）；找不到回 None。"""
+    roots = {WSL_SESSIONS, DESKTOP_SESSIONS} | {os.path.join(h, "sessions") for h in ACCOUNTS}
+    files = {os.path.realpath(f) for r in roots for f in glob.glob(os.path.join(r, "*", "*", "*", f"*{thread_id}*.jsonl"))}
+    return max(files, key=os.path.getmtime) if files else None
+
+
 def codex_turn_ends(thread_id):
     """這個 Codex 對話最近結束的幾輪（紀錄檔尾端），舊的在前：[{"turn", "at", "text", "aborted"}]。
     task_complete 帶著那一輪最後的回答（last_agent_message），跟視窗裡看到的是同一段；被使用者中斷的是 turn_aborted。"""
-    roots = {WSL_SESSIONS, DESKTOP_SESSIONS} | {os.path.join(h, "sessions") for h in ACCOUNTS}
-    files = {os.path.realpath(f) for r in roots for f in glob.glob(os.path.join(r, "*", "*", "*", f"*{thread_id}*.jsonl"))}
-    if not files:
+    path = codex_rollout(thread_id)
+    if not path:
         return []
     ends = []
-    for line in _tail_lines(max(files, key=os.path.getmtime), 4_000_000):
+    for line in _tail_lines(path, 4_000_000):
         if '"task_complete"' not in line and '"turn_aborted"' not in line:
             continue
         try:
