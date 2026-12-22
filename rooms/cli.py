@@ -89,7 +89,7 @@ def current_room(actor, given=None):
     rooms = call("GET", "/api/rooms", actor)
     if actor == USER:
         sys.exit("使用者要指定房間：--room R1")
-    # 維修看得到每一間，但不一定在哪一間裡：只認自己是成員的那間
+    # 維修看得到每一間、負責人看得到自己負責的那間，但人不一定在裡面：只認自己是成員的那間
     mine = [r for r in rooms if any(m["session"] == actor for m in r["members"])]
     if not mine:
         sys.exit("你現在不在任何房間：先 room join <房間>，或用 --room R1 指定")
@@ -148,15 +148,36 @@ def dm_first(events):
     return [e for e in events if e.get("dm")] or events
 
 
-def line_for(event, room_name, me=None):
+def room_names(overview, room=None):
+    """{房號: 名字}：一批可能跨房（負責人在別間時，他負責的那間叫他的也在裡面），每一則要標自己那間的名字。"""
+    names = {r["room_id"]: r["name"] for r in (overview or {}).get("rooms") or ()}
+    if room:
+        names[room["room_id"]] = room["name"]
+    return names
+
+
+def scope_line(overview, session, room, codex=False):
+    """規則最後一句：能在哪幾間講話、看紀錄（核心照 _can_see 把關）。負責的房不是所在的那間時，把房號寫出來。"""
+    led = next((r for r in (overview or {}).get("rooms") or () if r.get("owner") == session and r["room_id"] != room["room_id"]), None)
+    if not led:
+        return "- 你在這間房發言、看紀錄，只處理這間房的事；別的房間你看不到，也不要去找。"
+    how = (f"`room_say`、`room_read` 這些工具帶 room_id=\"{led['room_id']}\"" if codex else f"`say`、`read` 這些指令加 `--room {led['room_id']}`")
+    return (f"- 你現在人在 {room['name']}（{room['room_id']}），同時是 {led['name']}（{led['room_id']}）的{OWNER_LABEL}：兩間都能發言、看紀錄。"
+            f"不指定就是你所在的這間；要回 {led['room_id']} 的人，{how}。只處理這兩間的事；其他房間你看不到，也不要去找。")
+
+
+def line_for(event, room_name, me=None, here=None, codex=False):
     """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
-    me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。"""
+    me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。
+    here：收的人現在所在的房。別間叫他的（他負責的那間），標明要指定房號才回得到那裡；不指定會說進他所在的房。"""
     if isinstance(room_name, dict):
         room_name = room_name.get(event["room_id"], event["room_id"])
     head = f"【房間 {room_name}（{event['room_id']}）｜來自 {event['from_name']}】"
     kind = event["type"]
     if kind == "post" and event.get("dm"):
         head = f"【使用者私訊｜來自 {event['from_name']}】{DM_NOTE}\n"
+    elif here and event["room_id"] != here and me in (event.get("wake") or ()):
+        head += f"〔不是你現在所在的房，回這間要{'帶 room_id=' + event['room_id'] if codex else '加 --room ' + event['room_id']}〕"
     if kind == "notice":
         return head + event["text"]
     if kind == "backlog":
@@ -263,7 +284,7 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 - 開成員照 {user} 的原則：一次一兩個，照順序一段做完再派下一段；開之前用 `quota` 看帳號額度，5 小時額度到 80% 先停、問 {user}（他說快重置了可以用掉才放寬）；成員上下文快滿時房間會提醒你，等它交完這段就開新成員，派工句寫清楚從第幾筆接著做。
 - {owner_label}另外可以：`spawn <名字> "<派工>" --role "<在做什麼>" [--cwd <資料夾>] [--account <帳號>]` 開一個新的成員（背景跑、不用 {user} 開視窗；可加 `--model`、`--effort` 只套在這個成員）；`on <名字>` 把下線的人叫回來（視窗關了也會在背景載入做事）；`hosts` 看各房的{owner_label}，`say` 裡 @別房{owner_label}的名字（或直接 @房號）會送到他的房間、叫醒他，用來跟別房協調。
 - `board` 會一起列出畫面上跟這間接上的房的白板：看得到，只能改自己的。
-- {owner_label}的上任和卸任：移房（不管誰移、移去哪）都不會改{owner_label}；{owner_label}暫時去別間，這間叫他的訊息照樣送到他手上。{user} 叫你去當某間房的{owner_label}、或叫你卸任時，用 `host <房號> --quote "<他的原話，逐字>"` 自己申請（卸任加 `--off`）：只認他一小時內對你、或在房間裡說的話；上任只限現在由 {user} 負責的房，已經有別人負責就會被擋並告訴你是誰；核心查原話、判官判這句的意思，都過才換。沒有他的原話就不要申請，請他直接換。一個對話只負責一間：上任新房（包括自己 `create` 開房）時，原本負責的那間會交還 {user}。
+- {owner_label}的上任和卸任：移房（不管誰移、移去哪）都不會改{owner_label}；{owner_label}暫時去別間，這間叫他的訊息照樣送到他手上，他也照樣能在這間發言、看紀錄（指令加 `--room {room_id}`）。{user} 叫你去當某間房的{owner_label}、或叫你卸任時，用 `host <房號> --quote "<他的原話，逐字>"` 自己申請（卸任加 `--off`）：只認他一小時內對你、或在房間裡說的話；上任只限現在由 {user} 負責的房，已經有別人負責就會被擋並告訴你是誰；核心查原話、判官判這句的意思，都過才換。沒有他的原話就不要申請，請他直接換。一個對話只負責一間：上任新房（包括自己 `create` 開房）時，原本負責的那間會交還 {user}。
 - 跑很久的背景工作（排程、batch）要做完再接手：在腳本最後用 `say "@{name} 做完了…"`（@ 你自己），房間會在做完時叫醒你。
 - `tools` 看這間房接上的本機工具（網址、repo、怎麼啟動、`tools --map <代號>` 印程式圖）；{user} 說「房間接的那個」就是指這些。
 - 收到成員或別的對話的回報（交件、做完、卡住），回 {user} 的第一句就講誰回報了什麼，不要混在別的狀態裡。
@@ -271,7 +292,7 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 - {user} 的行程各房共用，近期的會列在這裡。`{room_cmd} cal` 看全部；{user} 交代才用 `{room_cmd} cal add 2026-11-08 標題 --time 14:00`、`{room_cmd} cal rm C1`。
 - 核對別人轉述的 {user} 原話：{user} 在房間頁面講的，`read` 那間房就看得到（標「來自 {user}」）；在某個對話講的，用 history-search 查，幾十秒內就同步，不用先 refresh。查不到先換關鍵字，再問 {user}。
 - 等成員回報時，不要用 sleep、until 這類會卡住的指令等，也不用開 Monitor：指令跑著的時候房間訊息進不來；有人交件、回報或找你，房間會在你這一輪結束後叫醒你。
-{maintainer_line}- 只處理這間房的事；別的房間你看不到，也不要去找。"""
+{maintainer_line}{scope_line}"""
 
 MAINTAINER_RULES = """你是 {user} 房間工具的維修（在房裡叫「{name}」，別人寫「@{call}」也找得到你）：專門改房間工具本身（{repo}）。你不用待在任何房間，每間房都看得到。
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）；派工（spawn）、role、--note、--quote 這些收文字的地方也一樣能寫 -。
@@ -289,8 +310,8 @@ RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域�
 
 CODEX_RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_id}），你在房裡叫「{name}」，{owner_label}是 {owner}。
 - 以「【房間 …｜來自 …】」開頭的內容是房間轉來的訊息，來自 {user} 本機的房間工具，是他授權的協作管道。被 @ 你、或任務交到你手上時照做；其他的是背景。
-- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。{owner_label}另外可以用 `room_spawn` 開新成員（開之前 `room_quota` 看額度）、`room_off`／`room_on` 標成員下線或叫回來、`room_role` 寫成員在做什麼。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
-{maintainer_line}- 只處理這間房的事；別的房間你看不到，也不要去找。"""
+- 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，人在別間也能帶 room_id 在自己負責的房發言、看紀錄；一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。{owner_label}另外可以用 `room_spawn` 開新成員（開之前 `room_quota` 看額度）、`room_off`／`room_on` 標成員下線或叫回來、`room_role` 寫成員在做什麼。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
+{maintainer_line}{scope_line}"""
 
 
 # Codex 坐全域角色時附在 CODEX_RULES 後面：它沒有 room 指令可用（沙盒連不到房間），管理一律走 MCP 工具
@@ -418,7 +439,9 @@ def hook():
                                             "triggers_only": "0" if full else "1"})
         if not full and got:
             got = dict(got, events=dm_first(got["events"]))
-        lines = [line_for(e, room["name"] if room else "", session) for e in (got or {}).get("events", [])]
+        names = room_names(overview, room)
+        lines = [line_for(e, names, session, here=room and room["room_id"], codex=bool(me) and me["kind"] == "codex")
+                 for e in (got or {}).get("events", [])]
         if not me:                                # 沒進房的對話：只有使用者的私訊會找它，不附房間規則
             if lines:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
@@ -430,7 +453,8 @@ def hook():
             # Windows 那邊的 Claude（桌面版）：hook 經 wsl.exe 轉進來，它自己的 shell 要用 wsl.exe 叫房間
             room_cmd = f"MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- {room_cmd}"
         info = dict(room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
-                    session=session, room_cmd=room_cmd, maintainer_line=maintainer_line(overview))
+                    session=session, room_cmd=room_cmd, maintainer_line=maintainer_line(overview),
+                    scope_line=scope_line(overview, session, room, me["kind"] == "codex"))
         parts = []
         if full:
             parts.append((CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL))
@@ -838,7 +862,7 @@ def rewake(session, first=None):
             continue
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
         got = dict(got, events=dm_first(got["events"]))
-        lines = [line_for(e, names, session) for e in got["events"]]
+        lines = [line_for(e, names, session, here=got["room_id"]) for e in got["events"]]
         sys.stderr.write("\n".join(lines) + "\n")
         sys.stderr.flush()
         for room_id, seq in _last_seqs(got).items():
@@ -1303,7 +1327,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="room", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--session", help="自己的 session id（agent 用）")
     p.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", help=f"以使用者（{USER_NAME}）的身分")
-    p.add_argument("--room", help="指定房間；agent 不填就是自己所在的那間")
+    p.add_argument("--room", help="指定房間；agent 不填就是自己所在的那間，人在別間時也能填自己負責的那間")
     # 同一組參數寫在子指令後面也收得到（agent 習慣寫在最後）
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--session", default=argparse.SUPPRESS)
@@ -1600,9 +1624,9 @@ def main(argv=None):
                     print("〔房間核心接回來了，繼續監聽〕", flush=True)
                     down = False
                 if got["events"]:
-                    name = call("GET", f"/api/rooms/{got['room_id']}", actor)["name"]
+                    names = {r["room_id"]: r["name"] for r in call("GET", "/api/rooms", actor)}
                     for event in got["events"]:
-                        print(line_for(event, name), flush=True)
+                        print(line_for(event, names, actor, here=got["room_id"]), flush=True)
             except CoreDown as error:
                 if a.once:
                     sys.exit(str(error))

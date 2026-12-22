@@ -193,7 +193,7 @@ class McpAdminTest(unittest.TestCase):
         self.assertEqual(self.spawned, [])
 
     def test_ordinary_tools_keep_working_for_old_clients(self):
-        with mock.patch.object(mcp, "http", return_value=[{"room_id": "R1"}]) as http:
+        with mock.patch.object(mcp, "http", return_value=[{"room_id": "R1", "members": [{"session": "member-a"}]}]) as http:
             got, error = self.call("room_who", {"session": "member-a"})
         self.assertFalse(error)
         self.assertEqual(http.call_args_list[0].kwargs, {"as": "member-a"})

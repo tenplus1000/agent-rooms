@@ -97,7 +97,7 @@ MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個�
 `result` 的合法值為 `achieved`／`failed`；`to` 另接受 `review`，由核心驗證。
 
 需要房間而未給 `room_id` 時，照 `rooms/cli.py` 的 `current_room()`：
-先 `GET /api/rooms?as=<session>`，取第一筆房間；空清單則提示先 join。
+先 `GET /api/rooms?as=<session>`，取自己是成員的那一間（負責的房不是所在的那間時，清單會有兩間）；都不是成員則提示先 join。
 使用者（`--user` 身分）必須明確給 `room_id`；此情況保留 CLI 的提示原文（其中寫的是 `--room R1`）。
 任務動作與線頭關閉直接使用指定 ID，權限與狀態均交給核心判定。
 

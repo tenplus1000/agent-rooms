@@ -131,8 +131,8 @@ sys.exit(1 if fail else 0)
     def _relay_call(self, said_in_room):
         def call(method, path, **kw):
             self.posts.append((path, kw))
-            if path.endswith("/spoke"):
-                return {"spoke": said_in_room}
+            if path.endswith("/history"):
+                return [{"seq": 9, "type": "post", "from": "me"}] if said_in_room else []
             if path == "/api/overview":
                 return {"agents": [{"session": "boss", "name": "升級"}]}
             return {}

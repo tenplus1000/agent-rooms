@@ -157,15 +157,14 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual((last["type"], last["action"]), ("delivery", "no_reply"))
         self.assertIn("s-a", last["wake"])
 
-    def test_owner_away_reply_still_goes_where_it_sits(self):
-        """它本人的發言規則沒變：在討論串回的照舊貼進它人在的那間。"""
+    def test_owner_away_reply_goes_back_to_the_room_that_asked(self):
         self.away()
         ts = self.fake.posts[0][0]
         self.fake.replies[ts] = [{"ts": "2000.1", "user": "UDOT", "text": "收到"}]
         self.worker.poll()
         said = {rid: [e["text"] for e in self.core.events[rid] if e["type"] == "post" and e["from"] == "dots-x"]
                 for rid in (self.home, self.room)}
-        self.assertEqual(said, {self.home: ["收到"], self.room: []})
+        self.assertEqual(said, {self.home: [], self.room: ["收到"]})
 
     def test_sleeping_member_is_woken_once_per_batch_after_posting(self):
         """同時設了叫醒網址的（平時睡著、不會自己看頻道）：一批發完按一次門鈴，沒設的不按。"""

@@ -29,7 +29,7 @@ def field(kind, description):
 
 
 SESSION = field('string', '可省略：Codex 會自動帶上這個對話的身分。有寫就必須是自己的 session id，寫別人的會被拒。')
-ROOM = field('string', 'room_id；省略時查詢自己目前所在房間。使用者必須指定。')
+ROOM = field('string', 'room_id；省略就是自己目前所在的房。你負責的房不是所在的那間時，帶它的 room_id 一樣能發言、看紀錄（回那間叫你的訊息一定要帶）。使用者必須指定。')
 TEXT = field('string', '原文。')
 NOTE = field('string', '說明或驗證紀錄。')
 REASON = field('string', '原因。')
@@ -227,9 +227,11 @@ def current_room(session, given=None):
     rooms = http('GET', '/api/rooms', **{'as': session})
     if session == identity.USER:
         raise ToolError('使用者要指定房間：--room R1')
-    if not rooms:
+    # 負責人看得到自己負責的那間、全域角色看得到每一間，人不一定在裡面：只認自己是成員的那間
+    mine = [r for r in rooms if any(m['session'] == session for m in r['members'])]
+    if not mine:
         raise ToolError('你現在不在任何房間。先 room join <房間>')
-    return rooms[0]['room_id']
+    return mine[0]['room_id']
 
 
 def validate(name, arguments):

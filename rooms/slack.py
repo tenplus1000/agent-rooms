@@ -46,11 +46,11 @@ CLIP = 500               # 前情每則最多幾個字            # 連發時每
 FILE_LIMIT = 25 * 1024 * 1024   # 跟核心的附件上限一樣
 LONG = 3500               # Slack 超過約 4000 字可能拆成好幾則、超過 40000 字直接截掉（不報錯）：超過這個長度改附全文檔
 PREVIEW = 1500            # 附全文檔時，那則文字留多少開頭
-FOOTER = ("（在這則的討論串回覆，就是在房間說話；要找房裡的人就在回覆寫 @名字。"
+FOOTER = ("（在這則的討論串回覆，就是在這則標的那間房說話（你負責的房叫你時，人在別間也回得到）；要找房裡的人就在回覆寫 @名字。"
           "要做房間的事，在回覆裡單獨一行寫指令：/room move <房號>（換房，none 是離開）、"
           "/room files（列出這間房的資料夾）、/room get <檔名>（把那個檔傳給你），"
           "其他跟本機成員一樣：/room read、who、board（改白板 /room board --set - 下一行起寫內容）、threads、"
-          "task list|claim|submit|close、off、on、role、create、hosts、quota；指令那行不會貼進房間。"
+          "task list|claim|submit|close、off、on、role、create、hosts、quota；這些指令看的是你所在的房，要看你負責的另一間就加 --room <房號>；指令那行不會貼進房間。"
           "使用者在你 App 裡說的話用 /room said <JSON> 推上來（一筆或一串 {\"text\",\"said_at\",\"msg_id\",\"who\":\"user\"|\"agent\"}），存成你的原話紀錄，原話查核查得到；存好不回話。"
           "使用者叫你當某間房的主持：/room host <房號> --quote \"<他的原話逐字>\" --said-at <他說的時間>（卸任加 --off），原話會先存進紀錄再申請。"
           "使用者叫你開新成員：/room spawn <名字> \"<派工>\" --role \"<它在做什麼>\" --quote \"<他叫你開的原話逐字>\" --said-at <他說的時間>"
@@ -344,8 +344,6 @@ class SlackWorker(dispatch.Worker):
                 quiet = False
             self.state["sent"][got["ts"]] = {"room_id": room_id, "seq": event["seq"], "from": event.get("from"),
                                              "at": time.time(), "replied": None, "seen": [], "warned": quiet}
-            if room_id != here:         # 它本人只能在所在的那間說話：討論串的回覆照舊貼到那裡
-                self.state["sent"][got["ts"]]["reply_to"] = here
             self.save()
             self.last_sent = time.time()
             self.sent.append(self.last_sent)
@@ -477,7 +475,7 @@ class SlackWorker(dispatch.Worker):
                         log(self.session, "下載它附的檔案失敗", f.get("name"), error)
                         files.append((f.get("name") or "file", None))
                 given_files, files = self.files_for_commands(commands, files)
-                if (text or files) and not self.relay(row.get("reply_to") or row["room_id"], text, files):
+                if (text or files) and not self.relay(row["room_id"], text, files):
                     continue                    # 貼不回去：下一輪再試（指令也還沒做）
                 row["seen"].append(msg["ts"])
                 row["replied"] = row["replied"] or now

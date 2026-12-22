@@ -382,41 +382,22 @@ class Core:
         return actor == USER or (bool(actor) and actor in self._globals())
 
     def _can_see(self, actor, room_id):
-        """知識邊界：使用者和維修看得到每一間；agent 只看得到自己此刻所在的那一間。"""
+        """知識邊界：使用者和維修看得到每一間；agent 看得到自己此刻所在的那一間，和自己負責的那一間。
+        負責人暫時去別間，他負責的那間照樣是他的：叫他的事送得到他手上，他也要看得到前後文、在那間回話。
+        發言、附檔、紀錄、白板、任務都問這裡，卸任當下就看不到了。"""
         dm = (self.state["rooms"].get(room_id) or {}).get("dm")
         if dm:                                    # 成員對話：只有使用者和那個成員，全域角色也看不到
             return actor in (USER, dm)
         if self._admin(actor):
             return True
         agent = self.state["agents"].get(actor)
-        return bool(agent) and agent.get("room_id") == room_id
+        return bool(agent) and (agent.get("room_id") == room_id or
+                                (self.state["rooms"].get(room_id) or {}).get("owner") == actor)
 
     def _require_see(self, actor, room_id):
         self._room(room_id)
         if not self._can_see(actor, room_id):
             raise RoomError("你不在這間房，看不到它的內容", 403)
-
-    def _require_relay(self, actor, room_id, seq):
-        """房間代貼（轉送程式在一輪結束後替成員貼最後的輸出）能不能貼進這間（拿著鎖時呼叫）。
-        在房裡的照常；人在別間的，只限他負責的那間，而且那間叫醒過他、到 seq 為止都已經送到他手上
-        （seq 是那一批的最後一則，不一定就是叫他的那則：他可能是那一輪做到一半才被移走的）。
-        他自己發言不走這裡，照舊只能在所在的那間（_require_see）。"""
-        room = self._room(room_id)
-        if self._can_see(actor, room_id):
-            return
-        agent = self.state["agents"].get(actor)
-        if agent and not room.get("dm") and room["owner"] == actor and agent["cursor"].get(room_id, 0) >= seq and \
-                any(e["seq"] <= seq and actor in e.get("wake", ()) for e in self.events.get(room_id, [])):
-            return
-        raise RoomError("這間沒有叫他的訊息要回，不能代貼", 403)
-
-    def spoke(self, actor, room_id, since):
-        """他在這間、這一則之後說過話沒（轉送程式決定要不要代貼用）。只回有沒有，不給內容：
-        人在別間的負責人看不到他負責那間的紀錄，這裡也不替他開。"""
-        with self.cond:
-            self._require_relay(actor, room_id, since)
-            return {"spoke": any(e["seq"] > since and e["type"] == "post" and e["from"] == actor
-                                 for e in self.events.get(room_id, []))}
 
     def _is_room_owner(self, actor, room_id):
         """管房間的動作（改名、隱藏、暫停、白板、上限、位置……）都先問這裡；成員對話沒有這些可以管。"""
@@ -1032,9 +1013,12 @@ class Core:
         return [r for r in read_jsonl(path) if r.get("session") == session]
 
     def list_rooms(self, actor):
-        """使用者拿到全部；agent 只拿到自己所在那一間（知識邊界）。"""
+        """使用者拿到全部；agent 拿到自己所在的那一間和自己負責的那一間（知識邊界）。
+        所在的那間排第一：有的用戶端直接拿第一筆當「目前所在的房」。"""
         with self.cond:
             rooms = [r for rid, r in self.state["rooms"].items() if not r.get("dm") and self._can_see(actor, rid)]
+            here = (self.state["agents"].get(actor) or {}).get("room_id")
+            rooms.sort(key=lambda r: r["room_id"] != here)
             return [self._room_view(r["room_id"]) for r in rooms]
 
     def _room_view(self, room_id, member_ids=None):
@@ -1160,8 +1144,11 @@ class Core:
     # ── 訊息與線頭 ──────────────────────────────────────
 
     def _resolve_mentions(self, room_id, text):
-        """@名字 → session（或使用者）。只認此刻在房裡的人和使用者。"""
+        """@名字 → session（或使用者）。只認此刻在房裡的人、這間的負責人（人在別間也算）和使用者。"""
         by_name = {self.state["agents"][sid]["name"]: sid for sid in self._members(room_id)}
+        host = self.state["rooms"][room_id].get("owner")
+        if host in self.state["agents"]:
+            by_name.setdefault(self.state["agents"][host]["name"], host)
         for sid, g in self._globals().items():        # 全域角色不在房裡，用名字或叫法都找得到
             if sid in self.state["agents"]:
                 by_name.setdefault(self.state["agents"][sid]["name"], sid)
@@ -1324,13 +1311,13 @@ class Core:
         kind = {"claude": "Claude", "codex": "Codex"}.get(agent["kind"], agent["kind"] or "agent")
         return kind + ("，房間負責人" if room["owner"] == sid else "") + "：" + doing
 
-    def judge_wake(self, actor, room_id, text, relay=None):
+    def judge_wake(self, actor, room_id, text):
         """成員發言時問判官：除了被 @ 的人，還有誰該被叫醒（呼叫時不拿鎖，判官慢不會卡住整個房間）。
 
         回 {"probs": {名字: 機率}} 或 {"error": 原因}；不用問（使用者講話、@all、判官關著、沒有別人可問）回 None。
         """
         with self.cond:
-            self._require_see(actor, room_id) if relay is None else self._require_relay(actor, room_id, relay)
+            self._require_see(actor, room_id)
             if self.state["rooms"][room_id].get("dm"):
                 return None                       # 私訊只有一個對象，不用判；內容也不送給判官
             # 使用者講話照規則給負責人；只有負責人不在房裡（例如使用者自己開的房）才要問判官
@@ -1647,10 +1634,9 @@ class Core:
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
-    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", relay=None):
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page"):
         """via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
-        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
-        relay：房間代貼時填這間送給他的那一批最後一則的編號（只有本機的轉送程式能填），人在別間也貼得進他負責的那間。"""
+        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
@@ -1659,7 +1645,7 @@ class Core:
         if not text.strip() and not files:
             raise RoomError("訊息不能是空的")
         with self.cond:
-            self._require_see(actor, room_id) if relay is None else self._require_relay(actor, room_id, relay)
+            self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
             if room.get("dm"):
                 return self._post_dm(room, actor, text, files, via)
@@ -1675,6 +1661,8 @@ class Core:
             host = room["owner"] if room["owner"] in self.state["agents"] and room["owner"] != USER else None
             everyone = any(n.lower() in EVERYONE for n in MENTION.findall(text))
             wake = [m for m in members if everyone or m in mentions]
+            if host and host in mentions and host not in wake:
+                wake.append(host)                 # 點名負責人：他暫時在別間也叫得到，同一則還點了別人也一樣
             for m in members:
                 self.state["agents"][m].pop("self_wakes", None)        # 有別人講話：叫醒自己的次數重算
             # @自己：叫醒自己（背景排程跑完時用）。連續三次被自己叫醒、中間沒有別人的訊息，就不再叫，免得自己一直轉
@@ -1721,7 +1709,7 @@ class Core:
                     else:
                         wake = [m for m in members if not self.state["agents"][m].get("off")]
             else:
-                named = [m for m in mentions if m in members]          # @ 到的房裡成員（不含使用者、維修）
+                named = [m for m in mentions if m in members or m == host]   # @ 到的房裡成員和負責人（不含使用者、維修）
                 if judged and judged.get("probs") is not None:
                     # 判官判過：被 @ 的照叫，其他人過門檻的也叫（例如派工的人、事情會碰到的人）
                     extra_wake = [m for m in members if m not in wake

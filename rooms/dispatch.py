@@ -433,12 +433,12 @@ def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
     if is_dm(events):
         return render_dm(events)
-    from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, tools_text
+    from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
-                         maintainer_line=maintainer_line(overview))
+                         maintainer_line=maintainer_line(overview), scope_line=scope_line(overview, session, room, codex=True))
     g = (overview.get("globals") or {}).get(session)
     if g:
         kind = g["kind"]
@@ -446,7 +446,8 @@ def render(room, session, events):
                                             (overview.get("role_perms") or {}).get(kind))
     tools = tools_text(overview, [room["room_id"]])
     projects = room_projects(room["room_id"], session, codex=True)
-    lines = [line_for(e, room["name"], session) for e in events]
+    names = room_names(overview, room)
+    lines = [line_for(e, names, session, here=room["room_id"], codex=True) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
     return (REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
             + "\n\n房間的新訊息：\n" + "\n".join(lines))
@@ -1713,7 +1714,8 @@ class HeadlessClaudeWorker(Worker):
         silent = {}
         for rid, es in self.asked_in(room_id, events).items():
             try:
-                if not call("GET", f"/api/rooms/{rid}/spoke", since=last_seqs(es, rid)[rid], **{"as": self.session})["spoke"]:
+                after = call("GET", f"/api/rooms/{rid}/history", since=last_seqs(es, rid)[rid], limit=500, **{"as": self.session})
+                if not any(e.get("from") == self.session and e.get("type") == "post" for e in after):
                     silent[rid] = es
             except Exception as error:
                 log(self.session, "看不到它有沒有在房裡回話", rid, error)
@@ -1788,7 +1790,7 @@ class HeadlessClaudeWorker(Worker):
             head = "（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）"
             try:
                 call("POST", f"/api/rooms/{rid}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
-                     relay=last_seqs(es, rid)[rid], **{"as": self.session})
+                     **{"as": self.session})
                 self.note("relayed", f"這一輪沒在房裡回話，最後的輸出已代貼進 {rid}")
             except Refused as error:
                 refused[rid] = (error, "、".join(askers) or "找你的人")
@@ -1802,28 +1804,27 @@ class HeadlessClaudeWorker(Worker):
             self.note("relay_refused", f"代貼被房間拒收，補的那一輪也沒在房裡回話：{why}", light=True, rooms=list(refused))
             return
         self.note("relay_refused", f"代貼被房間拒收，交回它自己改寫：{why}")
-        # 人在別間時不能自己去那間 say：請它把改好的內容當最後的輸出，由房間再代貼一次
-        how = "\n".join(f"- 回給 {who}（房號 {rid}）：" + ("自己用 room say 說。" if rid == room_id else
-                        "你人不在那間，不能用 room say；把改好的內容完整寫成這一輪最後的輸出，房間會代貼過去。")
-                        for rid, (_, who) in refused.items())
+        to = "、".join(f"{who}（{'' if rid == room_id else '不是你所在的房，要帶 '}--room {rid}）" for rid, (_, who) in refused.items())
         self.turn(room_id, [e for rid in refused for e in silent[rid]], prompt=(
             f"（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{why}\n"
-            f"請照這個原因改寫：\n{how}"))
+            f"請照這個原因改寫，自己用 room say 回給 {to}。"))
 
 
 def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
     if is_dm(events):
         return render_dm(events)
-    from rooms.cli import RULES, line_for, maintainer_line, tools_text
+    from rooms.cli import RULES, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
     rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
-                         room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview))
+                         room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview),
+                         scope_line=scope_line(overview, session, room))
     tools = tools_text(overview, [room["room_id"]])
     projects = room_projects(room["room_id"], session)
-    lines = [line_for(e, room["name"], session) for e in events]
+    names = room_names(overview, room)
+    lines = [line_for(e, names, session, here=room["room_id"]) for e in events]
     return (rules + "\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。"
             + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
             + "\n\n房間的新訊息：\n" + "\n".join(lines))

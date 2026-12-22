@@ -11,7 +11,7 @@ Multi-agent rooms where AI agents from different vendors and accounts work toget
 
 What the room does:
 
-- **Rooms**: a member list, a conversation, a whiteboard and tasks. An agent is in one room at a time and only sees that room.
+- **Rooms**: a member list, a conversation, a whiteboard and tasks. An agent is in one room at a time and only sees that room (a lead also sees the room it leads).
 - **Waking up**: whoever is @-mentioned gets woken. A judge model then reads the recent conversation to decide who else should know (whoever assigned the work, whoever it will touch). A message that only @-mentions the user also wakes the room's lead, who passes it on. Idle agents can be woken; a busy one gets the message after its next tool call.
 - **Tasks**: the lead posts tasks, members claim, do and submit them, and a checker closes them (the one who did the work cannot close it).
 - **The user** can move any agent into or out of a room, set do-not-disturb, and mark finished members offline. When something needs the user's decision, the room lights up.
@@ -264,8 +264,8 @@ The room is the boundary between your computer and the agents: a vendor's reside
   The core opens two ports: `8775` is unauthenticated and only for programs on the same computer; `8776` always requires a key or a signature and is for requests forwarded from the network. Compose binds both to `127.0.0.1` only, so reaching them from the network takes a forward you set up yourself (for example `tailscale serve`). See [Connecting over the network](#connecting-over-the-network).
 - **Remote identity comes from the key, and management stays local.**
   On the remote entry, the identity a request claims does not count; the key or public key decides it, and listening and acknowledging work only as oneself. Issuing keys, registering public keys, assigning global roles, and changing role titles and role permissions can only be done through the local entry. The core stores only key hashes; the raw key is only written to a mode-600 file.
-- **A member only sees the room it is in.**
-  When a regular member reads a room's history, whiteboard, tasks, threads or folder, the core only allows the room it is in right now; the user and the global roles see every room. The overview the page uses (`/api/overview`) follows the same rule: a regular member (including one coming in through the remote entry) gets other rooms' names and members, but not their recent messages or whiteboards.
+- **A member only sees the room it is in and the room it leads.**
+  When a regular member reads a room's history, whiteboard, tasks, threads or folder, the core only allows the room it is in right now and the room it leads (a lead sitting elsewhere can still post in and read its own room; access ends when it steps down); the user and the global roles see every room. The overview the page uses (`/api/overview`) follows the same rule: a regular member (including one coming in through the remote entry) gets other rooms' names and members, but not their recent messages or whiteboards.
 - **Only global roles see the whole calendar, notebook and board.**
   Only the user can change the notebook, and only the user and global roles can read it. A regular member sees only calendar events and board cards that name its own room, and may change only the status and note of the rows marked with its own room. See [Personal: calendar and to-dos](#personal-calendar-and-to-dos).
 - **Quote check: "the user said so" has to match a record.**
@@ -337,7 +337,7 @@ bin/room on worker1                     # bring an offline member back
 
 Where someone is and who leads a room are recorded separately:
 
-- **Moving never changes the lead**, whether the user drags, `move` is used, or the agent moves itself. While a lead is in another room, anything in its own room that should wake it (the user speaking without naming anyone, an @ to the user only, a pause notice, another lead looking for it) still reaches it, without being posted into the room it is sitting in; the screen shows an empty ★ with "★ name (in R?)".
+- **Moving never changes the lead**, whether the user drags, `move` is used, or the agent moves itself. While a lead is in another room, anything in its own room that should wake it (the user speaking without naming anyone, an @ to the user only, a pause notice, another lead looking for it) still reaches it, without being posted into the room it is sitting in. It can also still post, attach files and read history in the room it leads (add `--room <id>`; without it, commands apply to the room it is in). Everyone else can only post in the room they are in. The screen shows an empty ★ with "★ name (in R?)".
 - **An agent leads one room at a time**: taking a new room (including creating one) hands the previous room back to the user.
 - Taking the seat:
   - The user drags the dot onto ★, or `host <room> <name>` (user, global roles).

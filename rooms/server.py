@@ -531,15 +531,9 @@ def make_handler(core, remote=False):
                 if sub == "post" and method == "POST":
                     text = a.get("text", "")
                     core.screen_rights(actor, room_id, text)
-                    # 代貼只有本機的轉送程式能說；遠端帶了也不認，照一般發言走
-                    relay = int(a["relay"]) if a.get("relay") is not None and not remote else None
-                    judged = core.judge_wake(actor, room_id, text, relay) if text.strip() else None
+                    judged = core.judge_wake(actor, room_id, text) if text.strip() else None
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
-                                     in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a), relay=relay)
-                if sub == "spoke" and method == "GET":
-                    if remote:
-                        raise RoomError("這個只能在本機做", 403)
-                    return core.spoke(actor, room_id, int(a.get("since", 0)))
+                                     in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a))
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":
