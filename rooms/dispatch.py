@@ -459,6 +459,16 @@ def batch_of(got):
     return (events[0]["room_id"] if events and events[0].get("dm") else got["room_id"]), events
 
 
+def last_seqs(events, room_id=None):
+    """這一批在每間房各送到第幾則。一批可能跨房（主持人暫時在別間，他負責的那間叫他的也在裡面），編號是各房自己數的：
+    已讀要記在訊息所在的那間，記到別間會一直重送，還會把那間沒送過的跳過去。"""
+    last = {}
+    for e in events:
+        rid = e.get("room_id") or room_id
+        last[rid] = max(last.get(rid, 0), e["seq"])
+    return last
+
+
 def is_dm(events):
     return bool(events) and bool(events[0].get("dm"))
 
@@ -663,8 +673,9 @@ class Worker(threading.Thread):
             return
         # 送出去了，或結果不確定：都推進游標，不自動重送
         turn = result if isinstance(result, dict) else {}
-        call("POST", "/api/ack", session=self.session, room_id=room_id, seq=events[-1]["seq"],
-             turn=(turn.get("turn") or {}).get("id") or turn.get("turnId") or "")      # turn/start、turn/steer 的回應欄位不同
+        turn = (turn.get("turn") or {}).get("id") or turn.get("turnId") or ""      # turn/start、turn/steer 的回應欄位不同
+        for rid, seq in last_seqs(events, room_id).items():
+            call("POST", "/api/ack", session=self.session, room_id=rid, seq=seq, turn=turn)
         self.last_sent = time.time()
         self.sent.append(self.last_sent)
         if error:
@@ -1575,7 +1586,8 @@ class HeadlessClaudeWorker(Worker):
             pump_thread.start()
             # 起得來才推進游標（起不來這一批留著，下一圈重送）；跑起來之後轉送程式重啟也不會重送；撞到額度上限才倒回
             try:
-                call("POST", "/api/ack", session=self.session, room_id=room_id, seq=events[-1]["seq"])
+                for rid, seq in last_seqs(events, room_id).items():
+                    call("POST", "/api/ack", session=self.session, room_id=rid, seq=seq)
                 call("POST", "/api/touch", session=self.session)
                 self.last_sent = time.time()
                 self.sent.append(self.last_sent)
@@ -1620,7 +1632,9 @@ class HeadlessClaudeWorker(Worker):
         if (done.returncode or result.get("is_error")) and QUOTA_HIT.search(said):
             until = quota_reset(said)
             quota_until(member["account"], until)
-            call("POST", "/api/rewind", session=self.session, room_id=room_id, seq=events[0]["seq"] - 1)
+            for rid in last_seqs(events, room_id):     # 每間倒回這一批在那間的第一則之前
+                first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
+                call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
             at = datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M")
             self.fail("quota_wait", f"{member['account']} 的額度用完了，這一批留著，約 {at} 重置後自動補送", events)
             return
