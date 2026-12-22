@@ -604,6 +604,137 @@ def check_gallery_zoom(mobile, press, at, prev):
         check("電腦：還原後右鍵仍可換到下一張", at(3))
 
 
+def check_markdown(mobile, room):
+    """訊息內文轉排版：清單懸掛縮排、巢狀、粗體、程式碼、連結、XSS；搜尋高亮與複製原文不受影響。"""
+    device = "手機" if mobile else "電腦"
+    mark = "排版樣本" + device
+    sample = MD_SAMPLE.replace("排版樣本", mark)
+    call("POST", f"/api/rooms/{room}/post", text=sample, **{"as": "user"})
+    call("POST", f"/api/rooms/{room}/post", text=MD_XSS.replace("XSS樣本", "XSS樣本" + device), **{"as": "user"})
+    js(f"openWin('{room}')"); settle()
+    until(f"[...document.querySelectorAll('.win .msg .body')].some(b => (b.dataset.raw || '').includes('{mark}'))", 6)
+    pick = f"[...document.querySelectorAll('.win .msg .body')].find(b => (b.dataset.raw || '').includes('{mark}'))"
+    js(f"{pick}.scrollIntoView({{block:'start'}})"); settle()
+    # 改前對照：把同一則換回原本的純文字樣式（pre-wrap、原字級、預設行距）拍一張，再換回轉過的排版
+    js(f"""(() => {{ const b = {pick}; b.dataset.keep = '1'; b.className = 'body'; b.style.cssText = 'display:inline;white-space:pre-wrap;font-size:{15 if mobile else 13}px;line-height:normal';
+        b.textContent = b.dataset.raw; }})()""")
+    settle(); shot(device + "排版樣本-改前（舊樣式還原）")
+    js(f"""(() => {{ const b = {pick}; b.replaceWith(msgBody(b.dataset.raw)); }})()""")
+    settle()
+    js(f"{pick}.scrollIntoView({{block:'start'}})"); settle()
+    shot(device + "排版樣本-改後")
+    info = js(f"""(() => {{
+        const b = {pick}, cs = getComputedStyle(b), fs = parseFloat(cs.fontSize);
+        const lines = n => {{ const r = document.createRange(); r.selectNodeContents(n);
+            const out = []; for (const c of r.getClientRects()) if (c.width > 1 && !out.some(o => Math.abs(o.top - c.top) < 3)) out.push(c); return out; }};
+        const li2 = b.querySelector('ol > li:nth-child(2)'), ol = b.querySelector('ol');
+        const rows = lines(li2);
+        const sub = b.querySelector('ol ul'), nested = b.querySelector('ol ul ul'), subli = sub.querySelector('li'), nli = nested.querySelector('li');
+        const li1 = b.querySelector('ol > li:nth-child(1)');
+        const pre = b.querySelector('pre code'), code = [...b.querySelectorAll('code')].find(c => c.textContent === 'inline_code');
+        const strong = b.querySelector('strong'), em = b.querySelector('em');
+        const links = [...b.querySelectorAll('a')];
+        const subRows = lines(sub.querySelector('li:last-child'));
+        const colL = n => n.getBoundingClientRect().left;
+        return {{ fs, lh: parseFloat(cs.lineHeight) / fs, firstLeft: rows[0].left, secondLeft: rows.length > 1 ? rows[1].left : null,
+            liLeft: colL(li2), olLeft: colL(ol), gap: li2.getBoundingClientRect().top - li1.getBoundingClientRect().bottom,
+            subLeft: colL(subli), nestedLeft: colL(nli), subRows: subRows.length, subSecond: subRows.length > 1 ? subRows[1].left : null,
+            subLiLeft: colL(sub.querySelector('li:last-child')),
+            strong: strong && [strong.textContent, getComputedStyle(strong).fontWeight], em: em && [em.textContent, getComputedStyle(em).fontStyle],
+            code: code && [getComputedStyle(code).fontFamily, code.parentElement.tagName], pre: pre && pre.textContent,
+            links: links.map(a => [a.getAttribute('href'), a.textContent, a.target, a.rel]),
+            heading: b.querySelector('.mdh')?.textContent, text: b.textContent, paras: b.querySelectorAll('.mdp').length,
+            atMention: b.textContent.includes('@user') }};
+    }})()""")
+    print(device, "排版量測", json.dumps(info, ensure_ascii=False))
+    check(device + "：內文行距約 1.6", info and 1.55 <= info["lh"] <= 1.65)
+    check(device + "：內文字級比原本大（手機 > 15、電腦 > 13）", info["fs"] > (15 if mobile else 13))
+    check(device + "：長項目換行後第二行左緣對齊文字、不縮回數字下面",
+          info["secondLeft"] is not None and abs(info["secondLeft"] - info["firstLeft"]) < 1.5
+          and info["secondLeft"] > info["olLeft"] + 12 and abs(info["secondLeft"] - info["liLeft"]) < 1.5)
+    check(device + "：項目之間留間距", info["gap"] >= 3)
+    check(device + "：巢狀項目一層比一層縮排", info["subLeft"] > info["liLeft"] + 8 and info["nestedLeft"] > info["subLeft"] + 8)
+    check(device + "：子項目換行也懸掛在文字後面", info["subSecond"] is None or abs(info["subSecond"] - info["subLiLeft"]) < 1.5)
+    check(device + "：粗體、斜體", info["strong"] == ["粗體字", "700"] and info["em"] == ["斜體字", "italic"])
+    check(device + "：行內程式碼是等寬字、不在 pre 裡", bool(info["code"]) and "monospace" in info["code"][0].lower()
+          and info["code"][1] != "PRE")
+    check(device + "：程式碼區塊內的 ** 與 <b> 不轉換", info["pre"] == "def f():\n    return '**不轉**' + '<b>x</b>'")
+    check(device + "：網址自動變連結（新分頁、不帶句尾標點與括號）、markdown 連結",
+          info["links"] == [["https://example.com/x", "https://example.com/x", "_blank", "noopener noreferrer"],
+                            ["https://example.com/a?b=1", "https://example.com/a?b=1", "_blank", "noopener noreferrer"],
+                            ["https://example.org/doc", "文件", "_blank", "noopener noreferrer"]])
+    check(device + "：標題縮成粗體一行、@提及文字保留", info["heading"] == "小標題" and info["atMention"])
+    check(device + "：清單後的段落另起一段、段內換行保留", info["paras"] == 3 and "第二行" in info["text"])
+    # XSS
+    x = js(f"""(() => {{
+        const b = [...document.querySelectorAll('.win .msg .body')].find(b => (b.dataset.raw || '').includes('XSS樣本{device}'));
+        return {{ ran: window.__xss === undefined ? null : window.__xss, tags: [...b.querySelectorAll('*')].map(n => n.tagName),
+                 hrefs: [...b.querySelectorAll('a')].map(a => a.getAttribute('href')), text: b.textContent }};
+    }})()""")
+    check(device + "：XSS 不生效（script、onerror、javascript: 連結都沒有執行）", x["ran"] is None)
+    check(device + "：XSS 只留成文字，沒有 script／img／b／on* 元素或屬性",
+          not set(x["tags"]) - {"DIV", "A", "CODE", "PRE", "STRONG", "EM", "UL", "OL", "LI"}
+          and "<script>" in x["text"] and "<img" in x["text"] and "javascript:" in x["text"]
+          and all(h.startswith(("http://", "https://")) for h in x["hrefs"]))
+    check(device + "：頁面上沒有任何由訊息產生的 on* 屬性或 javascript:／data: 連結",
+          not js("""!![...document.querySelectorAll('.win .msg *')].find(n => n.getAttributeNames().some(a => a.startsWith('on'))
+              || /^(javascript|data):/i.test(n.getAttribute('href') || ''))"""))
+    # 搜尋高亮
+    hit = js(f"""(() => {{
+        const m = {pick}.closest('.msg'), body = m.querySelector('.body'), before = body.textContent;
+        const found = markMsg(m, '粗體字'), marks = [...body.querySelectorAll('mark')].map(n => n.textContent);
+        const inStrong = !!body.querySelector('strong mark, mark strong') || body.querySelector('strong').textContent === '粗體字';
+        const same = body.textContent === before;
+        markMsg(m, '');
+        return {{ found, marks, same, cleared: !body.querySelector('mark'), restored: body.textContent === before, inStrong,
+                 keepsList: !!body.querySelector('ol > li ul ul') }};
+    }})()""")
+    check(device + "：搜尋高亮標得到轉過排版後的字、清掉後版面不變",
+          hit["found"] and hit["marks"] == ["粗體字"] and hit["same"] and hit["cleared"] and hit["restored"] and hit["keepsList"])
+    # 複製
+    copied = js(f"""(() => {{
+        const m = {pick}.closest('.msg'), r = document.createRange();
+        r.selectNodeContents(m); getSelection().removeAllRanges(); getSelection().addRange(r);
+        const dt = new DataTransfer(), ev = new ClipboardEvent('copy', {{ clipboardData: dt, cancelable: true, bubbles: true }});
+        document.dispatchEvent(ev);
+        const whole = dt.getData('text/plain');
+        const part = document.createRange(); part.selectNodeContents(m.querySelector('strong'));
+        getSelection().removeAllRanges(); getSelection().addRange(part);
+        const dt2 = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', {{ clipboardData: dt2, cancelable: true, bubbles: true }}));
+        getSelection().removeAllRanges();
+        return [whole, dt2.getData('text/plain')];
+    }})()""")
+    check(device + "：整則選起來複製拿到原文（有 ** 與數字編號），只選一段不干預",
+          "**粗體字**" in copied[0] and "1. 字恢復" in copied[0] and "  - 句首" in copied[0] and copied[1] == "")
+    # 灰字系統訊息不套排版
+    check(device + "：系統訊息仍是灰字純文字",
+          js("""(() => { const s = document.querySelector('.win .msg.sys'); if (!s) return true;
+              return getComputedStyle(s).whiteSpace === 'pre-wrap' && !s.querySelector('.md, ul, ol, strong'); })()"""))
+    js(f"closeWin('{room}')"); settle()
+
+
+MD_SAMPLE = """排版樣本 @user 四件都改好了，重新整理就看得到（附錄影、播放中、沒播放、手機四個畫面）。
+1. 字恢復第一版那種往前傾斜，**粗體字**、*斜體字*、`inline_code`。
+2. 工具列預設改到右邊。沒播放時是原本的直排工具列，播放時收成一個方格（按它可以展開），押韻從方格下面往上疊。工具列平常就佔著右邊那條，所以開始播放時格子不會再變窄。手機上工具列在底部，播放時也收成一格。
+3. 加了押法的名稱，從你標的韻腳直接算：
+  - 句首：從這句第一個字開始
+  - 跳押：同一句或上一句，中間有別組落韻
+    - 巢狀子項：更深一層
+  - 三連音：一拍平均唱三個字，連續幾拍就 ×幾，跟押韻分開算，名稱換了也不會多算一次，編曲表上其他種類還沒接
+4. 改成這段第一個字唱完才彈。
+有一點你看了再說：三連音會一直跳。
+第二行（見 https://example.com/x）與 https://example.com/a?b=1。細節在 [文件](https://example.org/doc)。
+
+# 小標題
+```
+def f():
+    return '**不轉**' + '<b>x</b>'
+```
+結尾段落"""
+MD_XSS = """XSS樣本 <script>window.__xss=1</script> <img src=x onerror="window.__xss=2"> [點我](javascript:window.__xss=3) <b>粗？</b>
+[資料](data:text/html,hi) javascript:window.__xss=4 `<script>window.__xss=5</script>`"""
+
+
 def check_gallery(mobile):
     device = "手機" if mobile else "電腦"
     prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
@@ -966,8 +1097,14 @@ try:
     call("POST", f"/api/rooms/{gallery_room}/post", text="單張", files=images[:1])
     call("POST", f"/api/rooms/{gallery_room}/post", text="三張", files=[images[0], note, *images[1:]])
     check_gallery(False)
+    md_room = call("POST", "/api/rooms", name="排版樣本")["room_id"]
+    sync()
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
+    check_markdown(False, md_room)
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
+    check_markdown(True, md_room)
+    call("POST", f"/api/rooms/{md_room}/delete"); sync()
     check_gallery(True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()

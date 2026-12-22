@@ -447,7 +447,24 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
 .win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
 .win .wform textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
-.msg { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; }
+.msg { margin: 0 0 8px; word-break: break-word; }
+.msg.sys { white-space: pre-wrap; }
+/* 訊息內文轉過的排版（頁面內的小型 Markdown 轉換器）：行距 1.6、段落與清單項目之間留間距、清單換行懸掛在符號後面 */
+.msg .body.md { display: block; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md .mdp { margin: .6em 0; white-space: pre-line; }
+.md .mdh { margin: .8em 0 .35em; font-weight: 700; white-space: pre-line; }
+.md ul, .md ol { margin: .5em 0; padding-left: 1.7em; }
+.md li { margin: .3em 0; white-space: pre-line; }
+.md li > ul, .md li > ol { margin: .3em 0 0; }
+.md pre { margin: .6em 0; padding: 8px 10px; background: rgba(127,127,127,.14); border: 1px solid var(--line); border-radius: 6px;
+  overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; line-height: 1.45; font-size: .88em; }
+.md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: rgba(127,127,127,.18);
+  padding: 1px 5px; border-radius: 4px; }
+.md pre code { background: none; padding: 0; font-size: inherit; }
+.md a { color: var(--accent); text-decoration: underline; }
+.md strong { font-weight: 700; }
 .msg .meta { color: var(--dim); font-size: 11px; }
 .msg .meta b { color: var(--text); }
 .msg.sys { color: var(--dim); font-size: 12px; }
@@ -655,6 +672,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .msg { margin-bottom: 14px; }
   .win .msg .meta { margin-bottom: 3px; font-size: 12px; }
   .win .msg .body { overflow-wrap: anywhere; }
+  .win .msg .body.md { font-size: 16.5px; }
   .win .notes { min-height: 0; }
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
@@ -2456,6 +2474,149 @@ function fileEl(f) {
     fetch(fileUrl(f), { headers: { Authorization: "Bearer " + key } }).then(r => r.blob()).then(b => window.open(URL.createObjectURL(b), "_blank")); });
   return a;
 }
+// ── 訊息內文轉排版 ──
+// 只轉基本 Markdown（粗體、斜體、行內程式碼、程式碼區塊、清單含巢狀、標題、連結、網址）。
+// 安全：文字一律走 textContent／文字節點，只用 createElement 建白名單元素（div ul ol li pre code a strong em）；
+// 連結只收 http／https，從不用 innerHTML。
+const MD_INLINE_SRC = [
+  "`([^`\\n]+)`",                                                            // 1 行內程式碼
+  "\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)",                         // 2,3 [字](網址)
+  "\\*\\*(?=\\S)([\\s\\S]*?\\S)\\*\\*",                                      // 4 粗體
+  "(?<![A-Za-z0-9_])__(?=\\S)([\\s\\S]*?\\S)__(?![A-Za-z0-9_])",             // 5 粗體（底線）
+  "\\*(?=[^\\s*])([^*\\n]*[^\\s*])\\*",                                      // 6 斜體
+  "(?<![A-Za-z0-9_])_(?=[^\\s_])([^_\\n]*[^\\s_])_(?![A-Za-z0-9_])",         // 7 斜體（底線）
+  "(https?:\\/\\/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)",                // 8 裸網址（只收 ASCII，不吃後面的中文）
+].join("|");
+function mdSafeUrl(u) {
+  try { const x = new URL(u); return x.protocol === "http:" || x.protocol === "https:" ? x.href : null; } catch { return null; }
+}
+function mdTrimUrl(u) {
+  for (;;) {
+    const c = u.slice(-1);
+    if (/[.,;:!?'*_]/.test(c)) u = u.slice(0, -1);
+    else if (c === ")" && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length) u = u.slice(0, -1);
+    else return u;
+  }
+}
+function mdAnchor(href) { return el("a", { href, target: "_blank", rel: "noopener noreferrer" }); }
+function mdInline(parent, text, depth = 0, inLink = false) {
+  const re = new RegExp(MD_INLINE_SRC, "g");
+  let i = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > i) parent.append(text.slice(i, m.index));
+    if (m[8] !== undefined) {
+      const u = mdTrimUrl(m[8]), safe = mdSafeUrl(u);
+      if (inLink || !safe) parent.append(u);
+      else { const a = mdAnchor(safe); a.append(u); parent.append(a); }
+      i = re.lastIndex = m.index + u.length;
+      continue;
+    }
+    i = re.lastIndex;
+    if (m[1] !== undefined) parent.append(el("code", { text: m[1] }));
+    else if (m[2] !== undefined) {
+      const safe = mdSafeUrl(m[3]);
+      if (inLink || !safe) { parent.append(m[0]); continue; }
+      const a = mdAnchor(safe);
+      mdInline(a, m[2], depth + 1, true);
+      parent.append(a);
+    } else {
+      if (depth >= 4) { parent.append(m[0]); continue; }
+      const n = el(m[4] !== undefined || m[5] !== undefined ? "strong" : "em");
+      mdInline(n, m[4] ?? m[5] ?? m[6] ?? m[7], depth + 1, inLink);
+      parent.append(n);
+    }
+  }
+  if (i < text.length) parent.append(text.slice(i));
+}
+function mdRender(root, src) {
+  const lines = String(src ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n");
+  const LI = /^(\s*)([-*+•]|\d{1,9}[.)])\s+(\S.*)$/, HEAD = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/, FENCE = /^(\s*)(```|~~~)/;
+  let stack = [], para = [];                       // stack：目前開著的清單，由外到內 {indent, ordered, list, li}
+  const flush = () => {
+    if (!para.length) return;
+    const p = el("div", { class: "mdp" });
+    mdInline(p, para.join("\n"));
+    root.append(p); para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if ((m = FENCE.exec(line))) {
+      flush();
+      const close = new RegExp("^\\s*" + m[2] + "\\s*$"), code = [], indent = m[1].length;
+      for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
+      const pre = el("pre", {}, el("code", { text: code.join("\n") }));
+      if (indent && stack.length) stack[stack.length - 1].li.append(pre); else { stack = []; root.append(pre); }
+      continue;
+    }
+    if (/^\s*$/.test(line)) { flush(); continue; }
+    if ((m = HEAD.exec(line))) {
+      flush(); stack = [];
+      const h = el("div", { class: "mdh" });
+      mdInline(h, m[1]);
+      root.append(h);
+      continue;
+    }
+    if ((m = LI.exec(line))) {
+      flush();
+      const ind = m[1].length, ordered = /^\d/.test(m[2]);
+      while (stack.length && ind < stack[stack.length - 1].indent) stack.pop();
+      let top = stack[stack.length - 1];
+      if (top && ind === top.indent && top.ordered !== ordered) { stack.pop(); top = stack[stack.length - 1]; }
+      if (!top || ind > top.indent) {
+        const list = el(ordered ? "ol" : "ul");
+        if (ordered && parseInt(m[2], 10) !== 1) list.setAttribute("start", parseInt(m[2], 10));
+        (top ? top.li : root).append(list);
+        top = { indent: ind, ordered, list, li: null };
+        stack.push(top);
+      }
+      const li = el("li");
+      mdInline(li, m[3]);
+      top.list.append(li); top.li = li;
+      continue;
+    }
+    const lead = /^\s*/.exec(line)[0].length;
+    if (stack.length && lead > stack[0].indent) {      // 清單項目的接續行：併進最內層那一項
+      const li = stack[stack.length - 1].li;
+      li.append("\n"); mdInline(li, line.trim());
+      continue;
+    }
+    stack = [];
+    para.push(line);
+  }
+  flush();
+  return root;
+}
+// 複製：整則訊息都選到時，貼出來的是原文（有 ** 和 - 的那份），不是轉過的排版文字
+document.addEventListener("copy", e => {
+  const sel = getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const r = sel.getRangeAt(0), anc = r.commonAncestorContainer;
+  const host = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest(".log");
+  if (!host) return;
+  const live = [...host.querySelectorAll(".body[data-raw]")].filter(b => r.intersectsNode(b));
+  const frag = r.cloneContents(), clones = [...frag.querySelectorAll(".body[data-raw]")];
+  if (!live.length || live.length !== clones.length) return;
+  let any = false;
+  live.forEach((b, i) => {
+    if (r.comparePoint(b, 0) < 0 || r.comparePoint(b, b.childNodes.length) > 0) return;
+    clones[i].replaceWith(el("div", { style: "white-space:pre-wrap", text: b.dataset.raw }));
+    any = true;
+  });
+  if (!any) return;
+  const tmp = el("div", { style: "position:fixed;left:-9999px;top:0;white-space:pre-wrap" });
+  tmp.append(frag);
+  document.body.append(tmp);
+  const text = tmp.innerText;
+  tmp.remove();
+  e.clipboardData.setData("text/plain", text);
+  e.preventDefault();
+});
+function msgBody(text) {
+  const body = el("div", { class: "body md", "data-raw": String(text ?? "") });
+  mdRender(body, text);
+  return body;
+}
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
@@ -2464,7 +2625,7 @@ function msgEl(e) {
     return el("div", { class: "msg" + (mine ? " mine" : "") },
       el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
         woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
-      el("span", { class: "body", text: e.text }),
+      msgBody(e.text),
       (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null);
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
@@ -2480,26 +2641,37 @@ function msgEl(e) {
 // 搜尋對話（像 LINE）：打字就標出所有符合的訊息，從最新一則開始；Enter 往前一則、Shift+Enter 往後一則
 function markMsg(m, q) {
   const body = m.querySelector(".body");
-  if (body._raw === undefined) {
-    body._raw = body.textContent;
-    body._low = body._raw.toLowerCase();
+  if (body._low === undefined) {
+    body._low = body.textContent.toLowerCase();                    // 比對轉排版後看得到的字
     body._name = (m.querySelector(".meta b")?.textContent || "").toLowerCase();
   }
-  const raw = body._raw, low = body._low, ql = q.toLowerCase();
-  if (!ql || !low.includes(ql)) {
-    if (body.childElementCount) body.textContent = raw;
-    return !!ql && body._name.includes(ql);
+  if (body._marked) {
+    for (const k of body.querySelectorAll("mark")) k.replaceWith(k.textContent);
+    body.normalize(); body._marked = false;
   }
-  let i = 0, k;
-  const parts = document.createDocumentFragment();
-  while ((k = low.indexOf(ql, i)) >= 0) {
-    const mark = document.createElement("mark");
-    mark.textContent = raw.slice(k, k + q.length);
-    parts.append(raw.slice(i, k), mark);
-    i = k + q.length;
+  const low = body._low, ql = q.toLowerCase();
+  if (!ql || !low.includes(ql)) return !!ql && body._name.includes(ql);
+  const hits = [];
+  for (let k, i = 0; (k = low.indexOf(ql, i)) >= 0; i = k + ql.length) hits.push(k);
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), nodes = [];
+  for (let n, pos = 0; (n = walker.nextNode()); pos += n.data.length) nodes.push([n, pos]);
+  for (const [n, start] of nodes) {
+    const end = start + n.data.length, parts = document.createDocumentFragment();
+    let at = 0;
+    for (const k of hits) {
+      const from = Math.max(k, start), to = Math.min(k + ql.length, end);
+      if (from >= to) continue;
+      parts.append(n.data.slice(at, from - start));
+      const mark = document.createElement("mark");
+      mark.textContent = n.data.slice(from - start, to - start);
+      parts.append(mark);
+      at = to - start;
+    }
+    if (!at) continue;
+    parts.append(n.data.slice(at));
+    n.replaceWith(parts);
   }
-  parts.append(raw.slice(i));
-  body.replaceChildren(parts);
+  body._marked = true;
   return true;
 }
 async function openFind(roomId) {
