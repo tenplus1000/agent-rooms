@@ -5526,10 +5526,10 @@ async function appPanel() {
     // 對話框：全域角色的專屬管道固定會通知；其他房（例如廠商常駐當主持的房）可以在這裡綁上
     const chats = (S.ov ? S.ov.rooms : []).filter(r => !r.hidden || r.desk);
     if (chats.length) notes.append(el("div", { class: "line" }, el("span", {}, document.createTextNode("對話框"),
-      el("small", { text: "這些房有人回話就通知你（專屬管道固定會）" }))));
+      el("small", { text: "這些房的主人或主持回話就通知你（專屬管道固定會）" }))));
     for (const r of chats) {
       const fixed = !!r.desk;
-      notes.append(line(r.name, r.room_id + (fixed ? "　專屬管道" : ""), fixed ? null : el("button", {
+      notes.append(line(r.name, r.room_id + (fixed ? "　專屬管道" : ""), fixed ? el("span", { class: "chatfixed", text: "固定通知", style: "color: var(--dim); font-size: 13px; white-space: nowrap" }) : el("button", {
         "data-chatbind": r.room_id, "aria-pressed": String(!!r.chat), text: r.chat ? "會通知" : "不通知",
         on: { click: run(async () => { await api("POST", `/api/rooms/${r.room_id}/chat`, { on: !r.chat }); await refresh(); }) } })));
     }

@@ -239,6 +239,20 @@ class TriggerTest(unittest.TestCase):
         self.core.post("s-res", desk, f"@{USER} {self.SECRET}")              # 又 @ 又是對話框：只推一則
         self.assertEqual([m["kind"] for m in self.pushed()], ["mention"])
 
+    def test_members_reporting_inside_a_desk_or_chat_do_not_push(self):
+        # 對話框回話只算房主人講的：成員在專屬管道裡交件給主人、在綁成對話框的房裡講話，都不推（@ 使用者照推）
+        self.core.register("s-res", "claude", "管家")
+        self.core.set_global(USER, "s-res", "resident")
+        desk = self.core.desk(USER, "s-res")["room_id"]
+        self.core.move(USER, "s-work", desk)
+        self.core.post("s-work", desk, f"@管家 {self.SECRET}")
+        self.assertEqual(self.pushed(), [])
+        self.core.post("s-work", desk, f"@{USER} {self.SECRET}")
+        self.assertEqual([m["kind"] for m in self.pushed()], ["mention"])
+        self.core.set_chat(USER, self.room, True)
+        self.core.post("s-host", self.room, "主持回話")
+        self.assertEqual([m["kind"] for m in self.pushed()], ["reply"])
+
     def test_reply_in_a_room_the_user_bound_as_chat(self):
         self.core.post("s-host", self.room, self.SECRET)
         self.assertEqual(self.pushed(), [])

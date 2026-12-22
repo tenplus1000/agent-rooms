@@ -1820,7 +1820,8 @@ class Core:
             self._push_user("paused", room_id, actor)
         if USER in mentions:
             self._push_user("mention", room_id, actor)
-        elif (room.get("desk") or room.get("chat")) and not held:
+        elif (room.get("desk") or room.get("chat")) and not held and actor == room.get("owner"):
+            # 對話框回話＝房主人（專屬管道的全域角色、綁成對話框那間的主持）講的；成員在裡面交件給主人不算
             self._push_user("reply", room_id, actor)
 
     def set_chat(self, actor, room_id, on):
