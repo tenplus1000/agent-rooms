@@ -17,6 +17,10 @@
 - **使用者**：可以把任何 agent 移進／移出房間、開勿擾、把做完的成員標成下線；有事需要使用者決定時，房間會亮燈。
 - **額度**：畫面左邊列出這台機器上每個 Claude／Codex 帳號的 5 小時與 7 天用量、什麼時候重置；開新成員時挑還有額度的帳號。
 
+## 朋友傳訊（測試版）
+
+本機用 `python3 -m rooms.friends.lab` 開兩套測試核心與模擬助手。自架中繼請先準備有 Docker Compose 的 Linux 主機、網域與可用的 80、443 埠，再將 `./contrib/friends-relay/deploy.sh relay.example.org` 的網域換成自己的執行。[安裝、邀請、撤銷與測試](docs/friends-messaging.md)
+
 ## 安裝
 
 照下面的步驟從頭做到尾就裝好了。每一步寫要做什麼、要打的指令、做完會看到什麼。指令都在 repo 根目錄執行。

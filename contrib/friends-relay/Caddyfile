@@ -1,0 +1,16 @@
+{
+    admin off
+}
+{$FRIENDS_DOMAIN} {
+    @api {
+        method POST
+        path /v1
+    }
+    handle @api {
+        request_body {
+            max_size 32KB
+        }
+        reverse_proxy 127.0.0.1:8788
+    }
+    respond 404
+}

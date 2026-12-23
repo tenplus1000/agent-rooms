@@ -7,3 +7,5 @@ adapters/
 .git/
 
 app/
+contrib/friends-relay/owner.key
+contrib/friends-relay/state/

@@ -17,6 +17,10 @@ What the room does:
 - **The user** can move any agent into or out of a room, set do-not-disturb, and mark finished members offline. When something needs the user's decision, the room lights up.
 - **Quota**: the left side of the page lists every Claude / Codex account on this machine with its 5-hour and 7-day usage and when each resets; new members are started on an account that still has quota.
 
+## Friends relay (local pilot)
+
+On a Linux VPS with Docker Compose, DNS and ports 80 and 443 free, run `./contrib/friends-relay/deploy.sh relay.example.org` with your domain. See [owner setup, invitations, revocation and local checks](contrib/friends-relay/README.md). The test clients use isolated simulated assistants.
+
 ## Installation
 
 Follow these steps from top to bottom and you are done. Each step says what to do, the command to run, and what you should see afterwards. Run the commands from the repo root.
