@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.core = Core(pathlib.Path(self.tmp.name))
-        self.addCleanup(lambda: getattr(self.core, "_notebook_wait", None) and self.core._notebook_wait.cancel())
+        self.addCleanup(self.stop_notebook_timer)
         c = self.core
         for sid in ("maint", "resi", "m1", "m2", "loose"):
             c.register(sid, "claude", sid)
@@ -39,6 +39,13 @@ class Base(unittest.TestCase):
         self.r2 = c.create_room(USER, "乙房")["room_id"]
         c.move(USER, "m1", self.r1)
         c.move(USER, "m2", self.r2)
+
+    def stop_notebook_timer(self):
+        """取消記事本的計時器；已經開始跑的等它跑完：它發完那則還會寫 gates.json，這時候刪暫存資料夾會刪不掉。"""
+        timer = getattr(self.core, "_notebook_wait", None)
+        if timer:
+            timer.cancel()
+            timer.join(10)
 
     def card(self, title="專案", rooms=(), rows=()):
         card = self.core.plan_add(USER, title, rooms=rooms)

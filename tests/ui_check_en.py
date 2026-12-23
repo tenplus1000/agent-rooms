@@ -30,6 +30,7 @@ local.accounts_view = lambda force=False: [{"name": "claude", "kind": "claude", 
     "usage": {"five_hours": {"used": 85, "resets_at": 1893456000}, "week": week}}]
 local.serve(%d)
 """ % HELPER
+tally.queue()
 tally.require_free(PORT, PORT + 1, HELPER, DEBUG)
 CHROME = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")

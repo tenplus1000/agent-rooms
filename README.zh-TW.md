@@ -685,13 +685,13 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 ### 測試
 
 ```bash
-python3 -m unittest discover -s tests
-python3 adapters/codex_cli/test_cli.py
-python3 adapters/mcp/test_mcp.py
-python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
+python3 tests/run.py             # 單元測試，開幾個程序同時跑（python3 -m unittest discover -s tests 是一個一個跑 tests/ 裡的）
+python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome；分幾組同時跑
 python3 tests/ui_check_en.py     # 英文畫面：漏翻的字、放不下的按鈕、截圖
 python3 tests/push_check.py      # 推播真實收發，要完整版 Chromium 和網路
 ```
+
+`tests/ui_check.py --list` 列出畫面檢查的每一段；`--only <段名的一部分>,…` 只跑那幾段，`-j 1` 一段一段跑完全部。每段都從新的測試核心和新的頁面開始，結果跟前面跑過什麼無關。
 
 跟作業系統有關的函式（問 `paths.system()`、讀 `/proc`、呼叫 `wslpath`、`osascript`、`xdg-open`、`security` 這類）每個都要有 macOS、WSL、Linux 的測試。`tests/test_platforms.py` 會找出這些函式，缺哪個系統就失敗並列出缺什麼；測試用 `tests/platforms.py` 的 `@covers("rooms.模組.函式", os=...)` 標記、`simulate(...)` 模擬系統。完全沒有系統判斷、默默假設某個系統的程式抓不到。
 

@@ -2,36 +2,25 @@
 
 跑的是真的腳本和真的核心，只有 Chrome 換成一支只會睡覺的假程式（腳本連不到它，會自己出錯）。
 """
-import os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
+import glob, os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ui_tally  # noqa: E402
+from ui_tally import free_base  # noqa: E402
 
-SCRIPTS = ("ui_check.py", "ui_check_en.py")
+SCRIPTS = (("ui_check.py", "-j", "1"), ("ui_check.py", "-j", "2"), ("ui_check_en.py",))      # -j 2：分兩組，各開自己的 Chrome 和核心
 # 假 Chrome：像真的一樣再開一個子程式，兩個 pid 都記下來
 FAKE_CHROME = """#!%s
 import os, subprocess, sys, time
 kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-with open(os.environ["FAKE_PIDS"] + ".tmp", "w") as fh:
+name = os.environ["FAKE_PIDS"] + f".{os.getpid()}"
+with open(name + ".tmp", "w") as fh:
     fh.write(f"{os.getpid()} {kid.pid}")
-os.replace(fh.name, os.environ["FAKE_PIDS"])
-time.sleep(120)
+os.replace(fh.name, name)
+time.sleep(float(os.environ.get("FAKE_LIFE", "120")))
 """ % sys.executable
-
-
-def free_base():
-    """連著三個埠加除錯埠都空著的一組。"""
-    for base in range(23000 + os.getpid() % 500 * 10, 50000, 10):
-        try:
-            for port in (base, base + 1, base + 2, 9333 + base - 8795):
-                with socket.socket() as s:
-                    s.bind(("127.0.0.1", port))
-            return base
-        except OSError:
-            pass
-    raise RuntimeError("找不到空的埠")
 
 
 def listening(port):
@@ -53,7 +42,7 @@ def alive(pid):
         return False
 
 
-def eventually(test, cap=15):
+def eventually(test, cap=60):
     end = time.monotonic() + cap
     while not test():
         if time.monotonic() > end:
@@ -74,7 +63,15 @@ class Cleanup(unittest.TestCase):
 
     def env(self, port):
         return dict(os.environ, CHROME=self.chrome, UI_CHECK_PORT=str(port), PYTHONIOENCODING="utf-8",
-                    FAKE_PIDS=os.path.join(self.dir, f"pids-{port}"), TMPDIR=self.dir)
+                    UI_CHECK_LOCK="", FAKE_PIDS=os.path.join(tempfile.mkdtemp(dir=self.dir), "pids"), TMPDIR=self.dir)
+
+    def pids(self, env):
+        """每個假 Chrome 和它的子程式。"""
+        found = []
+        for path in glob.glob(glob.escape(env["FAKE_PIDS"]) + ".*[0-9]"):
+            with open(path) as fh:
+                found.append([int(p) for p in fh.read().split()])
+        return found
 
     def sweep(self, env):
         """沒收乾淨時（測試失敗）自己收：Linux 上照環境變數找這一輪開的所有行程。"""
@@ -92,18 +89,18 @@ class Cleanup(unittest.TestCase):
             for how in ("error", "SIGTERM", "SIGINT", "SIGKILL"):
                 with self.subTest(script=script, how=how):
                     port = free_base()
-                    env = self.env(port)
-                    run = subprocess.Popen([sys.executable, os.path.join(HERE, script)], env=env,
+                    env = dict(self.env(port), FAKE_LIFE="2" if how == "error" else "120")      # error：Chrome 自己先倒了，留下它的子程式
+                    ports = [port, port + 10] if "2" in script else [port]
+                    run = subprocess.Popen([sys.executable, os.path.join(HERE, script[0]), *script[1:]], env=env,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     try:
-                        self.assertTrue(eventually(lambda: os.path.exists(env["FAKE_PIDS"]) and listening(port)), "核心和 Chrome 沒開起來")
-                        with open(env["FAKE_PIDS"]) as fh:
-                            pids = [int(p) for p in fh.read().split()]
+                        self.assertTrue(eventually(lambda: len(self.pids(env)) == len(ports) and all(map(listening, ports))), "核心和 Chrome 沒開起來")
+                        pids = sum(self.pids(env), [])
                         if how != "error":
                             run.send_signal(getattr(signal, how))
                         self.assertNotEqual(run.wait(timeout=60), 0)
                         self.assertTrue(eventually(lambda: not any(map(alive, pids))), "Chrome 還活著")
-                        self.assertTrue(eventually(lambda: not listening(port)), "測試核心還在聽")
+                        self.assertTrue(eventually(lambda: not any(map(listening, ports))), "測試核心還在聽")
                     finally:
                         run.kill()
                         run.wait()
@@ -116,11 +113,10 @@ class Cleanup(unittest.TestCase):
                 script = (f"import sys; sys.path.insert(0, {HERE!r}); from ui_tally import Tally\n"
                           "import os, time; tally = Tally(1)\n"
                           f"tally.spawn([{self.chrome!r}])\n"
-                          "while not os.path.exists(os.environ['FAKE_PIDS']): time.sleep(0.05)\n" + code)
+                          "import glob\nwhile not glob.glob(os.environ['FAKE_PIDS'] + '.*[0-9]'): time.sleep(0.05)\n" + code)
                 try:
                     subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, timeout=60)
-                    with open(env["FAKE_PIDS"]) as fh:
-                        pids = [int(p) for p in fh.read().split()]
+                    pids = sum(self.pids(env), [])
                     self.assertTrue(eventually(lambda: not any(map(alive, pids))), "Chrome 還活著")
                 finally:
                     self.sweep(env)
@@ -135,14 +131,32 @@ class Cleanup(unittest.TestCase):
                         holder.bind(("127.0.0.1", port if which == "core" else 9333 + port - 8795))
                         holder.listen(8)
                         try:
-                            got = subprocess.run([sys.executable, os.path.join(HERE, script)], env=env,
+                            got = subprocess.run([sys.executable, os.path.join(HERE, script[0]), *script[1:]], env=env,
                                                  capture_output=True, encoding="utf-8", timeout=60)
                         finally:
                             self.sweep(env)
                     out = got.stdout + got.stderr
                     self.assertNotEqual(got.returncode, 0, out)
                     self.assertRegex(out, rf"已經被佔用，pid：{os.getpid()}\b")
-                    self.assertFalse(os.path.exists(env["FAKE_PIDS"]), "佔埠時不該開任何東西")
+                    self.assertEqual(self.pids(env), [], "佔埠時不該開任何東西")
+
+
+class Scratch(unittest.TestCase):
+    """用完就丟的資料夾：放得下就放記憶體；別人正在用的不動，上次被 kill -9 留下的收掉。"""
+
+    def test_where_it_goes_and_what_it_sweeps(self):
+        with tempfile.TemporaryDirectory() as shm:
+            gone = subprocess.Popen([sys.executable, "-c", ""])
+            gone.wait()
+            left, busy, other = f"rooms-ui-run-{gone.pid}-abc", f"rooms-ui-run-{os.getpid()}-abc", "別人的"
+            for name in (left, busy, other):
+                os.mkdir(os.path.join(shm, name))
+            made = ui_tally.scratch(shm, need_mb=0)
+            self.assertEqual(os.path.dirname(made), shm)
+            self.assertEqual(set(os.listdir(shm)), {busy, other, os.path.basename(made)})
+            for elsewhere in (ui_tally.scratch(shm, need_mb=1 << 40), ui_tally.scratch(os.path.join(shm, "沒有"))):
+                self.addCleanup(shutil.rmtree, elsewhere, True)
+                self.assertNotEqual(os.path.dirname(elsewhere), shm)
 
 
 class PortOwner(unittest.TestCase):

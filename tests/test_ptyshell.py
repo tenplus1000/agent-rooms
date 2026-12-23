@@ -262,13 +262,28 @@ class Entrance(Base):
 
     def test_never_while_he_is_typing(self):
         w = self.fake("deaf")
-        w.write(b"a")
-        w.until(lambda: self.rows("raw"))
-        self.refused(w, "typing")                               # 剛按鍵，畫面還沒跟上
-        w.read(ptyshell.QUIET)
-        w.write(b"\x1b[I\x1b[<0;3;4M\x1b[?62;4c")               # 終端機自己回的，不算他按鍵
-        w.read(0.1)
-        self.assertEqual(w.ask(op="state")["why"], "")
+        for _ in range(5):
+            began = time.monotonic()
+            count = len(self.rows("raw")) + 1
+            w.write(b"a")
+            w.until(lambda: len(self.rows("raw")) >= count)
+            before = self.rows("raw")
+            got = w.ask(op="send", text=self.HELLO)             # 剛按鍵，畫面還沒跟上
+            if (got["ok"], got["why"], got["sent"]) == (False, "typing", False):
+                break
+            # 沒擋下來只有一種說得過去：電腦太忙，從按鍵到回答真的過了 QUIET。那就不是「剛按鍵」，換一個視窗重來
+            self.assertGreaterEqual(time.monotonic() - began, ptyshell.QUIET, got)
+            w = self.fake("deaf")
+        else:
+            self.fail(f"連續五次剛按鍵都沒被擋下：{got}")
+        self.assertEqual(self.rows("raw"), before)              # 一個字都沒進去
+        w.until(lambda: w.ask(op="state")["quiet"] >= ptyshell.QUIET)
+        replies = "\x1b[I\x1b[<0;3;4M\x1b[?62;4c"               # 終端機自己回的，不算他按鍵
+        w.write(replies.encode())
+        w.until(lambda: "".join(self.rows("raw")).endswith(replies))
+        got = w.ask(op="state")
+        self.assertEqual(got["why"], "")
+        self.assertGreaterEqual(got["quiet"], ptyshell.QUIET)   # 算成按鍵的話會從零重算
 
     def test_never_into_a_permission_prompt(self):
         self.refused(self.fake("dialog"), "no_box")             # 那時按 Enter 等於替他按同意

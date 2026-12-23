@@ -4,21 +4,30 @@
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check.py
 截圖在印出來的暫存資料夾裡。埠被佔用時用 UI_CHECK_PORT=<別的埠>。英文介面在 tests/ui_check_en.py。
 
-只有每一項都跑完才印通過（tests/ui_tally.py）。預計項數是下面的 EXPECTED：寫死的上次完整跑的數。
+分成一段一段（--list 看段名）。每段都從同一份起始資料開始：新的測試核心、新的分頁，只有 Chrome 共用。
+所以單跑一段、照順序全跑、分幾組同時跑，結果都一樣；要加檢查就放進相關的段，或自己開一段（見 docs/testing.md）。
+
+  python3 tests/ui_check.py --only 私訊,截止日      只跑名字裡有這些字的段
+  python3 tests/ui_check.py -j 1                    一段一段跑（預設看 CPU 和現在剩的記憶體分組）
+
+只有每一項都跑完才印通過（tests/ui_tally.py）。預計項數寫在每一段的 @section 上：上次完整跑的數。
 不用數原始碼裡的 check（迴圈、手機和電腦各跑一次，數不準），也不記在檔案裡（新的副本沒有上次）。
-加減檢查時跟著改；忘了改，跑完會說項數對不上。
+加減檢查時跟著改；忘了改，跑完會說是哪一段對不上。
 """
-import base64, json, os, re, select, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
+import argparse, base64, contextlib, glob, io, json, os, re, select, socket, socketserver, subprocess, sys, tempfile, threading, time, traceback
+import urllib.error, urllib.parse, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
 from cli_bridge import WS  # noqa: E402
-from ui_tally import Tally  # noqa: E402
+from clean_env import clean  # noqa: E402
+from ui_tally import Tally, scratch  # noqa: E402
 
-EXPECTED = 1469
-tally = Tally(EXPECTED)
+tally = Tally(0)
 
 PORT = int(os.environ.get("UI_CHECK_PORT", "8795"))      # 連用三個埠：核心、遠端入口、假小幫手；同時跑兩份就給不同的
+JOBS = 3                     # 預設最多分幾組；TEAM_MB：一組（Chrome＋核心）算多少記憶體。實測和理由見 docs/testing.md
+TEAM_MB = 500
 HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795              # DEBUG：Chrome 除錯協定
 FAKE_LOCAL = """
 import json, os
@@ -65,20 +74,17 @@ clipwatch.SETTING = OPENED + ".clipsync"
 clipwatch.sources = lambda: [("lines", ["true"])]
 local.serve(int(os.environ["HELPER_PORT"]))
 """
-data = tempfile.mkdtemp(prefix="rooms-ui-")
-OUT = os.path.join(data, "shot")
-print("暫存資料與截圖：", data)
 REMOTE = PORT + 1
-env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
-           PYTHONPATH=ROOT)
-def spawn_core():
-    return tally.spawn([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-tally.require_free(PORT, REMOTE, HELPER, DEBUG)
-core = spawn_core()
-time.sleep(1.2)
 BASE = f"http://127.0.0.1:{PORT}"
+env = dict(clean(dict(os.environ)), ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
+           PYTHONPATH=ROOT)
+quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+home = throwaway = data = OUT = ""                             # home：截圖和分組的結果；throwaway：用完就丟的（Chrome、核心）；data：現在這一段的核心資料
+core = chrome = fake = ws = None
+
+
+def spawn_core():
+    return tally.spawn([sys.executable, "-m", "rooms.server"], env=env, **quiet)
 
 
 def call(method, path, **p):
@@ -95,9 +101,6 @@ def call(method, path, **p):
     return json.loads(urllib.request.urlopen(req).read())["result"]
 
 
-import urllib.parse  # noqa: E402
-
-
 def call_raw(method, path, **p):
     """跟 call 一樣，但被擋下時回 (狀態碼, 內容)，用來檢查核心拒絕。"""
     p.setdefault("as", "user")
@@ -109,28 +112,23 @@ def call_raw(method, path, **p):
         return error.code, json.loads(error.read())
 
 
-for sid, name in (("a1", "主持甲"), ("a2", "工人A"), ("a3", "工人B"), ("a4", "散客"), ("m", "修房"), ("r", "管家")):
-    call("POST", "/api/register", session=sid, kind="claude", name=name)
-call("POST", "/api/global", session="m", kind="maintainer", alias="維修")
-call("POST", "/api/global", session="r", kind="resident", alias="總管")
-r1 = call("POST", "/api/rooms", name="專案甲", owner="a1")["room_id"]
-r2 = call("POST", "/api/rooms", name="專案乙")["room_id"]
-for sid in ("a1", "a2", "a3"):
-    call("POST", "/api/move", session=sid, room_id=r1, **{"as": sid})
-call("POST", "/api/touch", session="a4")
-call("POST", "/api/register", session="c1", kind="dots", name="雲端甲", platform="ChatGPT")   # 雲端助理：登記了平台
-call("POST", "/api/move", session="c1", room_id=r2, **{"as": "c1"})
+def seed():
+    """每一段開始時的房間和成員。"""
+    global r1, r2
+    for sid, name in (("a1", "主持甲"), ("a2", "工人A"), ("a3", "工人B"), ("a4", "散客"), ("m", "修房"), ("r", "管家")):
+        call("POST", "/api/register", session=sid, kind="claude", name=name)
+    call("POST", "/api/global", session="m", kind="maintainer", alias="維修")
+    call("POST", "/api/global", session="r", kind="resident", alias="總管")
+    r1 = call("POST", "/api/rooms", name="專案甲", owner="a1")["room_id"]
+    r2 = call("POST", "/api/rooms", name="專案乙")["room_id"]
+    for sid in ("a1", "a2", "a3"):
+        call("POST", "/api/move", session=sid, room_id=r1, **{"as": sid})
+    call("POST", "/api/touch", session="a4")
+    call("POST", "/api/register", session="c1", kind="dots", name="雲端甲", platform="ChatGPT")   # 雲端助理：登記了平台
+    call("POST", "/api/move", session="c1", room_id=r2, **{"as": "c1"})
 
-import glob  # noqa: E402
-H = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
-    "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")
-if not H:
-    sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
-chrome = tally.spawn([H, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
-                           # http 非安全來源的對照：同一個核心用不是 localhost 的名字開，瀏覽器就不給 service worker／推播
-                           "--host-resolver-rules=MAP rooms-http.test 127.0.0.1",
-                           f"--user-data-dir={data}/chrome", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(1.5)
+
+CDP_WAIT = 120               # 瀏覽器回一個呼叫最多等多久：平常幾毫秒，整台很忙時（負載 18）有過超過 30 秒的
 
 
 class TcpWS(WS):
@@ -139,7 +137,7 @@ class TcpWS(WS):
         h, p = host.split(":")
         self.timeout, self.buf, self.serial = 30, b"", 0
         self.sock = socket.create_connection((h, int(p)))
-        self.deadline = time.monotonic() + 30
+        self.deadline = time.monotonic() + CDP_WAIT
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f"GET /{rest} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                            f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").encode())
@@ -150,7 +148,7 @@ class TcpWS(WS):
     def cdp(self, method, **params):
         self.serial += 1
         rid = self.serial
-        self.deadline = time.monotonic() + 30
+        self.deadline = time.monotonic() + CDP_WAIT
         self.send({"id": rid, "method": method, "params": params})
         while True:
             msg = self.recv()
@@ -160,11 +158,57 @@ class TcpWS(WS):
                 return msg.get("result", {})
 
 
-page = [t for t in json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json").read()) if t["type"] == "page"][0]
-ws = TcpWS(page["webSocketDebuggerUrl"])
-ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])   # 系統設了減少動態：導覽換步不播動畫
-ws.cdp("Page.navigate", url=BASE + "/")
-time.sleep(2.5)
+def targets():
+    return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json").read())
+
+
+def start_chrome():
+    global chrome, ws
+    path = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
+        "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")
+    if not path:
+        sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
+    chrome = tally.spawn([path, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
+                          # http 非安全來源的對照：同一個核心用不是 localhost 的名字開，瀏覽器就不給 service worker／推播
+                          "--host-resolver-rules=MAP rooms-http.test 127.0.0.1",
+                          f"--user-data-dir={throwaway}/chrome", "about:blank"], **quiet)
+    end = time.monotonic() + 15
+    while True:
+        try:
+            ws = TcpWS(next(t for t in targets() if t["type"] == "page")["webSocketDebuggerUrl"])
+            return
+        except (OSError, StopIteration):
+            if chrome.poll() is not None:
+                raise RuntimeError("Chrome 一開就結束了")
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
+
+
+def fresh(name):
+    """一段的開頭：上一段的核心、假小幫手、分頁、瀏覽器裡存的東西都不留，換一份新的起始資料。"""
+    global data, fake, ws
+    for old in (fake, core):
+        if old is not None and old.poll() is None:
+            old.terminate(); old.wait(timeout=10)
+    fake = None
+    data = tempfile.mkdtemp(prefix="data-", dir=throwaway)
+    env["ROOMS_DATA"] = data
+    old, target = ws, ws.cdp("Target.createTarget", url="about:blank", width=1400, height=900)["targetId"]
+    before = [t["id"] for t in targets() if t["type"] == "page" and t["id"] != target]
+    ws = TcpWS(next(t for t in targets() if t["id"] == target)["webSocketDebuggerUrl"])
+    for page in before:
+        ws.cdp("Target.closeTarget", targetId=page)
+    old.sock.close()
+    for origin_ in (BASE, f"http://127.0.0.1:{REMOTE}", f"http://rooms-http.test:{PORT}"):
+        ws.cdp("Storage.clearDataForOrigin", origin=origin_, storageTypes="all")
+    ws.cdp("Browser.resetPermissions")
+    ws.cdp("Page.bringToFront")
+    start_core(); seed()
+    ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])   # 系統設了減少動態：導覽換步不播動畫
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+
+
 shot_n = [0]
 
 
@@ -174,6 +218,7 @@ def shot(name, **params):
     path = f"{OUT}-{shot_n[0]}-{name}.png"
     open(path, "wb").write(png)
     print("截圖", path)
+    return path
 
 
 def js(expr):
@@ -191,15 +236,34 @@ def mouse(kind, x, y, mods=0):
 
 
 def click(x, y):
-    mouse("mousePressed", x, y); mouse("mouseReleased", x, y)
+    send_all(*(("Input.dispatchMouseEvent", dict(type=kind, x=x, y=y, button="left", clickCount=1, modifiers=0)) for kind in ("mousePressed", "mouseReleased")))
+
+
+def send_all(*steps):
+    """一串動作一次送出，再等全部回覆。一個一個等的話，電腦忙時動作之間會被拖開：連點變成兩次單點、路過變成停住。"""
+    waiting = set()
+    for method, params in steps:
+        ws.serial += 1
+        waiting.add(ws.serial)
+        ws.send({"id": ws.serial, "method": method, "params": params})
+    ws.deadline = time.monotonic() + CDP_WAIT
+    while waiting:
+        msg = ws.recv()
+        if msg.get("id") in waiting:
+            waiting.remove(msg["id"])
+            if "error" in msg:
+                raise RuntimeError(msg["error"])
 
 
 def drag(a, b, mods=0):
+    """拖過去就放開，在終點不停留：最後三步和放開一次送出。"""
     mouse("mouseMoved", *a, mods); mouse("mousePressed", *a, mods)
-    for k in range(1, 11):
-        mouse("mouseMoved", a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10, mods)
+    at = [(a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10) for k in range(1, 11)]
+    for x, y in at[:7]:
+        mouse("mouseMoved", x, y, mods)
         time.sleep(0.03)
-    mouse("mouseReleased", *b, mods)
+    send_all(*(("Input.dispatchMouseEvent", dict(type=kind, x=x, y=y, button="left", clickCount=1, modifiers=mods))
+               for kind, (x, y) in [("mouseMoved", p) for p in at[7:]] + [("mouseReleased", b)]))
     settle(1.2)
 
 
@@ -214,17 +278,45 @@ def key(k):
 
 
 # ── 等待：等到畫面真的好了就往下，不寫死秒數（原本的秒數當上限，不會比以前慢）──
-QUIET_JS = """(() => { if (!window.__q) { const q = window.__q = { busy: 0, last: performance.now() };
-  const f = window.fetch; window.fetch = (...a) => { q.busy++; return f(...a).finally(() => { q.busy--; q.last = performance.now(); }); };
-  new MutationObserver(() => { q.last = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
-  return window.__q.busy === 0 && performance.now() - window.__q.last > 100; })()"""
+# 安靜 0.1 秒＝頁面自己跑過五輪 20 毫秒都沒動。不看時鐘：電腦凍住再醒來時，時鐘走了、頁面還沒處理積著的事
+QUIET_JS = """(() => { if (!window.__q) { const q = window.__q = { busy: 0, calm: 0 };
+  const f = window.fetch; window.fetch = (...a) => { q.busy++; return f(...a).finally(() => { q.busy--; q.calm = 0; }); };
+  new MutationObserver(() => { q.calm = 0; }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  addEventListener('scroll', () => { q.calm = 0; }, { capture: true, passive: true });      // 慣性捲動不改內容，但東西的位置還在動
+  setInterval(() => { q.calm++; }, 20); }
+  return window.__q.busy === 0 && window.__q.calm >= 5; })()"""
+
+
+class Awake(threading.Thread):
+    """等待的上限用的時鐘：電腦真的有在跑的秒數。
+
+    WSL 會整台凍住幾秒到十幾秒（12-24 量到一次 12.9 秒，全部程式加起來不到半顆 CPU），照牆上的鐘算，
+    上限在凍住時就用完了，頁面根本沒機會動。每 0.05 秒走一格，隔太久才輪到它就只算 0.25 秒。"""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.now, self.lost = 0.0, 0.0
+        self.start()
+
+    def run(self):
+        last, tick = time.monotonic(), threading.Event()
+        while True:
+            tick.wait(0.05)
+            now = time.monotonic()
+            self.now += min(now - last, 0.25)
+            self.lost += max(now - last - 0.25, 0)
+            last = now
+
+
+awake = Awake()
 
 
 def settle(cap=1.5):
-    """沒有請求在跑、畫面 0.1 秒沒變就回來；最多等 cap 秒。"""
-    end = time.monotonic() + max(cap, 0.3)
-    time.sleep(0.05)
-    while time.monotonic() < end:
+    """沒有請求在跑、從現在起畫面 0.1 秒沒變就回來；最多等 cap 秒（至少 5 秒）。
+    從現在起算：剛做的動作可能過幾十毫秒才動到畫面（打字後的搜尋、存檔），不能拿動作之前的安靜當成已經好了。"""
+    end = awake.now + max(cap, 5)                 # 至少 5 秒：安靜了就回來，平常用不到；一兩秒的上限在電腦忙時會先到
+    js("window.__q && (window.__q.calm = 0)")
+    while awake.now < end:
         if js(QUIET_JS):
             return
         time.sleep(0.03)
@@ -232,8 +324,8 @@ def settle(cap=1.5):
 
 def until(expr, cap=5):
     """等到 expr（頁面上的 JS）成立；最多 cap 秒。看板每 3 秒才重抓一次，用 API 改了要等它畫出來。"""
-    end = time.monotonic() + cap
-    while time.monotonic() < end and not js(expr):
+    end = awake.now + cap
+    while awake.now < end and not js(expr):
         time.sleep(0.1)
     settle(0.5)
 
@@ -245,9 +337,9 @@ def sync(cap=4.5):
 
 
 def wait_load(cap=8):
-    end = time.monotonic() + cap
+    end = awake.now + cap
     time.sleep(0.2)
-    while time.monotonic() < end and not js("document.readyState === 'complete' && !!(window.S && S.ov)"):
+    while awake.now < end and not js("document.readyState === 'complete' && typeof S === 'object' && !!S.ov"):
         time.sleep(0.05)
     settle(2)
 
@@ -266,8 +358,29 @@ def roombar_clear():
                 if (!skip.has(n) && !bar.contains(n) && !n.closest('#svg')) clean = false;
         return top && clean; })()""")
 
+SECTIONS = {}                # 段名 -> (預計項數, 函式)，順序就是一段一段跑的順序
+SLOW = set()                 # 要跑二十秒以上的：分組時先跑
+done = []                    # 現在這一段跑過的項目
+
+
+def section(name, expected, slow=False):
+    def keep(run):
+        SECTIONS[name] = (expected, run)
+        if slow:
+            SLOW.add(name)
+        return run
+    return keep
+
+
+def device(mobile):
+    """換成手機或電腦的畫面大小和觸控。"""
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if mobile else 1400, height=860 if mobile else 900, deviceScaleFactor=1, mobile=mobile)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=mobile, maxTouchPoints=5 if mobile else 1); settle()
+
+
 def check(name, ok):
     tally.add(name, ok)
+    done.append((name, bool(ok)))
     print("✓" if ok else "✗", name)
 
 
@@ -627,9 +740,9 @@ def tap(sel):
 
 
 def touch_at(x, y):
-    ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
-    time.sleep(0.05)
-    ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle(0.8)
+    send_all(("Input.dispatchTouchEvent", dict(type="touchStart", touchPoints=[{"x": x, "y": y}])),
+             ("Input.dispatchTouchEvent", dict(type="touchEnd", touchPoints=[])))
+    settle(0.8)
 
 
 def visible(sel):
@@ -734,13 +847,19 @@ def check_viewing(mobile):
     inside = lambda expr: worker.cdp("Runtime.evaluate", expression=expr, returnByValue=True)["result"].get("value")
     inside("self.__shown = []; registration.showNotification = async (title, o) => { __shown.push(o.tag); self.__body = o.body; }; 0")
 
-    def alerted(rid, wait=1.6):
+    pushed = [0]
+
+    def alerted(rid, wait=15):
+        """推一則，wait 秒內有沒有跳。該跳的跳了就回來，電腦忙時晚一點也等得到；不該跳的給短的，看完那段時間。
+        每則的 tag 不同：晚到的上一則不會算成這一則。"""
+        pushed[0] += 1
+        tag = f"{rid}-dm-{pushed[0]}"
         inside("__shown.length = 0")
         ws.cdp("ServiceWorker.deliverPushMessage", origin=BASE, registrationId=reg,
-               data=json.dumps({"kind": "dm", "room": rid, "title": "工人A", "body": "工人A 在跟你對話", "tag": rid + "-dm"}))
-        end = time.monotonic() + wait
-        while time.monotonic() < end:
-            if inside(f"__shown.includes('{rid}-dm')"):
+               data=json.dumps({"kind": "dm", "room": rid, "title": "工人A", "body": "工人A 在跟你對話", "tag": tag}))
+        end = awake.now + wait
+        while awake.now < end:
+            if inside(f"__shown.includes('{tag}')"):
                 return True
             time.sleep(0.05)
         return False
@@ -748,23 +867,23 @@ def check_viewing(mobile):
     for extra, wanted in (({}, "工人A 在跟你對話"), ({"text": "建好了"}, "建好了")):
         ws.cdp("ServiceWorker.deliverPushMessage", origin=BASE, registrationId=reg,
                data=json.dumps({"kind": "dm", "room": dm, "title": "工人A", "body": "工人A 在跟你對話", "tag": "text", **extra}))
-        end = time.monotonic() + 1.6
-        while time.monotonic() < end and inside("self.__body") != wanted:
+        end = awake.now + 15
+        while awake.now < end and inside("self.__body") != wanted:
             time.sleep(0.05)
         check(f"{device}：核心{'有' if extra else '沒'}送內容，通知就{'顯示內容' if extra else '只寫誰找你'}", inside("self.__body") == wanted)
     for place, rid in (("私訊", dm), ("房間", r1)):
         check(f"{device}：在地圖上，{place}的通知照跳", alerted(rid))
         js(f"openWin('{rid}')"); settle()
-        check(f"{device}：正在看的{place}不跳通知", not alerted(rid))
+        check(f"{device}：正在看的{place}不跳通知", not alerted(rid, 1.6))
         check(f"{device}：看著{place}時，別間的通知照跳", alerted(r2))
         js("Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })")
         check(f"{device}：{place}開著但切到背景，照跳", alerted(rid))
         js("delete document.visibilityState; document.hasFocus = () => false")
         check(f"{device}：{place}開著但人在別的視窗，照跳", alerted(rid))
         js("delete document.hasFocus")
-        check(f"{device}：回到眼前又不跳", not alerted(rid))
+        check(f"{device}：回到眼前又不跳", not alerted(rid, 1.6))
         js("window.__ask = viewingRoom; viewingRoom = () => { throw new Error('卡住') }")
-        check(f"{device}：頁面沒回答就照跳", alerted(rid, 3.8))      # service worker 等 3 秒才顯示
+        check(f"{device}：頁面沒回答就照跳", inside("ANSWER_MS") == 3000 and alerted(rid))      # service worker 等 3 秒才顯示：驗設定值，不量時間
         js("viewingRoom = r => { const end = performance.now() + 1500; while (performance.now() < end); return __ask(r); }")
         check(f"{device}：頁面忙著畫、1.5 秒才回答，正在看的{place}還是不跳", not alerted(rid, 2.5))
         js("viewingRoom = __ask")
@@ -772,7 +891,7 @@ def check_viewing(mobile):
         check(f"{device}：關掉{place}後照跳", alerted(rid))
     if mobile:                             # 上下疊著兩個對話：只有最上面那個算在看
         js(f"openWin('{r1}')"); settle(); js(f"openWin('{dm}')"); settle()
-        check("手機：壓在下面的那間照跳，最上面的不跳", alerted(r1) and not alerted(dm))
+        check("手機：壓在下面的那間照跳，最上面的不跳", alerted(r1) and not alerted(dm, 1.6))
         js(f"closeWin('{dm}'); closeWin('{r1}')"); settle()
     worker.sock.close()
     ws.cdp("ServiceWorker.disable")
@@ -856,11 +975,11 @@ def check_at_order(mobile, room, other):
 
 
 def double_tap(x, y):
-    for _ in range(2):
-        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
-        time.sleep(0.04)
-        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
-        time.sleep(0.08)
+    """連點兩下（頁面認得的間隔是 380 毫秒），等頁面真的收到兩次放開才往下。"""
+    js("window.__taps = 0; window.__tapped ||= addEventListener('pointerup', () => { window.__taps++; }, true) || true")
+    send_all(*(("Input.dispatchTouchEvent", dict(type=kind, touchPoints=points))
+               for kind, points in [("touchStart", [{"x": x, "y": y}]), ("touchEnd", [])] * 2))
+    until("window.__taps >= 2")
     settle(0.5)
 
 
@@ -874,6 +993,7 @@ def check_gallery_zoom(mobile, press, at, prev):
     check(device + "：放大前先回到中間那張", at(2))
     p0 = js(pose)
     photo = center(".gallery img")
+    middle = js("[innerWidth / 2, innerHeight / 2]")      # 放大平移後，圖的中心可能在畫面邊緣，點下去會變成按到旁邊的「下一張」
     if mobile:
         gesture((photo[0] - 30, photo[1], -90, 0), (photo[0] + 30, photo[1], 90, 0))
     else:
@@ -900,15 +1020,15 @@ def check_gallery_zoom(mobile, press, at, prev):
         check("手機：反方向拖曳回來（上下左右都能平移）", p3[1] > p2[1] and p3[2] > p2[2] and at(2))
         gesture((100, 450, 200, 0))
         check("手機：放大時往右滑不換張", at(2))
-        double_tap(*center(".gallery img"))
+        double_tap(*middle)
     else:
         click(*center(".gallery img")); settle(0.4)
     p4 = js(pose)
-    check(device + ("：雙擊" if mobile else "：點擊") + "還原原尺寸", abs(p4[0] - p0[0]) < .01 and abs(p4[1]) < .5 and abs(p4[2]) < .5)
+    check(device + ("：雙擊" if mobile else "：點擊") + "還原原尺寸", abs(p4[0] - p0[0]) < .01 and abs(p4[1]) < .5 and abs(p4[2]) < .5 and at(2))
     if mobile:
-        double_tap(*center(".gallery img"))
+        double_tap(*middle)
         check("手機：雙擊放大", js(pose)[0] > 2)
-        double_tap(*center(".gallery img"))
+        double_tap(*middle)
         gesture((300, 430, -190, 5))
         check("手機：還原後左滑才換到下一張", at(3))
     else:
@@ -1390,8 +1510,8 @@ def check_download(mobile, entry):
         settle(0.5)
 
     def saved(name, content):
-        path, end = os.path.join(folder, name), time.monotonic() + 6
-        while time.monotonic() < end and not os.path.exists(path):
+        path, end = os.path.join(folder, name), awake.now + 6
+        while awake.now < end and not os.path.exists(path):
             time.sleep(0.1)
         got = sorted(os.listdir(folder))
         ok = got == [name] and open(path, "rb").read() == content
@@ -1419,7 +1539,7 @@ def check_download(mobile, entry):
     if visible(".gallery"):
         back()
     if mobile:
-        js(f"mobileFolder('{room}')"); until("document.querySelectorAll('.mobilePanel a').length === 3")
+        js(f"mobileFolder('{room}')"); until("[...document.querySelectorAll('.mobilePanel a')].some(a => a.textContent.includes('.apk'))")
         js("[...document.querySelectorAll('.mobilePanel a')].find(a => a.textContent.includes('.apk')).id = 'dlrow'")
         press("#dlrow")
         check(device + "：資料夾裡點檔案下載，檔名是原檔名", saved("測試 版本.apk", files["測試 版本.apk"]))
@@ -1681,12 +1801,12 @@ def stop_core():
 def start_core():
     global core
     core = spawn_core()
-    end = time.monotonic() + 15
+    end = awake.now + 15
     while True:
         try:
             return call("GET", "/api/overview")
         except OSError:
-            if time.monotonic() > end:
+            if awake.now > end:
                 raise
             time.sleep(0.1)
 
@@ -1828,8 +1948,8 @@ def check_gateway_page(mobile):
     there = lambda expr: other.cdp("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True).get("result", {}).get("value")
 
     def wait(expr, cap):
-        end = time.monotonic() + cap
-        while not there(expr) and time.monotonic() < end:
+        end = awake.now + cap
+        while not there(expr) and awake.now < end:
             time.sleep(0.1)
         return bool(there(expr))
 
@@ -1837,7 +1957,12 @@ def check_gateway_page(mobile):
     try:
         other.cdp("Emulation.setDeviceMetricsOverride", width=412 if mobile else 1400, height=860 if mobile else 900, deviceScaleFactor=1, mobile=mobile)
         other.cdp("Page.navigate", url=f"http://127.0.0.1:{relay.server_address[1]}/")
-        check(f"{device}：經轉送打開，service worker 裝好", wait("typeof S === 'object' && !!S.ov && !!navigator.serviceWorker.controller", 15))
+        ready = wait("typeof S === 'object' && !!S.ov && !!navigator.serviceWorker.controller", 15)
+        check(f"{device}：經轉送打開，service worker 裝好", ready)
+        if not ready:                      # 偶爾整頁沒載入（12-24 完整跑遇過一次，單獨跑 84 次沒重現）：留下查得到原因的東西
+            print("  頁面狀態", there("""(async () => { const r = await navigator.serviceWorker?.getRegistration();
+                return JSON.stringify([location.href, document.readyState, document.body?.innerText.slice(0, 200), typeof S, typeof S === 'object' && !!S.ov,
+                    !!navigator.serviceWorker?.controller, r && [r.installing?.state, r.waiting?.state, r.active?.state]]); })()"""))
         stop_core()
         try:
             other.cdp("Page.reload")
@@ -1990,8 +2115,8 @@ def check_dm_elsewhere(mobile):
     try:
         other.cdp("Emulation.setDeviceMetricsOverride", width=412 if mobile else 1400, height=860 if mobile else 900, deviceScaleFactor=1, mobile=mobile)
         other.cdp("Page.navigate", url=BASE + "/")
-        end = time.monotonic() + 8
-        while time.monotonic() < end and not there("document.readyState === 'complete' && typeof S === 'object' && !!S.ov"):
+        end = awake.now + 8
+        while awake.now < end and not there("document.readyState === 'complete' && typeof S === 'object' && !!S.ov"):
             time.sleep(0.1)
         there(f"openDm({{ session: '{who}' }}).then(() => 1, () => 1)")
         until(mark)
@@ -2163,12 +2288,16 @@ def check_send_now(mobile):
     check(f"{device}：再點收起來", "不能立刻送" in dm_bar() and "直接打字" not in dm_bar())
     # 知道它在跑什麼：那裡改寫指令、跑了多久、大約還要多久
     js("""(() => { const old = local; window.__run = { running: true, now: { name: 'Bash', text: 'pytest -q', since: 100, ran: 130.2 } };
-        local = async (method, path, data) => path === '/local/busy' ? __run : old(method, path, data); })()""")
+        local = async (method, path, data) => path === '/local/busy' ? __run : old(method, path, data); window.__t0 = Date.now(); })()""")
     run = f"{bar} .nowrun"
-    secs = lambda: (lambda m: int(m[1]) * 60 + int(m[2]) if m else -1)(re.search(r"正在跑：pytest -q（已 (\d+) 分 (\d+) 秒）", dm_bar()))
+    # 寫出來的秒數，和換上假資料到現在頁面自己過了幾秒，同一刻讀：電腦忙時兩個一起慢，差不會變
+    both = f"""(() => {{ const m = /正在跑：pytest -q（已 (\\d+) 分 (\\d+) 秒）/.exec(document.querySelector('{bar}')?.textContent || '');
+        return m ? [m[1] * 60 + +m[2], (Date.now() - __t0) / 1000] : [-1, 0]; }})()"""
     until(f"!!document.querySelector('{run}')", 6)
-    first = secs(); time.sleep(2.2)
-    check(f"{device}：等它收到時寫正在跑什麼、跑了多久，每秒往上數，不再寫不能立刻送", 130 <= first <= 137 and first + 2 <= secs() <= first + 4 and "不能立刻送" not in dm_bar())
+    first, gone = js(both)
+    counts = f"(([n, t]) => n >= {first} + 3 && Math.abs(n - {first} - (t - {gone})) < 1.3)({both})"
+    until(counts, 8)
+    check(f"{device}：等它收到時寫正在跑什麼、跑了多久，每秒往上數，不再寫不能立刻送", 130 <= first <= 131.5 + gone and js(counts) and "不能立刻送" not in dm_bar())
     fits = f"(() => {{ const b = document.querySelector('{bar}'), t = b.querySelector('.nowrun .t').getBoundingClientRect(), r = b.getBoundingClientRect(); return b.scrollWidth <= b.clientWidth && t.right <= r.right + 1 && t.width > 0; }})()"
     shot(f"正在跑-{device}-沒估")
     if visible(run):
@@ -2721,12 +2850,23 @@ def check_name_tap(mobile, room):
         before = js(top)
         gesture((at[0], at[1], 0, 160))
         check("手機：從名字上往下滑是捲動對話、不開選單", js(top) < before - 40 and not has("#memberMenu"))
-        js(f"document.querySelector('{row}').scrollIntoView({{ block: 'center' }})"); settle()
-        at = center(f"{row} .meta b")
+    js(f"document.querySelector('{row}').scrollIntoView({{ block: 'center' }})"); settle()
+    at = center(f"{row} .meta b")
+    js("window.__down = 0; addEventListener('pointerdown', () => { window.__down = performance.now(); }, { capture: true, once: true })")
+    if mobile:
         ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": at[0], "y": at[1]}])
-        time.sleep(0.9)
-        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
-        check("手機：在名字上長按不開選單", has(f"{row} .meta b[data-who]") and not has("#memberMenu"))
+    else:
+        mouse("mousePressed", *at)
+    until("window.__down && performance.now() - window.__down > 900")
+    if mobile:
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+    else:
+        mouse("mouseReleased", *at)
+    settle()
+    check(f"{device}：在名字上長按不開選單", has(f"{row} .meta b[data-who]") and not has("#memberMenu"))
+    press(f"{row} .meta b")
+    check(f"{device}：長按之後再點一下照樣開選單", has("#memberMenu"))
+    close_all()
     js(f"closeWin('{room}')"); settle()
 
 
@@ -2878,7 +3018,8 @@ def check_hold_drag(mobile):
         check("手機：拿起職位鈕先橫著拖再進房，進得去", room_of("m") == goal)
         call("POST", "/api/move", session="m", room_id=home or ""); sync()
         js(f"document.querySelector('{chip}').scrollIntoView({{inline: 'center', block: 'nearest'}})"); settle()
-        carry(center(chip), center(roof), hold=.03)
+        x, y = center(chip)
+        carry((x, y), (x, center(roof)[1]), center(roof), hold=.03)        # 真的先往下：一開始就偏橫的，是在捲那一排
         check("手機：沒進房的人不用長按，直接往下拖就進房", room_of("hold-a") == goal)
         # 拉起來的多指手勢仍是縮放：第二指落下就不算長按
         a, b = center(role), blank
@@ -3001,31 +3142,149 @@ def check_desk(mobile):
         check("手機：收起虛線房還原擠滿時的視角", js(snapshot) == packed)
 
 
-try:
+@section("App", 9)
+def _():
     check_app()
-    for phone in (False, True):
-        check_viewing(phone)
-        check_push_text(phone)
+
+
+@section("重新載入", 12)
+def _():
     check_reload()
-    for _mobile in (False, True):
-        ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if _mobile else 1400, height=860 if _mobile else 900, deviceScaleFactor=1, mobile=_mobile)
-        ws.cdp("Emulation.setTouchEmulationEnabled", enabled=_mobile, maxTouchPoints=5 if _mobile else 1); settle()
-        check_at_order(_mobile, r1, r2)
-        check_dm(_mobile)
-        check_role_dm(_mobile)
-        check_doing(_mobile)
-        check_busy(_mobile)
-        check_dm_background(_mobile)
-        check_dm_remote(_mobile)
-        check_dm_queue(_mobile)
-        check_dm_elsewhere(_mobile)
-        check_send_now(_mobile)
+
+
+@section("通知設定", 8)
+def _():
+    for mobile in (False, True):
+        check_push_text(mobile)
+
+
+@section("正在看不通知（電腦）", 20, slow=True)
+def _():
+    check_viewing(False)
+
+
+@section("正在看不通知（手機）", 21, slow=True)
+def _():
+    check_viewing(True)
+
+
+@section("@ 名單", 10)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_at_order(mobile, r1, r2)
+
+
+@section("私訊（電腦）", 30, slow=True)
+def _():
+    device(False)
+    check_dm(False)
+
+
+@section("私訊（手機）", 32, slow=True)
+def _():
+    device(True)
+    check_dm(True)
+
+
+@section("職位私訊（電腦）", 22, slow=True)
+def _():
+    device(False)
+    check_role_dm(False)
+
+
+@section("職位私訊（手機）", 20, slow=True)
+def _():
+    device(True)
+    check_role_dm(True)
+
+
+@section("在做什麼（電腦）", 18, slow=True)
+def _():
+    device(False)
+    check_doing(False)
+
+
+@section("在做什麼（手機）", 19, slow=True)
+def _():
+    device(True)
+    check_doing(True)
+
+
+@section("正在回答（電腦）", 10, slow=True)
+def _():
+    device(False)
+    check_busy(False)
+
+
+@section("正在回答（手機）", 10, slow=True)
+def _():
+    device(True)
+    check_busy(True)
+
+
+@section("背景成員私訊", 8)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_dm_background(mobile)
+
+
+@section("遠端成員私訊", 16)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_dm_remote(mobile)
+
+
+@section("私訊排隊", 12)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_dm_queue(mobile)
+
+
+@section("視窗裡的私訊", 14)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_dm_elsewhere(mobile)
+
+
+@section("立刻送（電腦）", 20, slow=True)
+def _():
+    for sid in ("a2", "a3"):                          # 下線過、用「對話」叫回來的背景成員：訊息由轉送程式在背景送
+        call("POST", "/api/accounts", accounts={}, settings={sid: {"model": "", "effort": ""}})
+        call("POST", "/api/off", session=sid, on=1); call("POST", "/api/dm", session=sid)
+    device(False)
+    check_send_now(False)
+
+
+@section("立刻送（手機）", 20, slow=True)
+def _():
+    for sid in ("a2", "a3"):                          # 下線過、用「對話」叫回來的背景成員：訊息由轉送程式在背景送
+        call("POST", "/api/accounts", accounts={}, settings={sid: {"model": "", "effort": ""}})
+        call("POST", "/api/off", session=sid, on=1); call("POST", "/api/dm", session=sid)
+    device(True)
+    check_send_now(True)
+
+
+@section("附檔與鍵盤貼圖", 37)
+def _():
+    device(True)
     check_dm_attach()
     check_pick_once()
     check_rich_input()
-    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
-    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
+
+
+@section("視窗附檔", 15)
+def _():
     check_win_files(r1)
+
+
+@section("看圖", 32)
+def _():
+    global gallery_room
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]
     sync(); js("fitAll()"); settle()
     images = []
@@ -3035,38 +3294,105 @@ try:
     note = call("POST", f"/api/rooms/{gallery_room}/upload", name="說明.txt", data="YWJj")
     call("POST", f"/api/rooms/{gallery_room}/post", text="單張", files=images[:1])
     call("POST", f"/api/rooms/{gallery_room}/post", text="三張", files=[images[0], note, *images[1:]])
-    check_gallery(False)
-    check_download(False, "本機入口")
+    for mobile in (False, True):
+        device(mobile)
+        check_gallery(mobile)
+
+
+@section("下載", 10)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_download(mobile, "本機入口")
+
+
+@section("排版", 56)
+def _():
     md_room = call("POST", "/api/rooms", name="排版樣本")["room_id"]
     sync()
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
-    check_markdown(False, md_room)
-    check_tables(False, md_room, "a2")
-    check_quotes(False)
-    check_sent_from(False)
-    check_handoff(False)
-    check_room_sides(False)
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
-    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
-    check_markdown(True, md_room)
-    check_tables(True, md_room, "a2")
-    check_quotes(True)
-    check_sent_from(True)
-    check_handoff(True)
-    check_room_sides(True)
-    call("POST", f"/api/rooms/{md_room}/delete"); sync()
-    check_gallery(True)
-    check_download(True, "本機入口")
-    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
-    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
-    call("POST", f"/api/rooms/{gallery_room}/delete"); sync()
+    for mobile in (False, True):
+        device(mobile)
+        check_markdown(mobile, md_room)
+        check_tables(mobile, md_room, "a2")
+
+
+@section("原話標記", 8)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_quotes(mobile)
+
+
+@section("從哪送的", 8)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_sent_from(mobile)
+
+
+@section("傳文字", 16)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_handoff(mobile)
+
+
+@section("靠右的訊息", 14)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_room_sides(mobile)
+
+
+@section("截止日", 23)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_deadlines(mobile)
+
+
+@section("無限畫布", 18)
+def _():
     call("POST", "/api/desk", session="m"); sync()
-    check_deadlines(False)
-    check_canvas(False)
+    for mobile in (False, True):
+        device(mobile)
+        check_canvas(mobile)
+
+
+@section("電腦房名大小", 5)
+def _():
+    device(False)
     check_fixed_names()
-    check_hold_drag(False)
-    check_desk(False)
-    check_blank_tap(False)
+
+
+@section("按住拖", 26)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    for mobile in (False, True):
+        device(mobile)
+        check_hold_drag(mobile)
+
+
+@section("虛線房", 15)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    for mobile in (False, True):
+        device(mobile)
+        check_desk(mobile)
+
+
+@section("點空白", 8)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    for mobile in (False, True):
+        device(mobile)
+        check_blank_tap(mobile)
+
+
+@section("電腦設定與返回", 10)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    device(False)
     click(*center("#deskSettings")); settle()
     check_context_panel(False)
     click(*center(".mobilePanel h3 button")); settle()
@@ -3078,17 +3404,32 @@ try:
     check("電腦：返回關對話，保留職位選項與虛線房", not visible(".win") and visible("#roombar") and visible("#deskFloat"))
     back()
     check("電腦：再返回同時收職位選項與虛線房", not visible("#roombar, #deskFloat") and js("!!S.ov && !S.mode"))
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
-    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
+
+
+@section("手機按鈕列", 26)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    device(True)
     check_mobile_controls()
-    check_blank_tap(True)
-    check_deadlines(True)
-    check_canvas(True)
+
+
+@section("手機地圖全部", 18)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    device(True)
     check_map_fit()
-    check_hold_drag(True)
-    check_desk(True)
-    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
-    ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
+
+
+def moved():
+    """幾段的起點：工人A、散客在專案乙，工人B 是專案甲的主持。"""
+    for sid in ("a2", "a4"):
+        call("POST", "/api/move", session=sid, room_id=r2)
+    call("POST", f"/api/rooms/{r1}/owner", session="a3")
+    sync()
+
+
+@section("對話視窗", 28)
+def _():
     js("fitAll()"); settle()
     call("POST", f"/api/rooms/{r1}/post", text="@主持甲 我做完第一份了", **{"as": "a2"})   # 打開之後才來的才冒泡泡
     sync()
@@ -3184,6 +3525,10 @@ try:
     type_text("＠工人B 全形也叫得到"); key("Enter"); settle(1.5)
     hist = call("GET", f"/api/rooms/{r1}/history", since=0)
     check("全形＠送出也點名、叫醒工人B", any(e.get("text") == "＠工人B 全形也叫得到" and "a3" in e.get("wake", []) for e in hist))
+
+
+@section("拖人換房", 3)
+def _():
     # 拖點換房：工人A 拖到專案乙
     a = center('[data-session="a2"] circle')
     b2 = js(f"""(() => {{ const g = document.querySelector('[data-room="{r2}"]'); const p = g.querySelectorAll('polygon')[0];
@@ -3204,6 +3549,16 @@ try:
     ov = call("GET", "/api/overview")
     check("外面的散客拖進專案乙", next(x for x in ov["agents"] if x["session"] == "a4")["room_id"] == r2)
     shot("拖拉後")
+
+
+float_hits = """(() => { const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
+    return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
+      return b.width && f.left < b.right && f.right > b.left && f.top < b.bottom && f.bottom > b.top; }).length; })()"""
+
+
+@section("常駐", 32)
+def _():
+    moved()
     # 點常駐 → 模式；送出 → 專屬管道
     click(*center('#outside [data-global="r"]')); settle(0.8)
     check("點總管進入常駐模式", "總管" in js("document.getElementById('targetName').textContent"))
@@ -3254,9 +3609,6 @@ try:
     check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 - dx) < 2 and js("!!store.get('deskFloat:resident', null)")
           and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
     # 拖過的位置：收起後地圖移到讓某間房落在那個位置，再打開不能沿用（會擋房），改放空處；記著的位置不被改掉
-    float_hits = """(() => { const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
-        return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
-          return b.width && f.left < b.right && f.right > b.left && f.top < b.bottom && f.bottom > b.top; }).length; })()"""
     view0 = js("JSON.stringify(S.view)")
     kept = js("store.get('deskFloat:resident', null)")
     click(*center('#outside [data-global="r"]')); settle(0.8)
@@ -3325,6 +3677,11 @@ try:
     js("document.getElementById('input').focus()"); type_text("@工人A 那份怎麼樣"); key("Enter"); settle(1.5)
     check("@ 別房的人記在對方房（專案乙）", any("〔從" in (e.get("text") or "") and "@工人A 那份怎麼樣" in e.get("text", "")
                                           for e in call("GET", f"/api/rooms/{r2}/history", since=0)))
+
+
+@section("開房與刪房", 7)
+def _():
+    moved()
     # 開房間（自製對話框）
     click(*center("#newRoom")); settle(0.6)
     check("開房間是自製對話框", js("document.querySelectorAll('.layer .dialog').length") == 1)
@@ -3354,6 +3711,13 @@ try:
     n = js("document.querySelectorAll('.bubble').length")
     js("document.querySelector('.bubble .x').click()"); settle(0.8)
     check("泡泡 ✕ 收起", js("document.querySelectorAll('.bubble').length") == n - 1)
+
+
+@section("拖房與縮放", 8)
+def _():
+    moved()
+    desk = call("POST", "/api/desk", session="r")["room_id"]
+    call("POST", f"/api/rooms/{desk}/post", text="今天先做哪一件？"); sync()
     # 慢慢拖房間（中間會碰到每 2.5 秒的重畫）：途中不能彈回去，放下後畫面位置要等於存下的位置
     js("Object.keys(S.wins).forEach(closeWin)"); settle(0.5)
 
@@ -3398,6 +3762,10 @@ try:
     names = js("[...document.querySelectorAll('#suggest div')].map(d => d.firstChild.textContent)") or []
     check("@ 名單有全部的人", all("@" + n in names for n in ("全部", "主持甲", "工人A", "工人B", "散客", "總管", "維修")))
     key("Escape"); js("document.getElementById('input').value=''")
+
+
+@section("職位指派", 13)
+def _():
     # 兩個職位鈕一直在：卸任、沒人時改名稱、從上方欄指定，都有確認窗
     def bar_buttons():
         return js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent)") or []
@@ -3444,6 +3812,10 @@ try:
     ov = call("GET", "/api/overview")
     check("改職位只改叫法、名字不動", ov["globals"]["m"]["alias"] == "維修" and next(a for a in ov["agents"] if a["session"] == "m")["name"] == "修房")
     js("S.mode = null; render()")
+
+
+@section("多選搬房與相接", 6)
+def _():
     # Shift＋左鍵選兩間，拖其中一間整組一起搬
     js("Object.keys(S.wins).forEach(closeWin); S.mode = null; document.getElementById('fit').click()"); settle(1.5)
     def top_of(rid):
@@ -3473,6 +3845,11 @@ try:
     check("白板框列出隔壁的白板", "甲的規矩" in (js("document.querySelector('.dialog .board-near') && document.querySelector('.dialog .board-near').innerText") or ""))
     shot("接上的房")
     key("Escape"); settle(0.4)
+
+
+@section("下線與白板", 14)
+def _():
+    moved()
     # 下線的人：狀態列有「下線 N」，打開整理、收起來
     call("POST", "/api/register", session="a5", kind="codex", name="閒人")
     call("POST", "/api/off", session="a5", on=1); sync()
@@ -3515,6 +3892,10 @@ try:
     check("白板框可以編輯", js("!!document.querySelector('.dialog textarea.board-edit')"))
     js("document.querySelector('.dialog textarea').value = '規矩：先讀再做'; [...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.2)
     check("白板存檔寫回核心", call("GET", "/api/rooms/%s/whiteboard" % r1) == "規矩：先讀再做")
+
+
+@section("長對話與附件", 6)
+def _():
     # 長的對話：打開就停在最新那則，更早的往上捲才拿
     # 內容照一般工作房會出現的對話編（截圖會被拿來看，不要放「灌水」這種字）：主持派工、成員回報、互相確認
     lines = [("a1", "@工人A 第 {n} 章的譯稿先對一次術語表，有出入的列在白板"),
@@ -3549,6 +3930,9 @@ try:
     shot("附件")
     js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
 
+
+@section("多選與隱藏的房", 49)
+def _():
     # 多選：Ctrl＋點加選、Ctrl＋拖框選；選好的可以接在一起、一起刪
     ra = call("POST", "/api/rooms", name="多選甲")["room_id"]
     rb = call("POST", "/api/rooms", name="多選乙")["room_id"]
@@ -3695,6 +4079,9 @@ try:
     left = {r["room_id"] for r in call("GET", "/api/overview")["rooms"]}
     check("一起刪掉", ra not in left and rb not in left)
 
+
+@section("本機工具", 22)
+def _():
     # 本機工具：右側小球，點兩下開窄窗，拖到房間上就接上
     kit = call("POST", "/api/tools", name="測試儀表板", category="dashboard", url=BASE + "/")
     sync()
@@ -3767,11 +4154,14 @@ try:
     check("加工具存進核心", any(t["name"] == "測試助手" and t["category"] == "assistant" for t in call("GET", "/api/tools")))
     shot("工具小球")
 
-    # 本機小幫手（acc、判斷層的建議）：假的小幫手，a1 有兩則等決定
+
+def helper():
+    """本機小幫手（acc、判斷層的建議）：假的小幫手，a1 有兩則等決定。"""
+    global fake, router, loose_file, opened_file, keys_dir, KA, KB, far, raw
     loose_file = os.path.join(data, "loose.json")
     opened_file = os.path.join(data, "opened.json")
     # key 總開關：真的 keyswitch，暫存資料夾、假 key
-    keys_dir = tempfile.mkdtemp(); scan_tree = tempfile.mkdtemp()
+    keys_dir = tempfile.mkdtemp(dir=data); scan_tree = tempfile.mkdtemp(dir=data)
     KA, KB = "sk-or-v1-" + "a" * 61 + "aaa", "sk-or-v1-" + "b" * 61 + "bbb"
     open(keys_dir + "/key1", "w").write(KA); open(keys_dir + "/key2", "w").write(KB)
     far = keys_dir + "/app.env"; open(far, "w").write(f"A=1\nP={KA}\nQ={KB}\n")
@@ -3793,6 +4183,20 @@ try:
         except OSError:
             time.sleep(0.05)
     js(f"localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:{HELPER}')); location.reload()"); wait_load()
+
+
+posts = lambda rid: [e for e in call("GET", f"/api/rooms/{rid}/history", before=10**9, limit=10**6) if e["type"] == "post"]
+
+
+card_of = lambda cid: next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == cid)
+
+
+origin = "(() => { const b = document.querySelector('.plan-world').getBoundingClientRect(); return [b.left, b.top]; })()"
+
+
+@section("額度與建議", 19)
+def _():
+    helper()
     click(*center("#deskSettings")); settle()
     until("!!document.querySelector('[data-clipcomputer]')", 5)
     clip = "document.querySelector('[data-clipcomputer=%s]').getAttribute('aria-pressed')"
@@ -3848,6 +4252,11 @@ try:
     js("[...document.querySelectorAll('.accp .pick2 button')].find(b => b.textContent === '接受').click()"); settle(1.5)
     check("接受後少一則", "等你決定 1" in (js("document.querySelector('#quota').innerText") or ""))
     key("Escape"); settle(0.4)
+
+
+@section("個人與看板", 101, slow=True)
+def _():
+    helper()
     # 個人：行程與待辦
     check("左欄的個人是一顆按鈕、沒有箭頭", js("(() => { const b = document.querySelector('[data-mecard]'); return b.tagName === 'BUTTON' && b.innerText.trim() === '個人' && !b.innerText.includes('▸'); })()"))
     check("待辦、行程都是 0：不寫數字", not js("!!document.querySelector('[data-mecount]')"))
@@ -3886,7 +4295,6 @@ try:
     js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardGroup', JSON.stringify('status')); localStorage.setItem('rooms.boardZoom', '1')")
     js("document.querySelector('.mep [data-todolayer=\"board\"]').click()"); settle(1.2)
     check("看板畫出三張卡", js("document.querySelectorAll('.plan-stage [data-card]').length") == 3)
-    card_of = lambda cid: next(c for c in call("GET", "/api/plan")["cards"] if c["id"] == cid)
     check("有 pos 的卡照位置擺", js(f"(() => {{ const n = document.querySelector('[data-card=\"{p1}\"]'); return n.offsetLeft === 30 && n.offsetTop === 30; }})()"))
     check("沒有 pos 的新卡排在空的地方（不重疊）", js("""(() => { const r = [...document.querySelectorAll('.plan-stage [data-card]')].map(n => n.getBoundingClientRect());
         return r.every((a, i) => r.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)); })()"""))
@@ -3959,7 +4367,6 @@ try:
     check("放大後拖卡：卡跟著游標走", abs(after[0] - before[2] - 120) < 4 and abs(after[1] - before[3] - 60) < 4)
     shot("個人：看板放大 120%")
     # 量畫布原點在螢幕上的位移，縮放後和 100% 都能往兩個方向拖。
-    origin = "(() => { const b = document.querySelector('.plan-world').getBoundingClientRect(); return [b.left, b.top]; })()"
     for scale, dx, dy in ((120, -70, -40), (100, 90, 70)):
         if scale == 100:
             js("document.querySelector('[data-zoom=reset]').click()"); settle()
@@ -4142,7 +4549,6 @@ try:
     js("localStorage.setItem('rooms.boardMode', JSON.stringify('canvas')); localStorage.setItem('rooms.boardGroup', JSON.stringify('rank'))"); reopen()
     js("document.querySelector('[data-zoom=\"in\"]').click()"); settle(0.4)          # 回到 120%
     # 開始做：確認窗寫清楚送去哪、內容是什麼；送出後房裡多一則使用者的訊息，還沒開始的改成進行中
-    posts = lambda rid: [e for e in call("GET", f"/api/rooms/{rid}/history", before=10**9, limit=10**6) if e["type"] == "post"]
     ok_btn = "[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '%s').pop().click()"
     n_rd = len(posts(rd))
     js(f"document.querySelector('[data-cardstart=\"{p2}\"]').click()"); settle(1)
@@ -4202,6 +4608,11 @@ try:
     key("Escape"); settle(0.3)
     call("POST", "/api/calendar", date="2030-03-04", title="成員登記的", **{"as": "a2"}); sync()
     call("POST", "/api/calendar/remove", id=call("GET", "/api/calendar")[0]["id"], **{"as": "a2"})
+
+
+@section("管理 key", 26)
+def _():
+    helper()
     # key 總開關
     settle(1)
     js("store.set('keysOpen', false); drawQuota()"); settle(0.3)
@@ -4283,6 +4694,11 @@ try:
       const r = b.getBoundingClientRect(), q = p.getBoundingClientRect(), t = b.querySelector('span').getBoundingClientRect();
       const mid = [...b.children].reduce((a, n) => { const x = n.getBoundingClientRect(); return [Math.min(a[0], x.left), Math.max(a[1], x.right)]; }, [1e9, -1e9]);
       return Math.abs(r.width - q.width) < 3 && Math.abs((mid[0] + mid[1]) / 2 - (r.left + r.right) / 2) < 3; })()"""))
+
+
+@section("開視窗的帳號", 7)
+def _():
+    helper()
     # 「開視窗」旁的帳號選單：小幫手說這種對話有兩個以上帳號才出現小箭頭，選了就帶帳號送出
     js("S.local.open = true")
     click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
@@ -4305,6 +4721,46 @@ try:
     check("Claude 只有一個帳號：沒有小箭頭", js("!document.querySelector('.pop .acctarrow') && [...document.querySelectorAll('.pop button')].some(b => b.textContent === '開視窗')"))
     key("Escape"); settle(0.4)
     js("S.local.open = false")
+
+
+def tour_wait():
+    for _ in range(40):
+        if js("!!document.querySelector('.driver-popover')"):
+            return True
+        settle(0.5)
+    return False
+def tour_prog():
+    return js("(document.querySelector('.driver-popover-progress-text') || {}).textContent") or ""
+def tour_next():
+    was = tour_prog()
+    click(*center('.driver-popover-next-btn'))
+    end = awake.now + 3                     # driver.js 換步有動畫：等進度數字變了、新的說明框出來
+    while awake.now < end and (tour_prog() == was or not center('.driver-popover-next-btn')):
+        time.sleep(0.03)
+    settle(0.3)
+
+
+def snap():
+    return js("JSON.stringify({sel: S.sel, mode: S.mode, multi: [...S.multi], wins: Object.keys(S.wins).sort(), layers: S.layers.length, typed: [...document.querySelectorAll('.win .wform textarea')].map(b => b.value)})")
+def open_topic(tid):
+    js("document.getElementById('help').click()"); settle(0.3)
+    js(f"document.querySelector('#helpPanel [data-topic=\"{tid}\"]').click()"); tour_wait(); settle(0.5)
+def title():
+    return js("document.querySelector('.driver-popover-title').textContent")
+def goto(n):                                   # 從第 1 步走到第 n 步
+    while int(tour_prog().split("/")[0]) < n:
+        tour_next()
+
+
+def topic_text(tid):
+    return js(f"TOUR_TOPICS.find(t => t.id === '{tid}').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+
+
+@section("導覽：完整介紹", 18, slow=True)
+def _():
+    helper()
+    call("POST", "/api/register", session="a5", kind="codex", name="閒人")
+    call("POST", "/api/off", session="a5", on=1); sync()
     # 「?」：如何使用（導覽）
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
     ws.cdp("Network.enable")
@@ -4329,21 +4785,6 @@ try:
     key("Escape"); settle(0.3)
     check("面板按 Esc 關掉", js("document.getElementById('helpPanel')") is None)
 
-    def tour_wait():
-        for _ in range(40):
-            if js("!!document.querySelector('.driver-popover')"):
-                return True
-            settle(0.5)
-        return False
-    def tour_prog():
-        return js("(document.querySelector('.driver-popover-progress-text') || {}).textContent") or ""
-    def tour_next():
-        was = tour_prog()
-        click(*center('.driver-popover-next-btn'))
-        end = time.monotonic() + 3                     # driver.js 換步有動畫：等進度數字變了、新的說明框出來
-        while time.monotonic() < end and (tour_prog() == was or not center('.driver-popover-next-btn')):
-            time.sleep(0.03)
-        settle(0.3)
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.getElementById('tourAll').click()")
     check("完整介紹：driver.js 載入後開始", tour_wait())
@@ -4380,6 +4821,13 @@ try:
     js("document.getElementById('tourAll').click()"); tour_wait(); settle(0.3)
     click(700, 450); settle(0.6)
     check("導覽中點旁邊關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
+
+
+@section("導覽：各主題", 40, slow=True)
+def _():
+    helper()
+    call("POST", "/api/register", session="a5", kind="codex", name="閒人")
+    call("POST", "/api/off", session="a5", on=1); sync()
     # 單一主題：說話，標出底下的「送到」
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.querySelector('#helpPanel [data-topic=\"talk\"]').click()"); tour_wait(); settle(0.6)
@@ -4404,16 +4852,6 @@ try:
     check("小幫手最後一步寫出指令", "bin/rooms-dispatch" in js("document.querySelector('.driver-popover-description').innerText") and "bin/room local" in js("document.querySelector('.driver-popover-description').innerText"))
     key("Escape"); settle(0.5)
     # 說話：真的選房、打開對話視窗、打 @ 跳出名單；結束後一切還原
-    def snap():
-        return js("JSON.stringify({sel: S.sel, mode: S.mode, multi: [...S.multi], wins: Object.keys(S.wins).sort(), layers: S.layers.length, typed: [...document.querySelectorAll('.win .wform textarea')].map(b => b.value)})")
-    def open_topic(tid):
-        js("document.getElementById('help').click()"); settle(0.3)
-        js(f"document.querySelector('#helpPanel [data-topic=\"{tid}\"]').click()"); tour_wait(); settle(0.5)
-    def title():
-        return js("document.querySelector('.driver-popover-title').textContent")
-    def goto(n):                                   # 從第 1 步走到第 n 步
-        while int(tour_prog().split("/")[0]) < n:
-            tour_next()
     js("S.sel = null; S.mode = null; render()"); settle(0.3)
     base = snap()
     open_topic("talk")
@@ -4462,8 +4900,6 @@ try:
     js("document.getElementById('help').click()"); settle(0.3)
     check("電腦「？」有私訊、通知與設定、手機與 App 三個主題", js("['dm', 'settings', 'phone'].every(id => document.querySelector(`#helpPanel [data-topic=\\\"${id}\\\"]`))"))
     key("Escape"); settle(0.3)
-    def topic_text(tid):
-        return js(f"TOUR_TOPICS.find(t => t.id === '{tid}').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
     for tid, words in (("dm", ("按「對話」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
                        ("talk", ("電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
                        ("view", ("點空白處取消選取",)), ("member", ("等這一輪做完再收",)), ("join", ("--worktree", "room merge", "沒合的東西")),
@@ -4499,6 +4935,10 @@ try:
     check("每一步的選擇器都寫得對", js("TOUR_TOPICS.every(t => t.steps.every(s => { try { if (typeof s.sel === 'string') document.querySelector(s.sel); return true; } catch (e) { return false; } }))"))
     # 有開小幫手時，說現在有在跑
     check("沒標到的元件放在中間", js("(() => { const s = TOUR_TOPICS.find(t => t.id === 'left').steps[4]; return tourText(s, null).includes('本機小幫手開著'); })()"))
+
+
+@section("全名與視窗大小", 10)
+def _():
     # 全名開關：短名與全名
     call("POST", "/api/register", session="long1", kind="claude", name="這是一個非常長的對話名稱AAAA")
     call("POST", "/api/touch", session="long1"); sync()
@@ -4539,109 +4979,122 @@ try:
     b3 = winbox()
     check("拉大的尺寸記在這個瀏覽器", js("Object.keys(JSON.parse(localStorage.getItem('rooms.winGeo') || '{}')).length") >= 1 and b3[2] > 600)
     js("Object.keys(S.wins).forEach(closeWin)"); settle(0.5)
-    # 上面那排人再多，最後新開的也看得到、拖得動
-    def spawn(a, b):
-        for i in range(a, b):
-            call("POST", "/api/register", session=f"n{i}", kind="claude", name=f"新開成員{i}")
-            call("POST", "/api/touch", session=f"n{i}")
-        sync()
-    def last_chip_ok():
-        return js("""(() => { const c = [...document.querySelectorAll('#loose .lchip')].pop(), o = document.getElementById('loose');
-            const b = c.getBoundingClientRect(), v = o.getBoundingClientRect();
-            return b.left >= v.left - 1 && b.right <= v.right + 1 && b.top >= v.top - 1 && b.bottom <= v.bottom + 1 && b.right <= innerWidth; })()""")
-    def to_end():
-        js("(() => { const o = document.getElementById('loose'); o.scrollTop = o.scrollHeight; o.scrollLeft = o.scrollWidth; })()"); settle(0.3)
-    # 上面那排：職位鈕、下線、「沒進房：」固定在左邊，捲沒進房那塊時它們不動、看得到、點得到
-    def fixed_ok():
-        return js("""(() => { const ns = [...document.querySelectorAll('#outfix > *')].filter(n => n.offsetWidth && !n.classList.contains('sep'));
-            return ns.length >= 3 && ns.every(n => { const b = n.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-                return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && t && n.contains(t); }); })()""")
-    # 手機：依目前可見的晶片中線分群
-    ROWS = """(() => { const o = document.getElementById('outside'), v = document.getElementById('loose').getBoundingClientRect();
-        const ns = [...document.querySelectorAll('#outfix > *, #loose .lchip')].filter(n => n.offsetWidth && !n.classList.contains('sep')).map(n => n.getBoundingClientRect())
-            .filter(b => b.bottom > v.top && b.top < v.bottom);
-        const ys = ns.map(b => (b.top + b.bottom) / 2).sort((a, b) => a - b);
-        return ys.filter((y, i) => i === 0 || y - ys[i - 1] > 8).length; })()"""   # 中線相差 8px 以上算另一行
+
+
+# 上面那排人再多，最後新開的也看得到、拖得動
+def spawn(a, b):
+    for i in range(a, b):
+        call("POST", "/api/register", session=f"n{i}", kind="claude", name=f"新開成員{i}")
+        call("POST", "/api/touch", session=f"n{i}")
+    sync()
+def last_chip_ok():
+    return js("""(() => { const c = [...document.querySelectorAll('#loose .lchip')].pop(), o = document.getElementById('loose');
+        const b = c.getBoundingClientRect(), v = o.getBoundingClientRect();
+        return b.left >= v.left - 1 && b.right <= v.right + 1 && b.top >= v.top - 1 && b.bottom <= v.bottom + 1 && b.right <= innerWidth; })()""")
+def to_end():
+    js("(() => { const o = document.getElementById('loose'); o.scrollTop = o.scrollHeight; o.scrollLeft = o.scrollWidth; })()"); settle(0.3)
+# 上面那排：職位鈕、下線、「沒進房：」固定在左邊，捲沒進房那塊時它們不動、看得到、點得到
+def fixed_ok():
+    return js("""(() => { const ns = [...document.querySelectorAll('#outfix > *')].filter(n => n.offsetWidth && !n.classList.contains('sep'));
+        return ns.length >= 3 && ns.every(n => { const b = n.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && t && n.contains(t); }); })()""")
+# 手機：依目前可見的晶片中線分群
+ROWS = """(() => { const o = document.getElementById('outside'), v = document.getElementById('loose').getBoundingClientRect();
+    const ns = [...document.querySelectorAll('#outfix > *, #loose .lchip')].filter(n => n.offsetWidth && !n.classList.contains('sep')).map(n => n.getBoundingClientRect())
+        .filter(b => b.bottom > v.top && b.top < v.bottom);
+    const ys = ns.map(b => (b.top + b.bottom) / 2).sort((a, b) => a - b);
+    return ys.filter((y, i) => i === 0 || y - ys[i - 1] > 8).length; })()"""   # 中線相差 8px 以上算另一行
+
+
+# 用實際位置分行，也點測晶片兩端，避免邊界正確但被遮住。
+# 右上角：「設定」疊在「?」正上方、右緣對齊，沒進房清單讓出這一欄
+def check_corner(label):
+    got = js("""(() => { const r = id => $(id).getBoundingClientRect(), font = id => getComputedStyle($(id)).fontSize,
+        s = r('deskSettings'), h = r('help'), l = r('loose'), t = r('top'), n = r('newRoom');
+        return { right: Math.abs(s.right - h.right) < 1, inside: s.top >= t.top && h.bottom <= t.bottom,
+                 height: s.height === n.height && h.height === n.height, square: h.width === h.height,
+                 font: ['deskSettings', 'help'].every(id => font(id) === font('newRoom')),
+                 top: s.top - t.top, aligned: s.top === n.top, gap: h.top - s.bottom,
+                 clear: Math.min(s.left, h.left) - l.right }; })()""")
+    check(label + "：設定在說明鈕正上方、右緣對齊", got["gap"] >= 0 and got["right"])
+    check(label + "：兩顆鈕在頂列內", got["inside"])
+    check(label + "：設定、說明和開房間同高", got["height"])
+    check(label + "：字級跟開房間相同、說明鈕等寬高", got["font"] and got["square"])
+    check(label + "：設定上緣跟開房間對齊、距頂至少 4px", got["aligned"] and got["top"] >= 4)
+    check(label + "：設定和說明鈕相隔至少 4px", got["gap"] >= 4)
+    check(label + "：右欄離清單含捲軸至少 8px", got["clear"] >= 8)
+
+
+def check_top(count, width):
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+    settle()
+    js("$('loose').scrollTop = 0"); settle()
+    label = f"電腦 {width} 寬 {count} 人"
+    layout = js("""(() => {
+        const rect = n => n.getBoundingClientRect(), mid = b => b.top + b.height / 2;
+        const fixed = [...document.querySelectorAll('#top .title, #newRoom, #hiddenRooms, #fit, #outfix > :not(.sep)')];
+        const boxes = fixed.map(rect), first = boxes[0], list = $('loose'), v = rect(list);
+        const chips = [...list.querySelectorAll('.lchip')].map(rect), rows = [];
+        for (const b of chips) {
+            if (!rows.length || Math.abs(rows.at(-1)[0].top - b.top) > 1) rows.push([]);
+            rows.at(-1).push(b);
+        }
+        const right = v.left + list.clientWidth;
+        return {
+            width: innerWidth,
+            three: rows.filter(([b]) => b.top < v.bottom).length === 3 && rect($('top')).height <= 108,
+            fixed: first.left < 24 && fixed.at(-1).id === 'nameSwitch' &&
+                [...boxes, chips[0]].every((b,i) => Math.abs(mid(b)-mid(first)) < 5 &&
+                    (!i || (b.left >= boxes[i-1].right && b.left - boxes[i-1].right < 30))),
+            aligned: rows.slice(1).every(([b]) => Math.abs(b.left - first.left) < 1),
+            packed: rows.every((row,i) => row.at(-1).right <= right + 1 &&
+                (!i || right - rows[i-1].at(-1).right < row[0].width + 8)),
+        };
+    })()""")
+    check(label + "：頂列正好三行", layout["width"] == width and layout["three"])
+    check(label + "：固定鈕依序排，第一顆緊接全名", layout["fixed"])
+    check(label + "：從第二行起每行左緣對齊房間", layout["aligned"])
+    check(label + "：每行放不下下一顆（含 8px 間距）才換行", layout["packed"])
+    visible = """(() => {
+        const rect = n => n.getBoundingClientRect(), v = rect($('loose'));
+        const hit = n => {
+            const b = rect(n), y = b.top + b.height / 2;
+            return [b.left+2, b.right-2].every(x => n.contains(document.elementFromPoint(x,y)));
+        };
+        const chips = [...document.querySelectorAll('#loose .lchip')].filter(n => {
+            const b = rect(n);
+            // 已經捲到固定首行背後的晶片不在可見範圍。
+            return b.bottom > v.top && b.top < v.bottom && (n.closest('.chip-head') || b.bottom > v.top + 28);
+        });
+        const fixed = [...document.querySelectorAll('#newRoom, #hiddenRooms, #fit, #outfix .gchip, #outfix .tchip, #nameSwitch')];
+        return new Set(chips.map(n => Math.round(rect(n).top))).size === 3 && fixed.every(hit) &&
+            chips.every(n => rect(n).top >= v.top && rect(n).bottom <= v.bottom && hit(n));
+    })()"""
+    check(label + "：頂端晶片完整、固定鈕可點", js(visible))
+    check_corner(label)
+    if width == 1400:
+        shot(f"電腦頂列{count}人")
+    js("$('loose').scrollTop = ($('loose').scrollHeight - $('loose').clientHeight) / 2"); settle()
+    check(label + "：捲到中間晶片完整、固定鈕可點", js(visible))
+    if width == 1400 and count == 300:
+        shot("電腦頂列300人捲到中間")
+    to_end()
+    check(label + "：捲到底看見最後一顆、晶片完整、固定鈕可點", last_chip_ok() and js(visible))
+
+
+count_visible = """(() => { const s = $('stage').getBoundingClientRect();
+    return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
+        return b.right > s.left && b.left < s.right && b.bottom > s.top && b.top < s.bottom; }).length; })()"""
+
+
+@section("頂列", 80)
+def _():
     # 前面留下的對話視窗、工具窄窗會蓋住頂列左邊和房間：先收掉，這段只看頂列
     js("Object.keys(S.wins).forEach(closeWin)")
     for _ in range(3):
         if js("getComputedStyle(document.getElementById('toolpane')).display") == "none":
             break
         key("Escape"); settle(0.4)
-
-    # 用實際位置分行，也點測晶片兩端，避免邊界正確但被遮住。
-    # 右上角：「設定」疊在「?」正上方、右緣對齊，沒進房清單讓出這一欄
-    def check_corner(label):
-        got = js("""(() => { const r = id => $(id).getBoundingClientRect(), font = id => getComputedStyle($(id)).fontSize,
-            s = r('deskSettings'), h = r('help'), l = r('loose'), t = r('top'), n = r('newRoom');
-            return { right: Math.abs(s.right - h.right) < 1, inside: s.top >= t.top && h.bottom <= t.bottom,
-                     height: s.height === n.height && h.height === n.height, square: h.width === h.height,
-                     font: ['deskSettings', 'help'].every(id => font(id) === font('newRoom')),
-                     top: s.top - t.top, aligned: s.top === n.top, gap: h.top - s.bottom,
-                     clear: Math.min(s.left, h.left) - l.right }; })()""")
-        check(label + "：設定在說明鈕正上方、右緣對齊", got["gap"] >= 0 and got["right"])
-        check(label + "：兩顆鈕在頂列內", got["inside"])
-        check(label + "：設定、說明和開房間同高", got["height"])
-        check(label + "：字級跟開房間相同、說明鈕等寬高", got["font"] and got["square"])
-        check(label + "：設定上緣跟開房間對齊、距頂至少 4px", got["aligned"] and got["top"] >= 4)
-        check(label + "：設定和說明鈕相隔至少 4px", got["gap"] >= 4)
-        check(label + "：右欄離清單含捲軸至少 8px", got["clear"] >= 8)
-
-    def check_top(count, width):
-        ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
-        settle()
-        js("$('loose').scrollTop = 0"); settle()
-        label = f"電腦 {width} 寬 {count} 人"
-        layout = js("""(() => {
-            const rect = n => n.getBoundingClientRect(), mid = b => b.top + b.height / 2;
-            const fixed = [...document.querySelectorAll('#top .title, #newRoom, #hiddenRooms, #fit, #outfix > :not(.sep)')];
-            const boxes = fixed.map(rect), first = boxes[0], list = $('loose'), v = rect(list);
-            const chips = [...list.querySelectorAll('.lchip')].map(rect), rows = [];
-            for (const b of chips) {
-                if (!rows.length || Math.abs(rows.at(-1)[0].top - b.top) > 1) rows.push([]);
-                rows.at(-1).push(b);
-            }
-            const right = v.left + list.clientWidth;
-            return {
-                width: innerWidth,
-                three: rows.filter(([b]) => b.top < v.bottom).length === 3 && rect($('top')).height <= 108,
-                fixed: first.left < 24 && fixed.at(-1).id === 'nameSwitch' &&
-                    [...boxes, chips[0]].every((b,i) => Math.abs(mid(b)-mid(first)) < 5 &&
-                        (!i || (b.left >= boxes[i-1].right && b.left - boxes[i-1].right < 30))),
-                aligned: rows.slice(1).every(([b]) => Math.abs(b.left - first.left) < 1),
-                packed: rows.every((row,i) => row.at(-1).right <= right + 1 &&
-                    (!i || right - rows[i-1].at(-1).right < row[0].width + 8)),
-            };
-        })()""")
-        check(label + "：頂列正好三行", layout["width"] == width and layout["three"])
-        check(label + "：固定鈕依序排，第一顆緊接全名", layout["fixed"])
-        check(label + "：從第二行起每行左緣對齊房間", layout["aligned"])
-        check(label + "：每行放不下下一顆（含 8px 間距）才換行", layout["packed"])
-        visible = """(() => {
-            const rect = n => n.getBoundingClientRect(), v = rect($('loose'));
-            const hit = n => {
-                const b = rect(n), y = b.top + b.height / 2;
-                return [b.left+2, b.right-2].every(x => n.contains(document.elementFromPoint(x,y)));
-            };
-            const chips = [...document.querySelectorAll('#loose .lchip')].filter(n => {
-                const b = rect(n);
-                // 已經捲到固定首行背後的晶片不在可見範圍。
-                return b.bottom > v.top && b.top < v.bottom && (n.closest('.chip-head') || b.bottom > v.top + 28);
-            });
-            const fixed = [...document.querySelectorAll('#newRoom, #hiddenRooms, #fit, #outfix .gchip, #outfix .tchip, #nameSwitch')];
-            return new Set(chips.map(n => Math.round(rect(n).top))).size === 3 && fixed.every(hit) &&
-                chips.every(n => rect(n).top >= v.top && rect(n).bottom <= v.bottom && hit(n));
-        })()"""
-        check(label + "：頂端晶片完整、固定鈕可點", js(visible))
-        check_corner(label)
-        if width == 1400:
-            shot(f"電腦頂列{count}人")
-        js("$('loose').scrollTop = ($('loose').scrollHeight - $('loose').clientHeight) / 2"); settle()
-        check(label + "：捲到中間晶片完整、固定鈕可點", js(visible))
-        if width == 1400 and count == 300:
-            shot("電腦頂列300人捲到中間")
-        to_end()
-        check(label + "：捲到底看見最後一顆、晶片完整、固定鈕可點", last_chip_ok() and js(visible))
 
     # 清單只有一行時，頂列要容得下直排的兩顆鈕，畫面也跟著往下讓。
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
@@ -4672,9 +5125,6 @@ try:
     check("全部看得到：房間在頂列底下", goal[2] > js("document.getElementById('top').offsetHeight"))
     drag(center('#outside [data-session="n299"]'), goal[1:]); settle(1.5)
     check("最後一個拖得進房", next(x for x in call("GET", "/api/overview")["agents"] if x["session"] == "n299")["room_id"] == goal[0])
-    count_visible = """(() => { const s = $('stage').getBoundingClientRect();
-        return [...document.querySelectorAll('#svg [data-room]')].filter(n => { const b = n.getBoundingClientRect();
-            return b.right > s.left && b.left < s.right && b.bottom > s.top && b.top < s.bottom; }).length; })()"""
     js("S.view.x = -100000; applyView()")
     check("壞視角：畫面內一間房都沒有", js(count_visible) == 0)
     sync()
@@ -4688,6 +5138,65 @@ try:
     check("電腦：小視窗浮出專屬管道不擋房也不寫入暫時視角", js(float_hits) == 0 and js("store.get('view')") == old_view)
     click(*center('[data-global="m"]')); settle()
     check("電腦：收起專屬管道後房間還在", js(count_visible) > 0 and js("!$('deskFloat')"))
+
+
+centered = """(() => {
+    const rs = [...document.querySelectorAll('#svg [data-room]')].map(n => n.getBoundingClientRect());
+    const l = Math.min(...rs.map(r => r.left)), t = Math.min(...rs.map(r => r.top));
+    const r = Math.max(...rs.map(r => r.right)), b = Math.max(...rs.map(r => r.bottom));
+    const top = $('top').getBoundingClientRect().bottom, bottom = $('bar').getBoundingClientRect().top;
+    return rs.length === rooms().length && l >= 0 && r <= innerWidth && t >= top && b <= bottom &&
+        Math.abs(l + r - innerWidth) < 6 && Math.abs(t + b - top - bottom) < 30 &&
+        Math.max((r-l)/innerWidth, (b-t)/(bottom-top)) > .7;
+})()"""
+
+
+def hold_touch(start, end, photo=None, cancel=False, hold=MAP_HOLD_S):
+    x, y = start
+    def finger(kind, x, y):
+        ws.cdp("Input.dispatchTouchEvent", type=kind, touchPoints=[dict(x=x, y=y)])
+    finger("touchStart", x, y)
+    time.sleep(hold)
+    for i in range(1, 9):
+        finger("touchMove", x+(end[0]-x)*i/8, y+(end[1]-y)*i/8)
+        time.sleep(.03)
+    if photo:
+        shot(photo)
+    ws.cdp("Input.dispatchTouchEvent", type="touchCancel" if cancel else "touchEnd", touchPoints=[])
+    settle()
+
+def has_actions(sel, *labels):
+    words = js(f"document.querySelector({json.dumps(sel)})?.innerText") or ""
+    return all(label in words for label in labels)
+
+def tap_dropdown(button, menu=".menu-pop"):
+    rect = js(f"document.querySelector({json.dumps(button)}).getBoundingClientRect().toJSON()")
+    tap(button)
+    return js(f"""(() => {{
+        const b = {json.dumps(rect)}, m = document.querySelector({json.dumps(menu)})?.getBoundingClientRect();
+        const top = $('top').getBoundingClientRect().bottom, bar = $('bar').getBoundingClientRect();
+        const bottom = bar.height ? bar.top : innerHeight;
+        return m && m.height > 0 && m.top >= top && m.bottom <= bottom && m.left >= 0 && m.right <= innerWidth
+            && m.left < b.right && m.right > b.left
+            && (m.top >= b.bottom && m.top - b.bottom <= 8 || m.bottom <= b.top && b.top - m.bottom <= 8);
+    }})()""")
+
+
+@section("手機首頁", 150, slow=True)
+def _():
+    helper()
+    spawn(0, 300)
+    for sid in ("m", "r"):
+        call("POST", "/api/desk", session=sid)
+    kit = call("POST", "/api/tools", name="測試儀表板", category="dashboard", url=BASE + "/")
+    call("POST", "/api/register", session="hid-x", kind="codex", name="藏工")
+    call("POST", "/api/register", session="a5", kind="codex", name="閒人")
+    call("POST", "/api/off", session="a5", on=1)
+    for title, status in (("網站改版", "doing"), ("季報", "blocked"), ("還沒想好放哪的事", "todo")):
+        call("POST", "/api/plan", title=title, status=status, rooms=[r1])
+    sync()
+    desk = call("POST", "/api/desk", session="r")["room_id"]
+    call("POST", f"/api/rooms/{desk}/post", text="這件我先看一下", **{"as": "r"}); sync()     # 職位鈕旁有一個未讀泡泡
     # 手機首頁（含 300 個沒進房的對話）：點清單進房，底下的輸入列跟著房間走。
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True); settle(1)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
@@ -4699,15 +5208,6 @@ try:
     js("$('toast').style.display = 'none'")
     mobile_room = f'[data-chat="{r1}"]'
     check("手機：首頁收起左欄", not visible("#quota"))
-    centered = """(() => {
-        const rs = [...document.querySelectorAll('#svg [data-room]')].map(n => n.getBoundingClientRect());
-        const l = Math.min(...rs.map(r => r.left)), t = Math.min(...rs.map(r => r.top));
-        const r = Math.max(...rs.map(r => r.right)), b = Math.max(...rs.map(r => r.bottom));
-        const top = $('top').getBoundingClientRect().bottom, bottom = $('bar').getBoundingClientRect().top;
-        return rs.length === rooms().length && l >= 0 && r <= innerWidth && t >= top && b <= bottom &&
-            Math.abs(l + r - innerWidth) < 6 && Math.abs(t + b - top - bottom) < 30 &&
-            Math.max((r-l)/innerWidth, (b-t)/(bottom-top)) > .7;
-    })()"""
     check("手機：預設地圖，收起清單和工具小球", visible("#stage") and not visible("#mobileRooms, #tooldock, #toolpane"))
     check("手機：進入地圖時全部房間置中", js(centered))
     shot("手機首頁")
@@ -4729,39 +5229,10 @@ try:
     check("手機：單指從房間平移地圖", abs(js("S.view.x") - view["x"] - 32) < 2 and abs(js("S.view.y") - view["y"] + 40) < 2)
     tap("#fit"); tap("#fit")
     check("手機：平移縮放後再切回會重新置中", js(centered))
-    def hold_touch(start, end, photo=None, cancel=False, hold=MAP_HOLD_S):
-        x, y = start
-        def finger(kind, x, y):
-            ws.cdp("Input.dispatchTouchEvent", type=kind, touchPoints=[dict(x=x, y=y)])
-        finger("touchStart", x, y)
-        time.sleep(hold)
-        for i in range(1, 9):
-            finger("touchMove", x+(end[0]-x)*i/8, y+(end[1]-y)*i/8)
-            time.sleep(.03)
-        if photo:
-            shot(photo)
-        ws.cdp("Input.dispatchTouchEvent", type="touchCancel" if cancel else "touchEnd", touchPoints=[])
-        settle()
-
-    def has_actions(sel, *labels):
-        words = js(f"document.querySelector({json.dumps(sel)})?.innerText") or ""
-        return all(label in words for label in labels)
-
-    def tap_dropdown(button, menu=".menu-pop"):
-        rect = js(f"document.querySelector({json.dumps(button)}).getBoundingClientRect().toJSON()")
-        tap(button)
-        return js(f"""(() => {{
-            const b = {json.dumps(rect)}, m = document.querySelector({json.dumps(menu)})?.getBoundingClientRect();
-            const top = $('top').getBoundingClientRect().bottom, bar = $('bar').getBoundingClientRect();
-            const bottom = bar.height ? bar.top : innerHeight;
-            return m && m.height > 0 && m.top >= top && m.bottom <= bottom && m.left >= 0 && m.right <= innerWidth
-                && m.left < b.right && m.right > b.left
-                && (m.top >= b.bottom && m.top - b.bottom <= 8 || m.bottom <= b.top && b.top - m.bottom <= 8);
-        }})()""")
-
-    if visible(".bubble.fixed .x"):
+    unread = visible(".bubble.fixed .x")
+    if unread:
         tap(".bubble.fixed .x")
-        check("手機：能收起職位的未讀泡泡", not visible(".bubble.fixed .x"))
+    check("手機：能收起職位的未讀泡泡", unread and not visible(".bubble.fixed .x"))
     # 固定相機與兩個測試房的位置，其餘操作都送瀏覽器多點觸控。
     src, dst = [call("POST", "/api/rooms", name=n)["room_id"] for n in ("行動版設計", "驗收")]
     for rid, y in [(src, 0), (dst, 340)]:
@@ -5154,7 +5625,10 @@ try:
     tap(".me-close")
     tap("#mobileMenu")
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
-    fake.terminate()
+
+
+@section("橫拿", 2)
+def _():
     # 橫拿的手機（寬 860、高 400、觸控）也是手機版
     ws.cdp("Emulation.setDeviceMetricsOverride", width=860, height=400, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setEmitTouchEventsForMouse", enabled=True)
@@ -5168,6 +5642,11 @@ try:
     check("電腦：Enter 照舊送出", (js("document.getElementById('input').focus(); document.getElementById('input').value = 'x'; 1"), key("Enter"), settle(0.5),
           js("document.getElementById('input').value") == "")[-1])
 
+
+@section("網路入口", 49, slow=True)
+def _():
+    spawn(0, 1)
+    mobile_room = f'[data-chat="{r1}"]'
     # 從網路入口（要鑰匙）打開：每 2.5 秒的更新都拿到 401，問鑰匙的視窗只能有一個，不能一層層疊上來蓋住貼好的那層
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
@@ -5225,7 +5704,7 @@ try:
             return fetchPage(url, opts);
         };
     })()""")
-    answer("  " + good[:20] + " " + good[20:] + "\n"); time.sleep(4)
+    answer("  " + good[:20] + " " + good[20:] + "\n"); until(dialogs + " === 0 && !!(S.ov && S.ov.rooms.length)", 6)
     check("貼上時夾到空白也收：視窗關掉、讀得到房間", js(dialogs) == 0 and js("!!(S.ov && S.ov.rooms.length)"))
     shot("網路入口貼好鑰匙")
     check("手機：遠端首頁房間置中", js(centered))
@@ -5256,8 +5735,7 @@ try:
     check("手機：點附檔、選檔案會叫選檔器", js("__picked"))
     doc = ws.cdp("DOM.getDocument")["root"]["nodeId"]
     node = ws.cdp("DOM.querySelector", nodeId=doc, selector="#filepick")["nodeId"]
-    png = glob.glob(OUT + "-*-手機首頁.png")[0]
-    second = glob.glob(OUT + "-*-手機輸入區.png")[0]
+    png, second = shot("要傳的第一張"), shot("要傳的第二張")
     ws.cdp("DOM.setFileInputFiles", nodeId=node, files=[png, second]); settle(0.5)
     check("手機：迴紋針一次選兩個檔案", js("S.attach.map(a => a.name)") == [os.path.basename(f) for f in (png, second)]
           and js("document.querySelectorAll('#attach .chip').length") == 2)
@@ -5320,15 +5798,31 @@ try:
     polled_room = f"S.ov.rooms.some(r => r.room_id === {json.dumps(polled)})"
     until(polled_room)
     check("事件串流斷線後以輪詢更新總覽", js(polled_room))
-    for mobile_, width, height in ((True, 412, 860), (False, 1400, 900)):
-        ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=mobile_)
-        ws.cdp("Emulation.setTouchEmulationEnabled", enabled=mobile_, maxTouchPoints=5 if mobile_ else 1); settle(0.8)
-        check_link(mobile_, r1)
-        check_gateway_page(mobile_)
-    for _mobile in (False, True):
-        ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if _mobile else 1400, height=860 if _mobile else 900, deviceScaleFactor=1, mobile=_mobile)
-        ws.cdp("Emulation.setTouchEmulationEnabled", enabled=_mobile, maxTouchPoints=5 if _mobile else 1); settle(0.8)
-        check_download(_mobile, "鑰匙入口")
+
+
+@section("斷線（電腦）", 27, slow=True)
+def _():
+    device(False)
+    check_link(False, r1)
+    check_gateway_page(False)
+
+
+@section("斷線（手機）", 26, slow=True)
+def _():
+    device(True)
+    check_link(True, r1)
+    check_gateway_page(True)
+
+
+@section("下載（鑰匙）", 10)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_download(mobile, "鑰匙入口")
+
+
+@section("名字與複製", 43)
+def _():
     # 標題列的名字可點：放最後、開自己的房，不動到前面幾段的房間和成員
     for sid, name in (("na", "點名甲"), ("nb", "點名乙"), ("nc", "點名丙丁戊己")):
         call("POST", "/api/register", session=sid, kind="claude", name=name)
@@ -5352,10 +5846,141 @@ try:
         check_name_tap(_mobile, name_room)
     check_copy_msg(name_room, "nc")
     check_apk(name_room)
-    shot("結束")
-finally:
-    chrome.terminate(); core.terminate()
-    if globals().get("fake") is not None and fake.poll() is None:
-        fake.terminate()          # 中途出錯也要收掉假小幫手，不然它佔著埠，下一輪整段跟著失敗
 
-sys.exit(tally.finish())
+
+def run(name):
+    """跑一段，回傳 (秒數, 對不上或出錯的原因)。一段出錯不擋其他段。"""
+    expected, body = SECTIONS[name]
+    done.clear()
+    began, lost, wrong = time.monotonic(), awake.lost, ""
+    try:
+        fresh(name)
+        body()
+    except Exception as error:
+        if tally.stopped:                             # 外面叫停：不是這一段的錯，整支收掉
+            raise
+        traceback.print_exc(file=sys.stdout)
+        wrong = f"「{name}」中途出錯（跑了 {len(done)}／{expected} 項）：{type(error).__name__}: {str(error)[:200]}"
+    else:
+        if len(done) != expected:
+            wrong = f"「{name}」跑了 {len(done)} 項，預計 {expected} 項：加減檢查就改它的 @section"
+    took = time.monotonic() - began
+    frozen = awake.lost - lost
+    print(f"── {name}：{len(done)} 項，{took:.1f} 秒" + (f"（電腦凍住 {frozen:.0f} 秒）" if frozen >= 1 else ""), flush=True)
+    return took, wrong
+
+
+def work(names, share):
+    """分組跑的其中一組：從共用的清單領一段、跑完把結果寫成檔，再領下一段。"""
+    for name in names:
+        try:
+            os.close(os.open(os.path.join(share, name + ".taken"), os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            continue
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            took, wrong = run(name)
+        with open(os.path.join(share, name + ".tmp"), "w", encoding="utf-8") as fh:
+            json.dump({"done": done, "wrong": wrong, "took": took, "text": text.getvalue()}, fh, ensure_ascii=False)
+        os.replace(fh.name, os.path.join(share, name + ".json"))
+
+
+def split(names, jobs):
+    """開幾組同時跑，每組是這支腳本自己、自己的埠、核心和 Chrome；誰有空誰領下一段。"""
+    for k in range(jobs):
+        tally.require_free(*(port + 10 * k for port in (PORT, REMOTE, HELPER, DEBUG)))
+    share = os.path.join(home, "share")
+    os.mkdir(share)
+    logs = [open(os.path.join(share, f"{k}.log"), "w+", encoding="utf-8") for k in range(jobs)]
+    teams = [tally.spawn([sys.executable, os.path.abspath(__file__), "--share", share, "--only", ",".join(names)],
+                         env=dict(os.environ, UI_CHECK_PORT=str(PORT + 10 * k), PYTHONIOENCODING="utf-8"), stdout=log, stderr=subprocess.STDOUT)
+             for k, log in enumerate(logs)]
+    left = list(names)
+    while left:
+        alive = any(team.poll() is None for team in teams)
+        for name in [n for n in left if os.path.exists(os.path.join(share, n + ".json"))]:
+            left.remove(name)
+            with open(os.path.join(share, name + ".json"), encoding="utf-8") as fh:
+                got = json.load(fh)
+            print(got["text"], end="", flush=True)
+            for item, ok in got["done"]:
+                tally.add(item, ok)
+            if got["wrong"]:
+                tally.wrong.append(got["wrong"])
+        if not alive:
+            break
+        time.sleep(0.1)
+    if left:
+        tally.wrong.append("沒跑到：" + "、".join(left))
+    for k, (team, log) in enumerate(zip(teams, logs)):
+        code = team.wait()
+        log.seek(0)
+        text = log.read()
+        if code or text.strip():
+            print(f"第 {k + 1} 組（結束碼 {code}）：\n{text}")
+
+
+def free_mb():
+    try:
+        with open("/proc/meminfo") as fh:
+            return next(int(line.split()[1]) // 1024 for line in fh if line.startswith("MemAvailable"))
+    except (OSError, StopIteration):
+        return None                                   # macOS 沒有 /proc：只看 CPU
+
+
+def default_jobs():
+    jobs, free = max(1, min(JOBS, (os.cpu_count() or 2) // 2)), free_mb()
+    return jobs if free is None else max(1, min(jobs, (free - 1000) // TEAM_MB))      # 留 1 GB 給別的程式
+
+
+def main():
+    global home, throwaway, OUT
+    parse = argparse.ArgumentParser(description="介面的互動檢查")
+    parse.add_argument("--only", default="", help="只跑名字裡有這些字的段，用逗號分開")
+    parse.add_argument("--list", action="store_true", help="列出所有段名和項數")
+    parse.add_argument("-j", "--jobs", type=int, default=0, help="分幾組同時跑（預設看 CPU 和記憶體，最多 %d 組）" % JOBS)
+    parse.add_argument("--share", help=argparse.SUPPRESS)
+    args = parse.parse_args()
+    if args.list:
+        print("\n".join(f"{name}（{expected} 項）" for name, (expected, _) in SECTIONS.items()))
+        tally.finished = True
+        return 0
+    wanted = [w.strip() for w in args.only.split(",") if w.strip()]
+    if args.share:
+        names = wanted
+    else:
+        lost = [w for w in wanted if not any(w in name for name in SECTIONS)]
+        if lost:
+            tally.error = "沒有這個段：" + "、".join(lost) + "（--list 看段名）"
+            sys.exit(tally.error)
+        names = [name for name in SECTIONS if not wanted or any(w in name for w in wanted)]
+    tally.expected = sum(SECTIONS[name][0] for name in names)
+    if not args.share:
+        tally.queue()
+    home = tempfile.mkdtemp(prefix="rooms-ui-", dir=args.share and os.path.dirname(args.share))
+    OUT = os.path.join(home, "shot")
+    jobs = 1 if args.share else min(args.jobs or default_jobs(), len(names))
+    if not args.share:
+        print(f"暫存資料與截圖：{home}\n{len(names)} 段、{tally.expected} 項，{f'分 {jobs} 組同時跑' if jobs > 1 else '一段一段跑'}", flush=True)
+    if jobs > 1:
+        # 久的先跑，最後才不會剩一段長的在等
+        split(sorted(names, key=lambda n: (n not in SLOW, -SECTIONS[n][0])), jobs)
+        return tally.finish()
+    tally.require_free(PORT, REMOTE, HELPER, DEBUG)
+    throwaway = env["ROOMS_DATA"] = scratch()
+    tally.folders.append(throwaway)
+    start_core()
+    start_chrome()
+    if args.share:
+        work(names, args.share)
+        tally.finished = True
+        return 0
+    for name in names:
+        wrong = run(name)[1]
+        if wrong:
+            tally.wrong.append(wrong)
+    return tally.finish()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

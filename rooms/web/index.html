@@ -3377,9 +3377,13 @@ function quoteEl(q) {
   return el("div", { class: "quoted" + (q.found ? " found" : "") }, el("b", { text: mark }), document.createTextNode(`　「${q.text}」`));
 }
 // 標題列的名字（發言人、叫醒名單）可點；使用者自己、已經不在的成員維持純文字
+// 按住超過半秒才放開不算點：長按是選字或捲動時停住，不靠各家瀏覽器自己擋掉後面那個 click
+const NAME_TAP_MS = 500;
 function nameEl(tag, sid, text) {
   if (sid === S.ov.user.id || !agentBy(sid)) return el(tag, { text });
-  return el(tag, { class: "mname", role: "button", "data-who": sid, text, on: { click: ev => tapName(sid, ev) } });
+  let down = Infinity;                           // 沒有按下就來的 click（鍵盤、輔助工具）照開
+  return el(tag, { class: "mname", role: "button", "data-who": sid, text, on: { pointerdown: ev => { down = ev.timeStamp; },
+    click: ev => { const held = ev.timeStamp - down; down = Infinity; if (!(held > NAME_TAP_MS)) tapName(sid, ev); } } });
 }
 // 一般成員開跟地圖上點它同一個選單；全域職位跟職位鈕的「對話」一樣直接開私訊
 function tapName(sid, ev) {
