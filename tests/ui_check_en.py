@@ -13,7 +13,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "adapters", "codex_cli")]
 from cli_bridge import WS  # noqa: E402
 from ui_tally import Tally  # noqa: E402
 
-EXPECTED = 57
+EXPECTED = 61
 tally = Tally(EXPECTED)
 
 tally.queue()
@@ -155,11 +155,21 @@ def walk(device):
             ("設定", "openSettings()"), ("隱藏的房間", "$('hiddenRooms').click()"), ("行程", "mePanel('cal')"),
             ("看板", "store.set('todoLayer','board'); mePanel('todo')"), ("記事本", "store.set('todoLayer','note'); mePanel('todo')"),
             ("成員選單", f"dotMenu(agentBy('s-writer'), S.ov.rooms.find(r => r.room_id === '{room}'), 300, 200)"),
-            ("開房間", "$('newRoom').click()"), ("加工具", "toolForm()"), ("加帳號", "accountForm()"), ("導覽目錄", "$('help').click()")):
+            ("開房間", "$('newRoom').click()"), ("加工具", "toolForm()"), ("加帳號", "accountForm()"), ("導覽目錄", "helpPanel()")):
         js("(() => { " + open_it + " })()")
         time.sleep(0.7)
         look(device + name)
         close_layers()
+    js("tourStart(TOUR_TOPICS)")
+    until("!!document.querySelector('.driver-popover-next-btn')", 10)
+    total, left, cut, at = js("tourSteps(TOUR_TOPICS).length"), set(), set(), 0
+    while js("!!document.querySelector('.driver-popover')") and at < total:
+        at += 1
+        left.update(js(LEFT)); cut.update(js(CUT))
+        js("document.querySelector('.driver-popover-next-btn').click()")
+        until("!document.querySelector('.driver-popover') || document.querySelector('.driver-popover-progress-text').textContent !== '" + f"{at} / {total}'", 3)
+    check(f"{device}導覽：{total} 步都沒有漏翻的字", at == total and not left, sorted(left)[:12])
+    check(f"{device}導覽：按鈕的字放得下", not cut, sorted(cut)[:12])
 
 
 try:

@@ -803,12 +803,25 @@ def check_app():
         check("App：再按取消綁定", not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat"))
         tap("#appPanel #installApp")
         check("App：按安裝叫出瀏覽器的安裝視窗，面板關掉", js("__installed") == 1 and not visible("#appPanel"))
+    # 設定裡也找得到通知：寫著這台開著沒有，按了到同一個開關
+    if visible("#quota"):
+        tap("#mobileMenu")
+    tap("#mobileSettings")
+    check("設定有「通知」一行，寫這台裝置開著沒有", "這台裝置：關" in (js("document.querySelector('.mobilePanel [data-notifyset]')?.textContent") or ""))
+    shot("手機設定的通知")
+    if visible("[data-notifyset] button"):
+        tap("[data-notifyset] button"); until("!!document.querySelector('#appPanel #pushOn')")
+    check("設定的「通知」按了直接到通知開關，設定面板收掉", visible("#appPanel #pushOn") and js("document.querySelectorAll('.mobilePanel').length") == 1)
+    back()
+    check("從設定跳過去的面板，返回就關掉", not visible(".mobilePanel"))
     insecure = f"http://rooms-http.test:{PORT}/"
     ws.cdp("Page.navigate", url=insecure); wait_load()
     tap("#mobileMenu")
     check("http：不是安全來源，沒有 service worker 也沒有 App 卡", js("isSecureContext") is False
           and js("!('serviceWorker' in navigator)") and visible("#quota") and not js("!!document.getElementById('appCard')"))
     shot("手機 http 沒有 App 選項")
+    tap("#mobileMenu"); tap("#mobileSettings")
+    check("http：設定的「通知」說明要用 https 或 localhost，沒有按鈕", "https" in (js("document.querySelector('[data-notifyset]')?.textContent") or "") and not visible("[data-notifyset] button"))
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride")
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
@@ -1576,7 +1589,8 @@ def check_context_panel(mobile):
     """設定面板已經打開：成員上下文那段在畫面內、能存到核心；按鈕列那項只有手機有。"""
     device = "手機" if mobile else "電腦"
     box = ".mobilePanel"
-    check(f"{device}：設定面板有成員上下文（怎麼算、固定分母、提醒門檻、儲存）且都在畫面內",
+    js(f"document.querySelector('{box} [data-ctxsave]').scrollIntoView({{block: 'nearest'}})"); settle()   # 面板比手機畫面長：捲到這一段
+    check(f"{device}：設定面板有成員上下文（怎麼算、固定分母、提醒門檻、儲存），捲過去一次看得到整段",
           visible(f"{box} [data-ctxmode=auto]") and visible(f"{box} [data-ctxwarn]") and visible(f"{box} [data-ctxsave]")
           and not visible(f"{box} [data-ctxwindow]")
           and js("""[...document.querySelectorAll('.mobilePanel [data-ctxmode], .mobilePanel [data-ctxwarn], .mobilePanel [data-ctxsave]')]
@@ -1713,6 +1727,7 @@ def check_mobile_controls():
         check("手機：設定有職位按鈕列（預設完整）和成員上下文", visible('[data-bar="full"][aria-pressed="true"]')
               and not visible(".mobilePanel #mobileTools"))
         check_context_panel(True)
+        js("document.querySelector('.mobilePanel').scrollTop = 0")
         tap('[data-bar="compact"]')
         back()
         check("手機：返回關設定", not visible(".mobilePanel") and visible("#mobileSettings"))
@@ -3399,7 +3414,134 @@ def check_desk(mobile):
         check("手機：收起虛線房還原擠滿時的視角", js(snapshot) == packed)
 
 
-@section("App", 9)
+def tour_fixture():
+    """導覽會標到的東西各備一份：待處理、下線的人、雲端成員、接到房間的工具、私訊紅點、兩間以上的房。"""
+    call("POST", "/api/desk", session="m")
+    for sid, name in (("tl", "導覽主持"), ("tw", "導覽成員"), ("tx", "導覽下線")):
+        call("POST", "/api/register", session=sid, kind="claude", name=name)
+    room = call("POST", "/api/rooms", name="導覽房", owner="tl")["room_id"]
+    cloud = call("POST", "/api/rooms", name="雲端房")["room_id"]
+    for sid in ("tl", "tw", "tx"):
+        call("POST", "/api/move", session=sid, room_id=room, **{"as": sid})
+    call("POST", "/api/register", session="tc", kind="dots", name="雲端導覽", platform="ChatGPT")
+    call("POST", "/api/move", session="tc", room_id=cloud, **{"as": "tc"})
+    call("POST", "/api/off", session="tx", on=1)
+    call("POST", "/api/register", session="tz", kind="claude", name="還沒進房"); call("POST", "/api/touch", session="tz")
+    tool = call("POST", "/api/tools", name="導覽工具", category="dashboard", url=BASE + "/")["id"]
+    call("POST", "/api/tools/link", id=tool, room_id=room)
+    call("POST", f"/api/rooms/{room}/post", text="第一則")
+    call("POST", f"/api/rooms/{room}/post", text="@user 這裡等你回", **{"as": "tw"})
+    dm = call("POST", "/api/dm", session="tw")["room_id"]
+    call("POST", f"/api/rooms/{dm}/post", text="好了嗎")
+    call("POST", "/api/ack", session="tw", room_id=dm, seq=call("GET", f"/api/rooms/{dm}/history")[-1]["seq"])
+    call("POST", "/api/dm/answer", session="tw", text="好了")
+    call("POST", "/api/plan", title="導覽卡", rooms=[room], status="doing")
+    return room
+
+
+# 這一頁的本機小幫手資料用固定的，不看這台電腦真的帳號和 key
+TOUR_LOCAL = """(() => {
+    const clip = { on: true, why: '' };
+    window.fetch = (f => (url, o) => String(url).includes('/local/clipboard/sync') ? Promise.resolve(new Response(JSON.stringify(clip))) : f(url, o))(window.fetch);
+    window.toolPageUrl = async () => location.origin + '/';
+    refreshLocal = refreshAccounts = refreshKeys = refreshToolStatus = async () => {};
+    S.local = { acc: true, jl: true, open: true, window_accounts: {} };
+    S.accounts = [{ name: 'claude', kind: 'claude', home: '/h', warn: 80, running: 0, usage: { five_hours: { used: 20 }, week: { used: 30 } } }];
+    S.keys = { configured: true, checked: true, active: 'key1', keys: [{ name: 'key1', tail: 'abc' }], targets: [], pending: [], scan: {} };
+    S.badges = { tw: 2 };
+    S.loose = [{ id: 'x1', title: '記憶過期了', reason: '三週沒用到', subject: {}, evidence: [] }];
+    S.dirty = true; render(); drawQuota();
+})()"""
+
+
+def check_tour(mobile, room):
+    """「？」的導覽從頭走到尾：每一步要框的元件都在、看得到、在畫面裡，說明框也整個在畫面裡；結束後畫面還原。"""
+    device = "手機" if mobile else "電腦"
+    if mobile:
+        js("localStorage.setItem('rooms.key', JSON.stringify('tour-test-key'))")
+    js("localStorage.setItem('rooms.seen', '{}')")
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    call("POST", f"/api/rooms/{room}/post", text="剛到的新訊息", **{"as": "tl"})      # 打開頁面之後才有的才冒泡泡
+    js(TOUR_LOCAL); sync()
+    state = "JSON.stringify([S.sel, S.mode, [...S.multi], Object.keys(S.wins), S.layers.map(l => l.id), document.body.className, mobilePage, $('input').value, S.view])"
+    js("S.view.x += 7; applyView()"); settle()       # 自己移過地圖：不然手機停在「全部」時，頂列高度一變就會自動重擺
+    before = js(state)
+    press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
+    press("#mobileHelp" if mobile else "#help")
+    listed = js("[...document.querySelectorAll('#helpPanel [data-topic]')].filter(n => n.offsetHeight).length")
+    check(device + "「？」：打開的是主題清單和完整介紹", visible("#helpPanel #tourAll") and listed == js("TOUR_TOPICS.filter(t => tourSteps([t]).length).length"))
+    shot(device + "導覽：主題清單")
+    total = js("tourSteps(TOUR_TOPICS).length")
+    js("document.getElementById('tourAll').click()")
+    until("!!document.querySelector('.driver-popover-next-btn')", 10)
+    bad, seen = [], []
+    while js("!!document.querySelector('.driver-popover')") and len(seen) < total + 2:
+        look = lambda: json.loads(js("""JSON.stringify((() => {
+            const list = tourSteps(TOUR_TOPICS), at = parseInt(document.querySelector('.driver-popover-progress-text').textContent) - 1, s = list[at];
+            const n = document.querySelector('.driver-active-element:not(#driver-dummy-element)'), p = document.querySelector('.driver-popover').getBoundingClientRect();
+            const inside = r => r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+            const why = [];
+            if (document.querySelector('.driver-popover-title').textContent !== s.title) why.push('標題對不上');
+            if (!inside(p)) why.push('說明框超出畫面');
+            if (![...document.querySelectorAll('.driver-popover-footer button')].every(b => inside(b.getBoundingClientRect()))) why.push('按鈕超出畫面');
+            const title = document.querySelector('.driver-popover-title').getBoundingClientRect();
+            if (s.sel) {
+                if (!n) why.push('沒有框到元件');
+                else {
+                    const r = n.getBoundingClientRect();
+                    if (!r.width || !r.height || getComputedStyle(n).visibility === 'hidden') why.push('元件看不見');
+                    if (!inside(r)) why.push('元件超出畫面 ' + [r.left, r.top, r.right, r.bottom].map(Math.round));
+                    for (let q = n.parentElement; q && q !== document.body; q = q.parentElement) {      // 捲動區裡被捲掉的不算看得到
+                        const b = q.getBoundingClientRect();
+                        if (getComputedStyle(q).overflowY !== 'visible' && b.height && (r.bottom <= b.top + 4 || r.top >= b.bottom - 4)) why.push('元件捲在外面');
+                    }
+                    const covered = Math.max(0, Math.min(r.right, p.right) - Math.max(r.left, p.left)) * Math.max(0, Math.min(r.bottom, p.bottom) - Math.max(r.top, p.top));
+                    if (covered > r.width * r.height * .7) why.push('元件被說明框蓋住');
+                }
+            } else if (n) why.push('不該有框');
+            return { title: s.title, topic: s.topic, why, box: n ? n.id || n.className.baseVal || n.className || n.tagName : '' };
+        })())"""))
+        got, late = look(), awake.now + 3
+        while got["why"] and awake.now < late:            # 內容還在載入時框會跟著挪，等它停下來
+            time.sleep(0.2); got = look()
+        seen.append(got["title"])
+        if got["why"]:
+            bad.append(f"{got['topic']}／{got['title']}：{'、'.join(got['why'])}")
+            print("   ", bad[-1], got["box"]); shot(device + "導覽有問題-" + str(len(seen)))
+        elif os.environ.get("TOUR_SHOTS"):
+            shot(f"{device}導覽-{len(seen):02d}-{got['title'].replace('/', '')[:16]}")
+        elif mobile and got["title"] in ("附檔", "開通知", "維修與常駐：兩個職位鈕"):
+            shot("手機導覽：" + got["title"].split("：")[0])
+        was = js("document.querySelector('.driver-popover-progress-text').textContent")
+        press(".driver-popover-next-btn")
+        until(f"(document.querySelector('.driver-popover-progress-text') || {{}}).textContent !== {json.dumps(was)}", 3)
+    check(device + f"導覽：{total} 步都走到，每一步框的元件都在、看得到、在畫面內", len(seen) == total and not bad)
+    settle()
+    after = js(state)
+    check(device + "導覽：走完還原選取、視窗、面板、視角和打到一半的字", after == before)
+    if after != before:
+        print("   ", before, "\n   ", after)
+    # 一個主題：上一步、結束
+    press("#mobileHelp" if mobile else "#help")
+    js("document.querySelector('#helpPanel [data-topic=\"settings\"]').click()")
+    until("!!document.querySelector('.driver-popover-next-btn')", 5)
+    progress = "document.querySelector('.driver-popover-progress-text')?.textContent.split(' / ')[0]"
+    press(".driver-popover-next-btn"); until(progress + " === '2'", 3)
+    check(device + "導覽：通知那一步帶到通知開關", js("document.querySelector('.driver-active-element')?.dataset.line") == "notify" and visible("#appPanel #pushOn"))
+    press(".driver-popover-prev-btn"); until(progress + " === '1'", 3)
+    check(device + "導覽：可以上一步", js(progress) == "1" and js("document.querySelector('.driver-active-element')?.id") == "appCard")
+    press(".tour-end"); settle()
+    check(device + "導覽：「結束」收掉並還原", not js("tourActive()") and js(state) == before)
+    if mobile:
+        tap("#mobileHelp"); tap("#mobileHelp")
+        check("手機「？」：再按一次收起主題清單", not visible("#helpPanel"))
+        tap("#mobileHelp"); js("document.querySelector('#helpPanel [data-topic=\"view\"]').click()")
+        until("!!document.querySelector('.driver-popover-next-btn')", 5)
+        back()
+        check("手機導覽：手機的返回鍵收掉導覽", not js("tourActive()") and js(state) == before)
+
+
+@section("App", 13)
 def _():
     check_app()
 
@@ -5018,7 +5160,19 @@ def goto(n):                                   # 從第 1 步走到第 n 步
 
 
 def topic_text(tid):
-    return js(f"TOUR_TOPICS.find(t => t.id === '{tid}').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+    return js(f"tourSteps([TOUR_TOPICS.find(t => t.id === '{tid}')]).map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+
+
+@section("導覽：手機走一趟", 8, slow=True)
+def _():
+    device(True)
+    check_tour(True, tour_fixture())
+
+
+@section("導覽：電腦走一趟", 6, slow=True)
+def _():
+    device(False)
+    check_tour(False, tour_fixture())
 
 
 @section("導覽：完整介紹", 18, slow=True)
@@ -5030,9 +5184,9 @@ def _():
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
     ws.cdp("Network.enable")
     js("window.addEventListener('error', e => { window.__err = e.message; })")
-    TOTAL = js("TOUR_TOPICS.reduce((n, t) => n + t.steps.length, 0)")
+    TOTAL = js("tourSteps(TOUR_TOPICS).length")
     TOPICS = js("TOUR_TOPICS.map(t => t.name)")
-    check("導覽有 17 個主題、每個至少一步", len(TOPICS) == 17 and js("TOUR_TOPICS.every(t => t.steps.length > 0)"))
+    check("導覽有 17 個主題、每個至少一步", len(TOPICS) == 17 and js("TOUR_TOPICS.every(t => tourSteps([t]).length > 0)"))
     ws.cdp("Network.setBlockedURLs", urls=["*cdnjs.cloudflare.com*"])          # 離線：載不到 driver.js 時改用頁面裡的對話框
     js("document.getElementById('help').click()"); settle(0.4)
     check("按「?」打開如何使用，還沒開始導覽", js("document.getElementById('helpPanel') !== null && document.getElementById('helpPanel').querySelector('h3').textContent") == "如何使用"
@@ -5069,7 +5223,7 @@ def _():
         if n > TOTAL + 2:
             break
     check("完整介紹：一步不少走完，最後一顆鈕是「完成」", n == TOTAL and len(seen_titles) == TOTAL)
-    check("完整介紹：每個主題的每一步都出現過", seen_titles == js("TOUR_TOPICS.flatMap(t => t.steps.map(s => s.title))"))
+    check("完整介紹：每個主題的每一步都出現過", seen_titles == js("tourSteps(TOUR_TOPICS).map(s => s.title)"))
     click(*center('.driver-popover-next-btn')); settle(0.5)
     check("按「完成」收掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
     js("document.getElementById('help').click()"); settle(0.3)
@@ -5084,11 +5238,13 @@ def _():
     check("導覽中按 × 關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.getElementById('tourAll').click()"); tour_wait(); settle(0.3)
-    click(700, 450); settle(0.6)
+    click(*json.loads(js("""(() => { const out = (x, y) => [...document.querySelectorAll('.driver-active-element, .driver-popover')].every(n => {
+        const r = n.getBoundingClientRect(); return x < r.left - 20 || x > r.right + 20 || y < r.top - 20 || y > r.bottom + 20; });
+        return JSON.stringify([[700, 450], [200, 800], [1200, 800], [1200, 200]].find(p => out(...p))); })()"""))); settle(0.6)
     check("導覽中點旁邊關掉", not js("!!document.querySelector('.driver-popover')") and js("tourActive()") is False)
 
 
-@section("導覽：各主題", 40, slow=True)
+@section("導覽：各主題", 41, slow=True)
 def _():
     helper()
     call("POST", "/api/register", session="a5", kind="codex", name="閒人")
@@ -5096,7 +5252,7 @@ def _():
     # 單一主題：說話，標出底下的「送到」
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.querySelector('#helpPanel [data-topic=\"talk\"]').click()"); tour_wait(); settle(0.6)
-    nt = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
+    nt = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'talk')]).length")
     check("主題「說話」：進度只算這個主題", tour_prog().strip() == f"1 / {nt}")
     check("標出「送到」", js("document.querySelector('#target').classList.contains('driver-active-element')"))
     shot("導覽：送到")
@@ -5104,7 +5260,7 @@ def _():
     # 單一主題：本機小幫手，有圖
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.querySelector('#helpPanel [data-topic=\"helper\"]').click()"); tour_wait(); settle(0.4)
-    nh = js("TOUR_TOPICS.find(t => t.id === 'helper').steps.length")
+    nh = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'helper')]).length")
     check("主題「本機小幫手」：進度只算這個主題", tour_prog().strip() == f"1 / {nh}")
     check("小幫手第一步寫出現在有沒有開", ("正在跑" if js("!!S.local") else "偵測不到") in js("document.querySelector('.driver-popover-description').innerText"))
     tour_next(); settle(0.5)
@@ -5125,7 +5281,9 @@ def _():
     check("說話：真的打開了對話視窗並標出來", js("document.querySelectorAll('.win').length") == 1 and js("document.querySelector('.win').classList.contains('driver-active-element')"))
     goto(4); settle(0.3)
     check("說話：標出視窗自己的輸入框", js("document.querySelector('.win .wform textarea').classList.contains('driver-active-element')"))
-    goto(5); settle(0.5)
+    goto(5); settle(0.3)
+    check("說話：標出視窗自己的附檔鈕", js("document.querySelector('.win .wclip').classList.contains('driver-active-element')"))
+    goto(6); settle(0.5)
     check("說話：視窗的輸入框打了 @、名單真的跳出來並標出來", js("document.querySelector('.win .wform textarea').value") == "@" and js("document.getElementById('suggest').style.display") == "block"
           and js("document.querySelectorAll('#suggest div').length") >= 2 and js("document.getElementById('suggest').classList.contains('driver-active-element')"))
     shot("導覽：說話的真視窗與@名單")
@@ -5135,28 +5293,28 @@ def _():
     key("Escape"); settle(0.8)
     check("說話：中途按 Esc，視窗關回去、選取與輸入原樣還原", snap() == base)
     open_topic("talk")
-    n_talk = js("TOUR_TOPICS.find(t => t.id === 'talk').steps.length")
+    n_talk = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'talk')]).length")
     goto(n_talk); settle(0.3)
     check("說話：走到最後一步視窗已關回去", js("document.querySelectorAll('.win').length") == 0)
     tour_next(); settle(0.8)
     check("說話：做完整個主題，狀態還原", snap() == base)
     # 點成員選單、整理面板這類「真的打開」的步驟，結束後面板都收掉
     open_topic("top")
-    goto(js("TOUR_TOPICS.find(t => t.id === 'top').steps.findIndex(s => s.title === '下線 N') + 1")); settle(0.4)
+    goto(js("tourSteps([TOUR_TOPICS.find(t => t.id === 'top')]).findIndex(s => s.title === '下線 N') + 1")); settle(0.4)
     check("狀態列：下線 N 真的打開了整理面板並標出來", js("document.querySelector('.tidy-pop') !== null") and js("document.querySelector('.tidy-pop').classList.contains('driver-active-element')"))
     key("Escape"); settle(0.8)
     check("狀態列：中途關掉，整理面板收掉", js("document.querySelector('.tidy-pop')") is None and snap() == base)
     # 決策模型
     open_topic("judge")
     check("決策模型：第一步標題寫「決策模型（判官）」", "決策模型（判官）" in title())
-    judge_txt = js("TOUR_TOPICS.find(t => t.id === 'judge').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+    judge_txt = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'judge')]).map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
     check("決策模型：講到 OpenRouter key、三個環境變數、關掉的方法、沒 key 的退路", all(k in judge_txt for k in ("OpenRouter", "ROOMS_JUDGE_KEY_FILE", "ROOMS_JUDGE_KEY", "OPENROUTER_API_KEY", "ROOMS_JUDGE=off", "不留資料", "叫醒房間的負責人", "工具把關不能用")))
     check("決策模型：講到五件事（沒 @、@ 別人影響到 B、送出前檢查、負責人申請、工具把關）", all(k in judge_txt for k in ("沒有 @", "沒有點你的名", "授權", "原話", "工具把關")))
     shot("導覽：決策模型")
     key("Escape"); settle(0.6)
     # 雲端助理
     open_topic("cloud")
-    cloud_txt = js("TOUR_TOPICS.find(t => t.id === 'cloud').steps.map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
+    cloud_txt = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'cloud')]).map(s => s.title + (typeof s.text === 'function' ? s.text() : s.text)).join(' ')")
     check("雲端助理：三種接法、金鑰、環境變數、已知問題、README 章節都寫了", all(k in cloud_txt for k in ("檸檬黃", "Ed25519", "bin/room pubkey", "ROOMS_SLACK_MEMBERS", "ROOMS_FIRE_MEMBERS", "Fire URL", "Tailscale", "從網路連進來", "只能從 Slack 叫醒的助手", "平時睡著、只能用網址叫醒的助手")))
     goto(4); settle(0.4)
     shot("導覽：雲端助理")
@@ -5166,16 +5324,16 @@ def _():
     check("電腦「？」有私訊、通知與設定、手機與 App 三個主題", js("['dm', 'settings', 'phone'].every(id => document.querySelector(`#helpPanel [data-topic=\\\"${id}\\\"]`))"))
     key("Escape"); settle(0.3)
     for tid, words in (("dm", ("按「對話」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
-                       ("talk", ("電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
+                       ("talk", ("輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
                        ("view", ("點空白處取消選取",)), ("member", ("等這一輪做完再收",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
-                       ("settings", ("送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷")),
-                       ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "長按職位鈕拿起時震動"))):
+                       ("settings", ("正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
+                       ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "直接拖", "長按職位鈕拿起時震動"))):
         text = topic_text(tid)
         check(f"電腦「？」{tid}：寫到 " + "、".join(words), all(w in text for w in words))
     open_topic("settings")
-    goto(js("TOUR_TOPICS.find(t => t.id === 'settings').steps.findIndex(s => s.title === '語言') + 1")); settle(0.4)
-    check("通知與設定：真的打開設定面板並標出語言", js("!!document.querySelector('.mobilePanel [data-lang].driver-active-element')"))
+    goto(js("tourSteps([TOUR_TOPICS.find(t => t.id === 'settings')]).findIndex(s => s.title === '語言') + 1")); settle(0.4)
+    check("通知與設定：真的打開設定面板並標出語言", js("!!document.querySelector('.mobilePanel .line.driver-active-element [data-lang]')"))
     shot("導覽：設定裡的語言")
     key("Escape"); settle(0.8)
     check("通知與設定：中途關掉，設定面板收掉", js("document.querySelector('.mobilePanel')") is None and snap() == base)
@@ -5184,11 +5342,11 @@ def _():
     shot("導覽：私訊")
     key("Escape"); settle(0.8)
     check("私訊：中途關掉，選單收掉", js("document.getElementById('memberMenu')") is None and snap() == base)
-    check("本機工具：寫明右邊是放本機網頁、拖到房間接上", all(k in js("JSON.stringify(TOUR_TOPICS.find(t => t.id === 'tools').steps.map(s => s.title + s.text))") for k in ("＋ 加工具", "拖到房間上", "room tools", "◆")))
+    check("本機工具：寫明右邊是放本機網頁、拖到房間接上", all(k in js("JSON.stringify(tourSteps([TOUR_TOPICS.find(t => t.id === 'tools')]).map(s => s.title + s.text))") for k in ("＋ 加工具", "拖到房間上", "room tools", "◆")))
     # 左邊的面板：每個項目各一步，標出行程卡
     js("document.getElementById('help').click()"); settle(0.3)
     js("document.querySelector('#helpPanel [data-topic=\"left\"]').click()"); tour_wait(); settle(0.4)
-    left_titles = js("TOUR_TOPICS.find(t => t.id === 'left').steps.map(s => s.title)")
+    left_titles = js("tourSteps([TOUR_TOPICS.find(t => t.id === 'left')]).map(s => s.title)")
     check("「左邊的面板」涵蓋等你決定、個人、OpenRouter key、帳號額度", all(any(k in x for x in left_titles) for k in ("等你決定", "個人", "OpenRouter key", "額度")))
     tour_next(); settle(0.5)
     check("個人那一步講行程與待辦、標出個人面板", js("document.querySelector('.driver-popover-title').textContent") == "個人：行程與待辦"
@@ -5199,7 +5357,7 @@ def _():
     # 每個有 sel 的步驟，選到的元件都是有效的選擇器
     check("每一步的選擇器都寫得對", js("TOUR_TOPICS.every(t => t.steps.every(s => { try { if (typeof s.sel === 'string') document.querySelector(s.sel); return true; } catch (e) { return false; } }))"))
     # 有開小幫手時，說現在有在跑
-    check("沒標到的元件放在中間", js("(() => { const s = TOUR_TOPICS.find(t => t.id === 'left').steps[4]; return tourText(s, null).includes('本機小幫手開著'); })()"))
+    check("沒標到的元件放在中間", js("(() => { const s = tourSteps([TOUR_TOPICS.find(t => t.id === 'left')]).find(x => x.title === 'OpenRouter key：切換'); return tourText(s, null).includes('本機小幫手開著'); })()"))
 
 
 @section("全名與視窗大小", 10)
@@ -5447,7 +5605,7 @@ def tap_dropdown(button, menu=".menu-pop"):
     }})()""")
 
 
-@section("手機首頁", 150, slow=True)
+@section("手機首頁", 152, slow=True)
 def _():
     helper()
     spawn(0, 300)
@@ -5653,7 +5811,7 @@ def _():
     for button, content in (("#mobileNotes", mobile_room + " .light"), ("#hiddenRooms", row),
                             ("[data-tidy]", ".tidy-tools input"), ("#mobileTools", "#tooldock .tool-ball"),
                             ("#mobileSettings", ".mobilePanel [data-bar]"),
-                            ("#mobileHelp", "#mobileRooms h3"), ("#newRoom", ".topForm")):
+                            ("#mobileHelp", "#helpPanel [data-topic]"), ("#newRoom", ".topForm")):
         tap(button)
         opened = visible(content) and visible(button)
         if button == "#mobileNotes":
@@ -5665,11 +5823,11 @@ def _():
         tap(button)
         check("手機：地圖上開關 " + button, opened and visible("#stage") and not visible("#mobileRooms, .topForm"))
     # 手機的「？」：每個主題一段，近期功能都寫到
-    tap("#mobileHelp")
+    tap("#mobileHelp"); tap("#helpText")
     check("手機「？」分段：房間、私訊、訊息、傳東西、通知與 App、成員、設定",
           js("[...document.querySelectorAll('#mobileRooms h4[data-help]')].map(h => h.dataset.help).join()") == "rooms,dm,message,pass,notify,member,settings")
     help_text = js("$('mobileRooms').textContent")
-    for words in (("取消選取", "先列這間房的人"), ("小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "成員自己的視窗", "背景成員和遠端成員"),
+    for words in (("複製整則文字", "表格太寬"), ("取消選取", "先列這間房的人"), ("小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "成員自己的視窗", "背景成員和遠端成員"),
                   ("「手機」或「電腦」", "原話查到", "原本的檔名", "超過三條"), ("傳到手機", "傳到電腦", "這台的鑰匙"),
                   ("常駐連線", "跳出式（緊急）", "保持喚醒", "@ 別人"), ("等這一輪做完再收", "獨立副本"), ("語言 Language", "成員上下文", "重新載入", "有新版本", "連線中斷", "長按職位鈕拿起時震動"),
                   ("按住 0.6 秒",)):
@@ -5678,6 +5836,7 @@ def _():
     check("手機「？」捲得到最後一段", js("(() => { const b = $('mobileRooms'); b.scrollTop = b.scrollHeight; const r = b.lastElementChild.getBoundingClientRect(); return b.scrollTop > 0 && r.bottom <= $('bar').getBoundingClientRect().top + 1; })()"))
     shot("手機說明：最後")
     tap("#mobileHelp")
+    check("手機「？」：看全部文字時再按一次收起", not visible("#mobileRooms"))
     check("手機：全名開關在沒進房格子內", visible(".loose-label #nameSwitch") and js("$('nameSwitch').offsetWidth < 40"))
     full = js("store.get('fullNames', false)")
     tap("#nameSwitch")
