@@ -15,6 +15,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from tests.core_ports import wait_ports
 from tests.platforms import covers, simulate
 
 from rooms import cli, clipboard, handoff, sigauth
@@ -23,18 +24,6 @@ from rooms.server import make_handler
 
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = "k3y-楓葉-9f27c1"
-
-
-def free_ports(n):
-    import socket
-    socks = [socket.socket() for _ in range(n)]
-    try:
-        for s in socks:
-            s.bind(("127.0.0.1", 0))
-        return [s.getsockname()[1] for s in socks]
-    finally:
-        for s in socks:
-            s.close()
 
 
 def request(port, method, path, body=None, headers=None):
@@ -54,18 +43,15 @@ class NeverStoredTest(unittest.TestCase):
     def test_secret_reaches_the_phone_and_no_file_or_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             data, log = Path(tmp) / "data", Path(tmp) / "core.log"
-            port, remote = free_ports(2)
-            env = {**os.environ, "ROOMS_DATA": str(data), "ROOMS_PORT": str(port), "ROOMS_REMOTE_PORT": str(remote),
-                   "ROOMS_JUDGE": "off", "ROOMS_USER_ID": USER, "ROOMS_URL": f"http://127.0.0.1:{port}", "HOME": tmp,
+            env = {**os.environ, "ROOMS_DATA": str(data), "ROOMS_HOST": "127.0.0.1", "ROOMS_PORT": "0", "ROOMS_REMOTE_PORT": "auto",
+                   "ROOMS_JUDGE": "off", "ROOMS_USER_ID": USER, "HOME": tmp,
                    "PYTHONPATH": str(ROOT)}
             with log.open("wb") as out:
                 core = subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, stdout=out, stderr=out)
             try:
-                for _ in range(100):
-                    with contextlib.suppress(OSError):
-                        request(port, "GET", "/api/overview")
-                        break
-                    time.sleep(0.05)
+                port, remote = wait_ports(core, log)
+                self.assertIsNotNone(remote)
+                env["ROOMS_URL"] = f"http://127.0.0.1:{port}"
                 auth = {"Authorization": "Bearer " + request(port, "POST", "/api/keys", {"as": USER, "identity": USER})[2]["result"]["key"]}
                 sent = subprocess.run([sys.executable, "-m", "rooms.cli", "handoff", "--secret", "-", "--user"], cwd=ROOT,
                                       env=env, input=SECRET + "\n", capture_output=True, text=True, timeout=30)

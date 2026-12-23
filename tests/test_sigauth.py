@@ -3,18 +3,15 @@ import base64
 import hashlib
 import json
 import tempfile
-import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
-from http.server import ThreadingHTTPServer
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from rooms import server, sigauth
 from rooms.core import USER, Core, RoomError
+from tests.http_case import request_bytes
 
 
 def sign(priv, method, target, body=b"", ts=None, nonce=None, ident="m1"):
@@ -35,26 +32,20 @@ class Remote(unittest.TestCase):
         self.core = Core(self._tmp.name)
         self.core.register("m1", "muse", "遠端助理")
         self.priv = Ed25519PrivateKey.generate()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.core, remote=True))
-        self.httpd.daemon_threads = False  # 等還在處理的請求結束再刪測試資料
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.handler = server.make_handler(self.core, remote=True)
         server.NONCES.seen.clear()
 
     def tearDown(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
         self._tmp.cleanup()
 
-    def req(self, method, target, headers, body=b""):
-        r = urllib.request.Request(self.base + target, data=body or None, method=method, headers=headers)
+    def req_bytes(self, method, target, headers, body=b""):
         if body:
-            r.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(r, timeout=5) as resp:
-                return resp.status, json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            headers = {**headers, "Content-Type": "application/json"}
+        return request_bytes(self.handler, method, target, headers, body or None, timeout=5)
+
+    def req(self, method, target, headers, body=b""):
+        status, raw = self.req_bytes(method, target, headers, body)
+        return status, json.loads(raw)
 
     def test_unregistered_key_is_rejected_then_accepted_after_registering(self):
         self.assertEqual(self.req("GET", "/api/overview", sign(self.priv, "GET", "/api/overview"))[0], 401)

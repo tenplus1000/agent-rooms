@@ -4096,7 +4096,7 @@ class Core:
         return n - 1
 
     def plan_row_set(self, actor, card_id, index, data):
-        """改一列。卡片派到的那間房的成員能改自己房間的列或沒標房間的列（文字、狀態、備註、任務、截止日），每次都留紀錄。"""
+        """改一列。卡片派到的那間房的成員能改自己房間的列或沒標房間的列（文字、狀態、備註、任務、截止日），內容有變才留紀錄。"""
         data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
         with self.cond:
             card = self._plan_card(card_id)
@@ -4108,7 +4108,7 @@ class Core:
                 if extra:
                     raise RoomError(tr("成員能改這一列的文字、狀態、備註、任務和截止日（text、status、note、task、deadline），房間由使用者或全域角色改"), 403)
             card["rows"][i] = self._plan_row(data, actor, row)
-            if card["rows"][i] != row:
+            if any(card["rows"][i].get(k) != row.get(k) for k in PLAN_ROW_FIELDS):
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
             if row.get("status") != "done" and card["rows"][i].get("status") == "done":
                 self._plan_auto_ready(card)      # 某一列剛結案：要是每一列都結案了，卡就可以結案

@@ -4,17 +4,16 @@ import json
 import os
 from pathlib import Path
 import select
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tests'))
 from clean_env import clean  # noqa: E402
+from core_ports import wait_ports  # noqa: E402
 
 EXPECTED = {
     'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_quote', 'room_dm',
@@ -110,30 +109,20 @@ def main():
     core_log = (base / 'core.log').open('wb')
     mcp_log = (base / 'mcp.stderr').open('wb')
     try:
-        with socket.socket() as reservation:
-            reservation.bind(('127.0.0.1', 0))
-            port = reservation.getsockname()[1]
-        base_url = f'http://127.0.0.1:{port}'
-        env = {**clean(dict(os.environ)), 'ROOMS_LANG': 'zh', 'ROOMS_HOST': '127.0.0.1', 'ROOMS_PORT': str(port),
+        env = {**clean(dict(os.environ)), 'ROOMS_LANG': 'zh', 'ROOMS_HOST': '127.0.0.1', 'ROOMS_PORT': '0',
                'ROOMS_JUDGE': 'off', 'ROOMS_STATE_DIR': str(base / 'state'),
-               'ROOMS_DATA': str(base / 'data'), 'ROOMS_URL': base_url,
+               'ROOMS_DATA': str(base / 'data'),
                'ROOMS_HISTORY_SEARCH': str(base / 'no-hs'),        # 不查這台電腦真的聊天紀錄
                'PYTHONDONTWRITEBYTECODE': '1'}
         core = subprocess.Popen([str(REPO / 'bin/rooms-serve')], cwd=base, env=env,
                                 stdout=core_log, stderr=subprocess.STDOUT)
+        port, remote = wait_ports(core, base / 'core.log')
+        assert remote is None
+        base_url = env['ROOMS_URL'] = f'http://127.0.0.1:{port}'
         report.update(corePid=core.pid, url=base_url)
         print(f'Core PID={core.pid}; ROOMS_DATA={env["ROOMS_DATA"]}; ROOMS_URL={base_url}', flush=True)
-        deadline = time.monotonic() + 10
-        while True:
-            assert core.poll() is None, (base / 'core.log').read_text()
-            try:
-                with urllib.request.urlopen(base_url + '/api/overview', timeout=1) as response:
-                    assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'plan_open': 0, 'handoff': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'settings': {'context': {}, 'language': 'zh', 'languages': {'zh': '中文', 'en': 'English'}}, 'gate_enforce_ready': False}
-                break
-            except (urllib.error.URLError, TimeoutError):
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
+        with urllib.request.urlopen(base_url + '/api/overview', timeout=5) as response:
+            assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'plan_open': 0, 'handoff': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'settings': {'context': {}, 'language': 'zh', 'languages': {'zh': '中文', 'en': 'English'}}, 'gate_enforce_ready': False}
         mcp = subprocess.Popen([sys.executable, '-B', str(REPO / 'adapters/mcp/server.py')],
                                cwd=base, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=mcp_log, bufsize=0)

@@ -65,10 +65,30 @@ def check(name, ok):
     print("✓" if ok else "✗", name)
 
 
+def wait_page():
+    deadline = time.monotonic() + 30
+    core_ready = False
+    while time.monotonic() < deadline:
+        for name, process in (("核心", core), ("Chrome", chrome)):
+            if process.poll() is not None:
+                raise RuntimeError(f"{name} 啟動時結束了（{process.returncode}）")
+        try:
+            if not core_ready:
+                with urllib.request.urlopen(BASE + "/api/overview", timeout=2) as response:
+                    core_ready = json.load(response).get("ok")
+            if core_ready:
+                with urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json", timeout=2) as response:
+                    for target in json.load(response):
+                        if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                            return target["webSocketDebuggerUrl"]
+        except (OSError, json.JSONDecodeError):
+            pass
+        time.sleep(0.1)
+    raise TimeoutError("等不到 Chrome 的除錯分頁" if core_ready else "等不到核心的 /api/overview")
+
+
 try:
-    time.sleep(2.5)
-    page = [t for t in json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json").read()) if t["type"] == "page"][0]
-    ws = TcpWS(page["webSocketDebuggerUrl"])
+    ws = TcpWS(wait_page())
 
     def js(expr):
         return ws.cdp("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True).get("result", {}).get("value")

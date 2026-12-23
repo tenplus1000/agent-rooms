@@ -4,6 +4,7 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -85,37 +86,42 @@ class LocalHelperStartsWithDispatcher(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_really_answers(self):
-        import time
         import urllib.request
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            free = s.getsockname()[1]
-        with mock.patch.object(local, "PORT", free), mock.patch.object(dispatch, "log"), \
-                mock.patch("rooms.keyswitch.background"):
-            dispatch.start_local_helper()
-            req = urllib.request.Request(f"http://127.0.0.1:{free}/local/caps",
-                                         headers={"Origin": "http://127.0.0.1:8775", "X-Rooms-Local": "1"})
-            for _ in range(50):
+        ready = threading.Event()
+        # 先綁住埠，等轉送程式探測完、小幫手真的啟動才開始 listen。
+        with local.ThreadingHTTPServer(("127.0.0.1", 0), local.Handler, bind_and_activate=False) as server:
+            server.server_bind()
+
+            def activate(address, handler):
+                server.server_activate()
+                ready.set()
+                return server
+
+            with mock.patch.object(local, "PORT", server.server_port), mock.patch.object(dispatch, "log"), \
+                    mock.patch.object(local, "ThreadingHTTPServer", side_effect=activate) as make_server, \
+                    mock.patch("rooms.keyswitch.background"), mock.patch("rooms.clipwatch.background"), \
+                    mock.patch.object(local, "_watch_open_after"), mock.patch.object(local, "window_accounts", return_value={}):
+                dispatch.start_local_helper()
+                self.assertTrue(ready.wait(10), "小幫手沒有開始監聽")
                 try:
-                    got = json.loads(urllib.request.urlopen(req, timeout=2).read())
-                    break
-                except OSError:
-                    time.sleep(0.05)
-        self.assertTrue(got["open"])
+                    make_server.assert_called_once_with(server.server_address, local.Handler)
+                    req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/local/caps",
+                                                 headers={"Origin": "http://127.0.0.1:8775", "X-Rooms-Local": "1"})
+                    with urllib.request.urlopen(req, timeout=2) as response:
+                        self.assertTrue(json.load(response)["open"])
+                finally:
+                    server.shutdown()
 
     def test_starts_when_port_free(self):
+        started = threading.Event()
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             free = s.getsockname()[1]
-        with mock.patch.object(local, "PORT", free), mock.patch.object(local, "serve") as serve, \
-                mock.patch.object(dispatch, "log"):
-            dispatch.start_local_helper()
-            for _ in range(50):
-                if serve.called:
-                    break
-                import time
-                time.sleep(0.02)
-        serve.assert_called_once_with(free)
+            with mock.patch.object(local, "PORT", free), mock.patch.object(dispatch, "log"), \
+                    mock.patch.object(local, "serve", side_effect=lambda port: started.set()) as serve:
+                dispatch.start_local_helper()
+                self.assertTrue(started.wait(10))
+                serve.assert_called_once_with(free)
 
     def test_skips_when_already_running(self):
         with socket.socket() as s:

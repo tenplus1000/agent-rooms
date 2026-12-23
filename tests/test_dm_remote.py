@@ -96,8 +96,8 @@ class SignedMemberTest(test_sigauth.Remote):
         self.core.post(USER, dm, "看這張", files=[up])
         rel = self.listen()["events"][0]["files"][0]["rel"]
         target = "/api/files/" + urllib.request.quote(rel)
-        with urllib.request.urlopen(urllib.request.Request(self.base + target, headers=test_sigauth.sign(self.priv, "GET", target))) as r:
-            self.assertEqual(r.read(), b"png")
+        status, data = self.req_bytes("GET", target, test_sigauth.sign(self.priv, "GET", target))
+        self.assertEqual((status, data), (200, b"png"))
         back = self.signed("POST", f"/api/rooms/{dm}/upload", name="答.md", data=base64.b64encode(b"ok").decode())[1]
         self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="", files=[back])[0], 200)
         self.assertEqual(self.core.events[dm][-1]["files"][0]["name"], "答.md")

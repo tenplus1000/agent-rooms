@@ -3,7 +3,7 @@
 兩個入口：
   本機（ROOMS_PORT，預設 8775）：身分放在 `as`（query 或 JSON body），agent 填自己的 session id、使用者填
     identity.USER。不驗證，只給同一台電腦上的程式用。
-  遠端（ROOMS_REMOTE_PORT，預設 8776）：一律要 `Authorization: Bearer <鑰匙>`，身分由鑰匙決定，`as` 不算數。
+  遠端（ROOMS_REMOTE_PORT，預設關閉，auto 自動選埠）：一律要 `Authorization: Bearer <鑰匙>`，身分由鑰匙決定，`as` 不算數。
     給從網路轉進來的請求用（例如 tailscale serve）；轉進來的請求看起來也是 127.0.0.1，所以用另一個埠分開，
     不靠來源位址判斷。鑰匙用 `room key` 在本機發。
 """
@@ -759,20 +759,22 @@ def make_handler(core, remote=False):
 
 
 def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
+    auto = remote_port == "auto"
+    remote_port = 0 if auto else int(remote_port or 0)
     core = Core(data_dir)
     judge.on_key_refused = core.judge_key_refused
-    if remote_port:
+    if auto or remote_port:
         remote = ThreadingHTTPServer((host, remote_port), make_handler(core, remote=True))
         remote.daemon_threads = True
         threading.Thread(target=remote.serve_forever, daemon=True).start()
-        print(f"agent-rooms remote entry (key required) on http://{host}:{remote_port}", flush=True)
+        print(f"agent-rooms remote entry (key required) on http://{host}:{remote.server_port}", flush=True)
     server = ThreadingHTTPServer((host, port), make_handler(core))
     server.daemon_threads = True
-    print(f"agent-rooms core on http://{host}:{port}  data={data_dir}", flush=True)
+    print(f"agent-rooms core on http://{host}:{server.server_port}  data={data_dir}", flush=True)
     server.serve_forever()
 
 
 if __name__ == "__main__":
     serve(os.environ.get("ROOMS_DATA", str(Path(__file__).resolve().parent.parent / "data")),
           os.environ.get("ROOMS_HOST", "127.0.0.1"), int(os.environ.get("ROOMS_PORT", "8775")),
-          int(os.environ.get("ROOMS_REMOTE_PORT", "0") or 0))
+          os.environ.get("ROOMS_REMOTE_PORT", "0"))

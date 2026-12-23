@@ -2,17 +2,14 @@
 import json
 import os
 import tempfile
-import threading
 import unittest
-import urllib.error
-import urllib.request
 import uuid
-from http.server import ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 from rooms import fcm
 from rooms.core import Core, USER
 from rooms.server import make_handler
+from tests.http_case import request_bytes
 
 
 class FcmTest(unittest.TestCase):
@@ -35,19 +32,12 @@ class FcmTest(unittest.TestCase):
         self.core._push = Mock()
 
     def post(self, key, token, **more):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core, remote=True))
-        with server:
-            thread = threading.Thread(target=server.handle_request, daemon=True)
-            thread.start()
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/push/fcm",
-                                         json.dumps({"device": self.device, "token": token, "as": USER, **more}).encode(),
-                                         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=4) as response:
-                    self.assertNotIn("token", json.loads(response.read())["result"])
-                    return response.status
-            except urllib.error.HTTPError as error:
-                return error.code
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        body = json.dumps({"device": self.device, "token": token, "as": USER, **more}).encode()
+        status, out = request_bytes(make_handler(self.core, remote=True), "POST", "/api/push/fcm", headers, body, timeout=4)
+        if status == 200:
+            self.assertNotIn("token", json.loads(out)["result"])
+        return status
 
     def send(self):
         self.core._push_post(self.room, "agent1", [USER], False, False)

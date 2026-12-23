@@ -131,7 +131,9 @@ class BoardRights(Base):
         self.assertEqual([(e["action"], e["row"], e["by"]) for e in log], [("add", 3, "m1"), ("set", 1, "m1"), ("set", 2, "m1")])
         self.assertEqual((log[1]["before"]["text"], log[1]["after"]["text"]), ("原本的", "改過的"))
         self.assertIsNone(log[0]["before"])
-        self.core.plan_row_set("m1", card["id"], 1, {"text": "改過的"})                       # 沒變不記
+        later = datetime.datetime.fromisoformat(got["rows"][0]["at"]) + datetime.timedelta(seconds=1)
+        with mock.patch.object(core_mod, "_now", return_value=later.isoformat()):
+            self.core.plan_row_set("m1", card["id"], 1, {"text": "改過的"})  # 跨秒重送，內容沒變也不記
         self.assertEqual(len([e for e in self.core.plan("m1")["cards"][0]["log"] if e["by"] == "m1"]), 3)
 
     def test_member_reports_progress_on_own_rows(self):
