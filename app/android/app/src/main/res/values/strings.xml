@@ -1,0 +1,38 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Agent Rooms</string>
+    <string name="title_activity_main">Agent Rooms</string>
+    <string name="package_name">io.github.agentrooms.mobile</string>
+    <string name="custom_url_scheme">io.github.agentrooms.mobile</string>
+    <string name="address">Core URL</string>
+    <string name="example">https://&lt;machine&gt;.ts.net/</string>
+    <string name="key">User key</string>
+    <string name="key_hint">Paste the key issued by room key</string>
+    <string name="hint">Only connect to a core you trust. This device encrypts your key after verification.</string>
+    <string name="connect">Connect</string>
+    <string name="forget">Forget this connection</string>
+    <string name="invalid">Enter an HTTPS address without a path and a user key.</string>
+    <string name="checking">Checking the connection…</string>
+    <string name="denied">Check your user key and try again.</string>
+    <string name="offline">Cannot reach the core. Check the address, certificate and Tailscale.</string>
+    <string name="storage">Cannot open secure storage. Enter your key again.</string>
+    <string name="webview">Update Android System WebView and reopen Agent Rooms.</string>
+    <string name="options">Connection and notifications</string>
+    <string name="edit">Edit connection</string>
+    <string name="normal">General</string>
+    <string name="urgent">Heads-up (urgent)</string>
+    <string name="failed">Cannot register notifications. Check Google Play services, the network and core settings.</string>
+    <string name="disabled">Allow notifications in Android settings to receive alerts.</string>
+    <string name="live">Persistent connection</string>
+    <string name="push">FCM notifications</string>
+    <string name="battery">Battery settings</string>
+    <string name="power_hint">For background alerts, open App info → Battery and select Unrestricted. Then turn on Persistent connection in Settings → Connection and notifications. A status notification appears while connected.</string>
+    <string name="minutes">Heartbeat interval (minutes)</string>
+    <string name="connected">Listening for room notifications</string>
+    <string name="reconnecting">Connecting to the core…</string>
+    <string name="again">Connection lost. Retrying…</string>
+    <string name="apply">Save</string>
+    <string name="later">Later</string>
+    <string name="live_hint">Keep the connection open in the background to receive alerts. Turn it off to stop alerts.</string>
+    <string name="power_title">Receive notifications in the background</string>
+</resources>

@@ -871,12 +871,16 @@ const W = 150, D = 150, H = 100, COS = 0.866, SIN = 0.5;          // 立方體�
 const SIDES = [[W * COS, W * SIN], [-W * COS, -W * SIN], [-D * COS, D * SIN], [D * COS, -D * SIN], [0, -H], [0, H]];
 const SNAP = 60;
 const apk = window.roomsAndroid;          // 安卓 App 殼放進來的介面（沒有就是瀏覽器）
+const appAsleep = () => apk && document.hidden;
 const store = {
-  get(k, d) { try { const v = localStorage.getItem("rooms." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  get(k, d) {
+    if (apk && k === "key") return apk.marker;
+    try { const v = localStorage.getItem("rooms." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; }
+  },
   set(k, v) { try { localStorage.setItem("rooms." + k, JSON.stringify(v)); } catch (e) {} },
 };
 // App（PWA）的狀態放前面：額度欄（drawQuota）一開始就會讀它
-const pwa = { secure: !!(window.isSecureContext && "serviceWorker" in navigator), reg: null, prompt: null, error: "" };
+const pwa = { secure: !apk && !!(window.isSecureContext && "serviceWorker" in navigator), reg: null, prompt: null, error: "" };
 const seenSeq = store.get("seen", {});        // 每間房看到第幾則
 const hiddenSeq = store.get("hidden", {});    // 泡泡收起時的最後一則（有更新的才再冒出來）
 const roomBorn = store.get("born", {});       // 上面兩個記的是哪一間：房號會重複使用（刪了再開），同號不同建立時間就是新的一間
@@ -1093,7 +1097,7 @@ function setLink(up) {
   link.probe = setInterval(probeLink, LINK_RETRY);
 }
 async function probeLink() {
-  if (!link.down) return;
+  if (!link.down || appAsleep()) return;
   try {
     await fetch("/api/overview", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
     setLink(true);
@@ -1140,6 +1144,7 @@ async function api(method, path, params = {}) {
 // 新的那層搶走焦點、蓋住剛貼好鑰匙的那層，按「記住」按到的是空的那層。
 let keyAsking = null;
 function askKey(wrong) {
+  if (apk) { Capacitor.Plugins.Rooms.settings({ connection: true, denied: true }); return false; }
   if (keyAsking) return keyAsking;
   keyAsking = dialog({ title: "這個入口要鑰匙", input: "鑰匙", ok: "記住",
     text: (wrong ? "這把鑰匙不對，再貼一次。" : "") + "從網路連進來要帶鑰匙（room key 發的那一串）。" })
@@ -2129,14 +2134,14 @@ const VIEWER = Math.random().toString(36).slice(2), DM_BEAT = 20000;
 let dmOpen = {};                               // session -> 上次報的「看到第幾則」
 function dmPresence(beat) {
   const now = {};
-  for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
+  if (!appAsleep()) for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
   const reports = Object.entries(now).filter(([s, last]) => beat || dmOpen[s] !== last).map(([s, last]) => [s, last, true]);
   for (const [s, last] of Object.entries(dmOpen)) if (!(s in now)) reports.push([s, last, false]);
   const changed = reports.some(([s, last]) => dmOpen[s] !== last || !(s in now));
   dmOpen = now;
   if (!reports.length) return;
   Promise.all(reports.map(([session, seen, on]) => api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen }).catch(() => {})))
-    .then(() => changed && refresh());
+    .then(() => changed && !appAsleep() && refresh());
 }
 setInterval(() => dmPresence(true), DM_BEAT);
 
@@ -4541,7 +4546,7 @@ function boardView(host) {
   mobileMedia.addEventListener("change", draw);
   head();
   load();
-  const tick = setInterval(load, 3000);                // 看板管理者在另一邊改，開著就看得到
+  const tick = setInterval(() => { if (!appAsleep()) load(); }, 3000);  // 看板管理者在另一邊改，開著就看得到
   return () => { gone = true; mobileMedia.removeEventListener("change", draw); clearInterval(tick); closeMenu(); hideDueTip(); };
 }
 
@@ -4800,6 +4805,7 @@ function openSettings() {
   const phone = mobileLayout();
   const was = compactBar;
   const box = mobilePanel("設定", () => {
+    if (apk) apk.settingsLayer = null;
     if (phone && S.mode && was !== compactBar) { syncMobileDockOffset(); S.floatAt = null; render(); }
   });
   box.parentElement.classList.add("topForm");
@@ -4816,6 +4822,9 @@ function openSettings() {
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
     el("button", { text: "重新載入", "data-reload": 1, on: { click: () => reloadPage() } })));
+  if (apk) apk.settingsLayer = S.layers.at(-1)?.id;
+  if (apk) box.append(el("div", { class: "line" }, el("span", { text: "連線與通知" }),
+    el("button", { text: "設定", on: { click: () => Capacitor.Plugins.Rooms.settings() } })));
   languageSettings(box);
   contextSettings(box);
 }
@@ -4827,7 +4836,11 @@ function languageSettings(box) {
     ...Object.entries(cfg.languages).map(([key, text]) => el("button", { text, "data-lang": key, "aria-pressed": String(cfg.language === key),
       on: { click: async () => {
         if (cfg.language === key) return;
-        try { await api("POST", "/api/settings/language", { language: key }); await freshShell(); reloadPage(); }
+        try {
+          await api("POST", "/api/settings/language", { language: key });
+          if (apk) await Capacitor.Plugins.Rooms.language({ language: key });
+          await freshShell(); reloadPage();
+        }
         catch (err) { msg.textContent = "沒存成：" + err.message; }
       } } }))));
 }
@@ -4841,7 +4854,10 @@ async function freshShell() {
 // 別的裝置換了語言：這一頁還是舊的，跟有新版本一樣請人點一下重新載入（可能正在打字，不自己重載）
 function checkLanguage() {
   const now = S.ov?.settings?.language;
-  if (now && !document.documentElement.lang.startsWith(now)) offerUpdate();
+  if (now && !document.documentElement.lang.startsWith(now)) {
+    if (apk) Capacitor.Plugins.Rooms.language({ language: now }).then(offerUpdate);
+    else offerUpdate();
+  }
 }
 // 成員上下文怎麼算：存在核心（使用者層級），手機和電腦打開的是同一份
 function contextSettings(box) {
@@ -5768,7 +5784,7 @@ function tourLib(done, fail) {
   if (window.driver && window.driver.js) { done(); return; }
   if (tourLibQ) { tourLibQ.push([done, fail]); return; }
   tourLibQ = [[done, fail]];
-  const base = "https://cdnjs.cloudflare.com/ajax/libs/driver.js/1.3.1/";
+  const base = apk ? "/" : "https://cdnjs.cloudflare.com/ajax/libs/driver.js/1.3.1/";
   const css = el("link", { rel: "stylesheet", href: base + "driver.css" });
   const js = el("script", { src: base + "driver.js.iife.js" });
   const end = ok => { clearTimeout(timer); const q = tourLibQ; tourLibQ = null; if (!ok) js.remove(); q.forEach(p => p[ok ? 0 : 1]()); };
@@ -5960,7 +5976,8 @@ if (pwa.secure) {
 }
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
 async function openPushedRoom(roomId) {
-  if (!S.ov) await refresh();
+  if (apk) { closeLayer(apk.settingsLayer); mobileDrawer(false); }
+  if (!S.ov || (apk && !roomOf(roomId))) await refresh();
   if (!S.ov || !roomOf(roomId)) { toast("找不到這間房：" + roomId); return; }
   hiddenSeq[roomId] = 0; store.set("hidden", hiddenSeq);
   return openWin(roomId);
@@ -6003,6 +6020,8 @@ async function pushResync() {
   } catch (e) { /* 下次打開再對 */ }
 }
 function appCard() {
+  if (apk) return el("button", { class: "mebtn", id: "appCard", on: { click: () => Capacitor.Plugins.Rooms.settings() } },
+    el("b", { text: "App" }), el("span", { class: "me-n", text: "連線與通知" }));
   if (!pwa.secure) return null;
   const on = pushCapable() && store.get("pushOn", false) && Notification.permission === "granted";
   // 跟「個人」同一種按鈕：額度欄的 .qcard 是帳號卡，這張不是帳號
@@ -6159,15 +6178,23 @@ function startOverviewUpdates() {
     }
   }
   function start() {
+    if (appAsleep() || request) return;
     pollEvery(2500);
     connect();
   }
-  addEventListener("pagehide", () => {
+  function stop() {
     request?.abort();
     request = null;
     streamReady = false;
     clearTimeout(retry);
     clearInterval(polling);
+  }
+  addEventListener("pagehide", stop);
+  // APK 在背景只留原生通知連線，不再收總覽心跳或輪詢小幫手。
+  if (apk) document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stop();
+    else { start(); refresh(); }
+    dmPresence(true);
   });
   addEventListener("pageshow", e => { if (e.persisted) start(); });
   start();
@@ -6245,9 +6272,9 @@ setupView();
 // 小幫手的數字要照總覽的成員名單問：等第一份總覽到了再問，不然要等下一輪（30 秒）才補上
 refresh().then(() => { startOverviewUpdates(); openRoomFromUrl(); pushResync(); return refreshLocal(); })
   .then(refreshToolStatus).then(() => Promise.all([refreshAccounts(), refreshKeys(true)]));
-setInterval(() => refreshKeys(), 60000);
-setInterval(() => refreshLocal().then(refreshToolStatus), 30000);
-setInterval(() => refreshAccounts(), 60000);
+setInterval(() => { if (!appAsleep()) refreshKeys(); }, 60000);
+setInterval(() => { if (!appAsleep()) refreshLocal().then(refreshToolStatus); }, 30000);
+setInterval(() => { if (!appAsleep()) refreshAccounts(); }, 60000);
 addEventListener("resize", () => { drawTools(); recoverView(); });
 // ── 手機：鍵盤與底下輸入區 ──────────────────────
 // 手機版跟鍵盤的處理（從另一個已在手機上驗過的網頁搬來，行為不要各自改）：mobileLayout、typingOpen、bindTypingControl、

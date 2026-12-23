@@ -1,0 +1,78 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+
+// Keep both JSON credentials and signing material outside the repository.
+def servicesPath = System.getenv("ROOMS_GOOGLE_SERVICES")
+def services = file(servicesPath ?: "google-services.json")
+if (servicesPath && !services.isFile()) throw new GradleException("Missing ROOMS_GOOGLE_SERVICES")
+def withFcm = services.isFile()
+def keys = new File(System.getProperty("user.home"), ".config/agent-rooms")
+def releaseKey = file(System.getenv("ROOMS_ANDROID_KEYSTORE") ?: new File(keys, "android-release.jks"))
+def releasePass = file(System.getenv("ROOMS_ANDROID_PASSWORD_FILE") ?: new File(keys, "android-release.pass"))
+
+android {
+    sourceSets.main.java.srcDir(withFcm ? "src/fcm/java" : "src/plain/java")
+    if (withFcm) {
+        sourceSets.debug.manifest.srcFile("src/fcm/AndroidManifest.xml")
+        sourceSets.release.manifest.srcFile("src/fcm/AndroidManifest.xml")
+        buildFeatures { resValues = true }
+    }
+    signingConfigs {
+        if (releaseKey.isFile() && releasePass.isFile()) {
+            release {
+                storeFile releaseKey
+                storeType "PKCS12"
+                storePassword releasePass.getText("UTF-8").trim()
+                keyAlias System.getenv("ROOMS_ANDROID_ALIAS") ?: "agent-rooms"
+                keyPassword storePassword
+            }
+        }
+    }
+    namespace = "io.github.agentrooms.mobile"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "io.github.agentrooms.mobile"
+        minSdkVersion rootProject.ext.minSdkVersion
+        if (withFcm) {
+            def json = new groovy.json.JsonSlurper().parse(services)
+            def client = json.client.find { it.client_info.android_client_info.package_name == applicationId }
+            if (!client) throw new GradleException("google-services.json does not contain the Android application ID")
+            resValue "string", "google_app_id", client.client_info.mobilesdk_app_id
+            resValue "string", "google_api_key", client.api_key[0].current_key
+            resValue "string", "gcm_defaultSenderId", json.project_info.project_number.toString()
+            resValue "string", "project_id", json.project_info.project_id
+        }
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        versionCode 1
+        versionName "1.0"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.findByName("release")
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    androidTestImplementation "androidx.test.ext:junit:$rootProject.ext.androidxJunitVersion"
+    androidTestImplementation "androidx.test:runner:1.7.0"
+    if (withFcm) implementation "com.google.firebase:firebase-messaging:25.1.3"
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.webkit:webkit:$rootProject.ext.androidxWebkitVersion"
+    implementation project(':capacitor-android')
+}
+
+apply from: 'capacitor.build.gradle'

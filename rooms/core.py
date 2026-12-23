@@ -144,6 +144,9 @@ class Core:
         self._dm_viewers = {}   # session -> {開著它對話框的那一頁: (到期時間, 到期計時器)}；只在記憶體
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
+        from rooms import fcm, notifications
+        self.notifications = notifications.Notifications()
+        self._fcm = fcm.configured(self.data / "push")
         self._overview_condition = threading.Condition()
         self._overview_revision = 0
         fresh = not (self.data / "state.json").exists()
@@ -2012,8 +2015,8 @@ class Core:
             raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
         pusher = self._pusher()
         if not pusher:
-            return {"supported": False, "reason": tr("這套核心沒裝 cryptography，不能送推播")}
-        return {"supported": True, "key": pusher.public_key(), "devices": pusher.devices(USER)}
+            return {"supported": False, "fcm": bool(self._fcm), "reason": tr("這套核心沒裝 cryptography，不能送推播")}
+        return {"supported": True, "fcm": bool(self._fcm), "key": pusher.public_key(), "devices": pusher.devices(USER)}
 
     def push_subscribe(self, actor, subscription, label=""):
         pusher = self._require_push(actor)
@@ -2042,10 +2045,25 @@ class Core:
         return {"kind": kind, "room": room_id, "title": where if kind != "paused" else tr("房間暫停"), "body": body,
                 "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
 
+    def fcm_register(self, actor, bearer, device, token):
+        if actor != USER or self.identity_for_key(bearer) != USER:
+            raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
+        if not self._fcm:
+            raise RoomError(tr("核心未設定 Firebase"), 503)
+        if not isinstance(device, str) or not re.fullmatch(r"[a-f0-9-]{36}", device) or \
+                not isinstance(token, str) or not re.fullmatch(r"[!-~]{0,4096}", token):
+            raise RoomError(tr("裝置或推播代碼不正確"), 400)
+        self._fcm.register(device, token, hashlib.sha256(bearer.encode()).hexdigest())
+        return {"registered": bool(token)}
+
     def _push_user(self, kind, room_id, actor):
         pusher = self._pusher()
+        message = self.push_message(kind, room_id, actor)
+        self.notifications.publish(message)
         if pusher:
-            pusher.notify(USER, self.push_message(kind, room_id, actor), topic=f"{room_id}{kind}")
+            pusher.notify(USER, message, topic=f"{room_id}{kind}")
+        if self._fcm:
+            self._fcm.notify(message, self.state.get("keys", {}))
 
     def _push_post(self, room_id, actor, mentions, held, just_paused):
         """使用者自己講的不推；@使用者和對話框回話同一則只推一次（@ 優先）。"""

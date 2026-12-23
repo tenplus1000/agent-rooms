@@ -5,3 +5,5 @@ adapters/
 **/__pycache__/
 **/*.pyc
 .git/
+
+app/

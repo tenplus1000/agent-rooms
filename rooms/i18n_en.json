@@ -1,4 +1,6 @@
 {
+"核心未設定 Firebase": "Firebase is not configured on this core",
+"裝置或推播代碼不正確": "Invalid device or push token",
 "主對話的工具被拿掉": "the main conversation lost a tool",
 "加了內建子代理": "a built-in subagent was added",
 "紀錄裡出現新的紀錄種類": "a new record type appeared in the transcripts",

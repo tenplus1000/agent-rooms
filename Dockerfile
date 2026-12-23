@@ -1,8 +1,8 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-# 只有遠端簽章認證（rooms/sigauth.py）用得到；固定大版本，升級要自己決定、測過再升
-RUN pip install --no-cache-dir "cryptography~=51.0"
+# Remote authentication, Web Push and optional FCM HTTP v1.
+RUN pip install --no-cache-dir "cryptography~=51.0" "google-auth[requests]>=2.40,<3"
 COPY rooms/ ./rooms/
 
 ENV ROOMS_HOST=0.0.0.0 \

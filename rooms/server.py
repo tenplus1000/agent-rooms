@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 from rooms import i18n, sigauth
 from rooms.i18n import tr
-from rooms.core import USER, Core, RoomError
+from rooms.core import USER, USER_NAME, Core, RoomError
 
 # 遠端的人代表自己時才能用的入口：session 參數必須是它自己（使用者例外）
 SELF_ONLY = ("/api/listen", "/api/ack", "/api/touch", "/api/register", "/api/user_here", "/api/delivery")
@@ -136,6 +136,53 @@ def make_handler(core, remote=False):
                 self.close_connection = True          # 本文可能沒讀完，這條連線不能再用
                 raise
 
+        def _send_notifications(self, path, query):
+            from rooms.notifications import HEARTBEAT_MINUTES
+            token = self._bearer_token()
+            actor = self._bearer_actor(path, token, tr("事件串流要帶 Bearer 鑰匙"))
+            if actor != USER:
+                raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
+            minutes = int(query.get("heartbeat", HEARTBEAT_MINUTES))
+            if not 1 <= minutes <= 15:
+                raise ValueError("heartbeat: 1-15 min")
+            feed = core.notifications
+            cursor = feed.start(self.headers.get("Last-Event-ID") or query.get("since", ""))
+            if not event_slots.acquire(blocking=False):
+                raise RoomError(tr("事件串流連線已滿，請稍後重試"), 503)
+            self.close_connection = True
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(f": connected\nid: {feed.event_id(cursor)}\n\n".encode())
+                self.wfile.flush()
+                with selectors.DefaultSelector() as incoming:
+                    incoming.register(self.connection, selectors.EVENT_READ)
+                    remaining = minutes * 60
+                    while True:
+                        # Check for a closed socket without sending anything to the phone.
+                        step = min(10, remaining)
+                        cursor, events = feed.wait(cursor, step)
+                        if incoming.select(timeout=0) or core.identity_for_key(token) != USER:
+                            return
+                        remaining -= step
+                        if not events and remaining > 0:
+                            continue
+                        if not events:
+                            self.wfile.write(b": heartbeat\n\n")
+                        for n, message in events:
+                            data = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+                            self.wfile.write(f"id: {feed.event_id(n)}\ndata: {data}\n\n".encode())
+                        self.wfile.flush()
+                        remaining = minutes * 60
+            except OSError:
+                pass
+            finally:
+                event_slots.release()
+
         def _send_events(self, path):
             token = self._bearer_token() if remote else None
             if remote:
@@ -215,6 +262,8 @@ def make_handler(core, remote=False):
                 raw = re.fullmatch(r"/api/rooms/([^/]+)/upload_raw", url.path)
                 if method == "POST" and raw:
                     return self._send(200, {"ok": True, "result": self._stream_upload(url.path, raw.group(1), query)})
+                if method == "GET" and url.path == "/api/notifications":
+                    return self._send_notifications(url.path, query)
                 if method == "GET" and url.path == "/api/events":
                     return self._send_events(url.path)
                 if method == "GET" and url.path.startswith("/api/files/") and url.path != "/api/files/delete":
@@ -287,7 +336,9 @@ def make_handler(core, remote=False):
             return given
 
         def _push(self, method, path, a, actor):
-            """Web Push：拿公鑰與已訂閱的裝置、訂閱、退訂、送一則測試。只給使用者。"""
+            """Web Push 與安卓 FCM，只給使用者。"""
+            if method == "POST" and path == "/api/push/fcm":
+                return core.fcm_register(actor, self._bearer_token(), a.get("device"), a.get("token"))
             if method == "GET" and path == "/api/push":
                 return core.push_info(actor)
             if method == "POST" and path == "/api/push/subscribe":

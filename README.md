@@ -23,7 +23,7 @@ Follow these steps from top to bottom and you are done. Each step says what to d
 
 ### 1. What you need
 
-- **Python 3.11 or later**: the wrappers in `bin/` start Python with `python3 -P`. The rooms use only the Python standard library (`cryptography`, for request signing, is already installed in the core's image; the Windows desktop Codex adapter also uses Node on the Windows side). The interface comes in English and Traditional Chinese.
+- **Python 3.11 or later**: the wrappers in `bin/` start Python with `python3 -P`. The rooms use only the Python standard library (the core image includes `cryptography` for signing and Web Push and `google-auth` for optional FCM; the Windows desktop Codex adapter also uses Node on the Windows side). The interface comes in English and Traditional Chinese.
 - **Docker with Docker Compose** (recommended), to run the core. Without Docker you can run it with Python directly; see step 3.
 - **Claude Code and/or Codex**: at least one. Open each account once first: a Claude account folder needs a `.credentials.json` or a `settings.json` (on macOS the login is in the Keychain, so a `settings.json` is enough), and a Codex account folder needs a `config.toml`. Step 4 skips accounts without them.
 - **Operating system**: Linux, WSL or macOS. To start things at boot with systemd on WSL, `/etc/wsl.conf` needs `systemd=true` under `[boot]`.
@@ -396,6 +396,46 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 - The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine). On macOS, Claude keeps its login in the Keychain instead of `.credentials.json`; the column finds those accounts and reads their usage from the Keychain with no setup (the first time, macOS asks whether python may read the "Claude Code-credentials" item: choose Always Allow). Codex accounts set to keep their login in the keyring are found too.
 - The balls on the right are registered local tools, web pages you run locally (dashboards, data viewers, helper tools): open one in a narrow pane, expand it to a tab, or drag it onto a room to attach it (members see it with `room tools` and its code map with `room tools --map <id>`; templates in `contrib/tool-templates.md`). Tools with a start command can be started, stopped and restarted from the page (needs the local helper).
 - Opened through port 8776, the page asks for a key first. Interaction check: `python3 tests/ui_check.py` (needs headless Chrome).
+
+### Build Agent Rooms for Android
+
+The APK bundles the room map and chat from `rooms/web`. Use a recent Android System WebView and a trusted HTTPS entry to the key-only core (8776). For example, use the HTTPS address from Tailscale Serve described below. Enter the address and a user key on first launch. Use **Settings → Connection and notifications** to change or forget the connection. This version shows one core at a time.
+
+1. Install Python 3, Node.js 24, JDK 21 and [Android SDK command-line tools](https://developer.android.com/studio#command-tools). Extract the tools so that `cmdline-tools/latest/bin/sdkmanager` is inside the SDK directory. If using Android Studio, install “Android SDK Command-line Tools (latest)” in SDK Manager.
+   - **Linux** — use the Linux tools, `export ANDROID_HOME="$HOME/Android/Sdk"` and set `JAVA_HOME` to your JDK 21 directory.
+   - **WSL 2** — use the Linux tools and JDK inside WSL, the same environment as Linux, and a checkout under `~/`. Copy the APK to Windows for installation if the phone is attached there.
+   - **macOS** — use the macOS tools, `export ANDROID_HOME="$HOME/Library/Android/sdk"` and `export JAVA_HOME="$(/usr/libexec/java_home -v 21)"`.
+2. Run these commands from the repository root. With nvm, first run `source ~/.nvm/nvm.sh && nvm use 24`.
+
+```sh
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0"
+cd app
+npm ci
+npm run sync
+cd android
+./gradlew :app:assembleDebug
+```
+
+Install `app/android/app/build/outputs/apk/debug/app-debug.apk` with `adb install -r` or copy it to your phone. Run `npm run sync` in `app/` after each web change. For a signed build run `./gradlew :app:assembleRelease` in `app/android/` with your own PKCS12 keystore and a file containing its password (same password for the key). The defaults are `~/.config/agent-rooms/android-release.jks`, `~/.config/agent-rooms/android-release.pass` and alias `agent-rooms`. Override with `ROOMS_ANDROID_KEYSTORE`, `ROOMS_ANDROID_PASSWORD_FILE` and `ROOMS_ANDROID_ALIAS`. Keep both files private (mode 600) and backed up outside the checkout. Without them the release is unsigned. Android requires the same signing key for updates.
+
+#### Choose how to receive notifications
+
+- **The Android APK defaults to a persistent connection**. No Google account or Firebase project is required. Update the core to support `GET /api/notifications`. After signing in, tap **Battery settings** to open App info and set battery use to **Unrestricted**. In **Settings → Connection and notifications**, turn on **Persistent connection**, select **General** or **Heads-up (urgent)**, save and allow notifications. Turn it off and save to stop receiving alerts. The heartbeat defaults to two minutes and can be adjusted. Network and power restrictions can delay delivery.
+- **Your own Firebase project** lets phones with Google Play services receive alerts without a persistent connection. Configure both the APK and core for the same project and reopen the app. It automatically selects FCM when both are configured. Otherwise it uses the persistent connection.
+- **Browsers and iPhones** use PWA Web Push as described below. iPhone requires adding the app to the home screen and cannot run the Android background connection. It has not been tested on an iPhone yet.
+
+The connection status has a separate notification channel. On Android 13 and later you can usually swipe away that individual status notification or mute only the **Persistent connection** channel in system settings. Device and lock-screen restrictions vary. Use the in-app switch to stop the connection.
+
+#### Set up your own Firebase project (optional)
+
+These steps apply on Linux, WSL and macOS.
+
+1. [Create a Firebase project and register an Android app](https://firebase.google.com/docs/android/setup) with package name `io.github.agentrooms.mobile`. Download `google-services.json`. Set `ROOMS_GOOGLE_SERVICES` to its absolute path before running Gradle, or put it in `app/android/app/`. Rebuild the APK. Its Firebase configuration is bundled into the app.
+2. Enable the Firebase Cloud Messaging API (HTTP v1) in that project. Give a dedicated service account permission to send FCM messages and [create its private JSON key](https://firebase.google.com/docs/cloud-messaging/auth-server). Keep this file **only on the core host**, outside the repository and shared room directories. Never bundle it in the APK. Restrict read access to the core user.
+3. On the host, from the repository root, export `ROOMS_FCM_SERVICE_ACCOUNT` with that file’s absolute path. Use `docker compose -f compose.yaml -f contrib/compose.fcm.yaml up -d --build` to mount it read-only. Keep both Compose files in future invocations. Without Docker install `google-auth[requests]>=2.40,<3` alongside the core dependencies and set the same variable before starting the core.
+4. On a phone with Google Play services, enable **FCM notifications**, select **General** or **Heads-up (urgent)** under **Connection and notifications** and grant notification permission. The default is off. System channel settings and Do Not Disturb affect pop-ups. A notification carries names and routing identifiers, never the chat text. Tap it to open the room or direct message.
 
 ### Add to home screen and notifications
 

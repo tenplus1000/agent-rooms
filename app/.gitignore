@@ -1,0 +1,7 @@
+node_modules/
+www/
+*.jks
+*.keystore
+*.p12
+google-services.json
+android/app/src/main/res/mipmap-nodpi/

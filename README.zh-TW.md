@@ -23,7 +23,7 @@
 
 ### 1. 準備
 
-- **Python 3.11 以上**：`bin/` 底下的指令用 `python3 -P` 啟動。房間只用 Python 標準函式庫（簽章認證用的 `cryptography` 已經裝在核心的映像檔裡；Windows 桌面版 Codex 的轉接器另用 Windows 端的 Node）。介面有中文和英文。
+- **Python 3.11 以上**：`bin/` 底下的指令用 `python3 -P` 啟動。房間只用 Python 標準函式庫（核心映像檔已裝簽章與 Web Push 用的 `cryptography`、選用 FCM 的 `google-auth`；Windows 桌面版 Codex 的轉接器另用 Windows 端的 Node）。介面有中文和英文。
 - **Docker 與 Docker Compose**（建議）：用來跑核心。沒有 Docker 也可以直接用 Python 跑，見第 3 步。
 - **Claude Code 及／或 Codex**：至少一個。每個帳號都要先開過一次：Claude 的帳號資料夾裡要有 `.credentials.json` 或 `settings.json`（macOS 的登入存在鑰匙圈，有 `settings.json` 就行），Codex 的帳號資料夾裡要有 `config.toml`；沒有的帳號第 4 步會跳過。
 - **作業系統**：Linux、WSL、macOS。WSL 要用 systemd 開機自動啟動的話，`/etc/wsl.conf` 要有 `[boot]` 底下的 `systemd=true`。
@@ -396,6 +396,46 @@ bin/room on 工人1                     # 把下線的人叫回來
 - 左邊的額度欄可以收起來；帳號照自動找到的列出，也可以在上面新增、修改（資料夾、提醒線）、刪除（存在 `~/.config/agent-rooms/accounts.json`，每台機器自己的）。macOS 上 Claude 的登入存在鑰匙圈、沒有 `.credentials.json`：額度欄不用設定就找得到這些帳號、從鑰匙圈讀用量（第一次 macOS 會問要不要讓 python 讀「Claude Code-credentials」，按「永遠允許」）。Codex 設成把登入存在鑰匙圈的帳號也找得到。
 - 右邊的小球是登記的本機工具：本機在跑的網頁（儀表板、資料庫與檢視介面、助手工具），點開成窄窗、展開成分頁、拖到房間上就接到那間房（房裡的人用 `room tools` 看得到、`room tools --map <代號>` 看程式圖；模板見 `contrib/tool-templates.md`）；有啟動指令的可以在畫面上啟動、停止、重開（要有本機小幫手）。
 - 從 8776 打開的話會先要鑰匙。互動檢查：`python3 tests/ui_check.py`（要有 headless Chrome）。
+
+### 自己建 Android 版 Agent Rooms
+
+APK 打包同一份 `rooms/web`。手機要有新版 Android System WebView，並能經可信的 HTTPS 網址連到需要鑰匙的核心入口（8776），例如下一節的 Tailscale Serve。第一次打開填網址和使用者鑰匙。從「設定 → 連線與通知」可修改或移除連線。第一版一次使用一套核心。
+
+1. 安裝 Python 3、Node.js 24、JDK 21 和 [Android SDK 命令列工具](https://developer.android.com/studio#command-tools)。解壓後確認 SDK 目錄下有 `cmdline-tools/latest/bin/sdkmanager`。用 Android Studio 的話，在 SDK Manager 安裝 Android SDK Command-line Tools (latest)。
+   - **Linux** 用 Linux 版工具，執行 `export ANDROID_HOME="$HOME/Android/Sdk"`，把 `JAVA_HOME` 設成 JDK 21 目錄。
+   - **WSL 2** 在 WSL 裡裝 Linux 版工具和 JDK，環境變數同 Linux，把專案放在 `~/` 底下。手機接在 Windows 時，可把 APK 複製到 Windows 再安裝。
+   - **macOS** 用 macOS 版工具，執行 `export ANDROID_HOME="$HOME/Library/Android/sdk"` 和 `export JAVA_HOME="$(/usr/libexec/java_home -v 21)"`。
+2. 從專案根目錄執行以下指令。用 nvm 時先跑 `source ~/.nvm/nvm.sh && nvm use 24`。
+
+```sh
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-37" "build-tools;36.0.0"
+cd app
+npm ci
+npm run sync
+cd android
+./gradlew :app:assembleDebug
+```
+
+將 `app/android/app/build/outputs/apk/debug/app-debug.apk` 複製到手機安裝，或用 `adb install -r`。每次網頁改動後都要在 `app/` 重跑 `npm run sync`。要自己簽名，在 `app/android/` 跑 `./gradlew :app:assembleRelease`。預設讀自己的 PKCS12 金鑰檔 `~/.config/agent-rooms/android-release.jks`、密碼檔 `~/.config/agent-rooms/android-release.pass`（檔案與私鑰密碼相同），別名 `agent-rooms`。可分別用 `ROOMS_ANDROID_KEYSTORE`、`ROOMS_ANDROID_PASSWORD_FILE`、`ROOMS_ANDROID_ALIAS` 覆蓋。兩個檔案都放專案外，權限設 600，另做備份。沒有檔案會建出未簽名的 release。更新時必須沿用同一把簽名鑰匙。
+
+#### 手機通知怎麼選
+
+- **安卓 APK 預設用常駐連線**。不需 Google 帳號或 Firebase。先更新核心以支援 `GET /api/notifications`，手機首次登入時可點「電池設定」到系統的應用程式資訊，把電池用量設為「不受限制」。再到「設定 → 連線與通知」開「常駐連線」、選「一般」或「跳出式（緊急）」、儲存並允許通知。關掉開關並儲存就停止收通知。心跳預設每 2 分鐘，可調整。網路或電池限制可能影響到達時間。
+- **自己的 Firebase** 適合有 Google Play 服務、希望免常駐連線的手機。APK 與核心都設定好同一個專案後，重新開啟 App 會自動改用 FCM。少任一端就用常駐連線。
+- **瀏覽器或 iPhone** 可用下一節的 PWA Web Push，不用建 APK。iPhone 要先加到主畫面，無法用 APK 的背景常駐連線，尚未實機驗證。
+
+連線狀態與訊息通知各用獨立頻道。Android 13 以上通常可單獨滑掉狀態通知，或在系統通知設定只關「常駐連線」頻道。機型和鎖定畫面可能有限制。要停用連線請用 App 內開關。
+
+#### 自建 Firebase（選用）
+
+Linux、WSL、macOS 的步驟相同。
+
+1. [建 Firebase 專案並登記 Android App](https://firebase.google.com/docs/android/setup)，套件名填 `io.github.agentrooms.mobile`。下載 `google-services.json`，建置前把 `ROOMS_GOOGLE_SERVICES` 設成它的絕對路徑，或放在 `app/android/app/`。重建 APK，這份設定會打包進 App。
+2. 在同一專案啟用 Firebase Cloud Messaging API（HTTP v1），給專用服務帳號傳送 FCM 的權限，並[下載服務帳號私鑰 JSON](https://firebase.google.com/docs/cloud-messaging/auth-server)。這份檔案**只放核心主機**，放在專案與房間共用資料夾外，只給執行核心的帳號讀，切勿打包進 App。
+3. 在主機的專案根目錄把 `ROOMS_FCM_SERVICE_ACCOUNT` 匯出為服務帳號檔的絕對路徑。用 `docker compose -f compose.yaml -f contrib/compose.fcm.yaml up -d --build` 唯讀掛載，以後沿用這兩個 Compose 檔。不用 Docker 時，在核心環境另裝 `google-auth[requests]>=2.40,<3`，啟動前設定相同變數。
+4. 在有 Google Play 服務的手機上，進「連線與通知」開「FCM 通知」、選「一般」或「跳出式（緊急）」並允許通知。預設關閉。實際是否彈出也受系統頻道設定和勿擾模式影響。通知只帶人名、房名和導向用的識別碼，不含原文。點一下會進入對應的房間或私訊。
 
 ### 加到主畫面與推播
 

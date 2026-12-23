@@ -1,0 +1,12 @@
+# docker compose -f compose.yaml -f contrib/compose.fcm.yaml up -d --build
+services:
+  rooms:
+    environment:
+      ROOMS_FCM_SERVICE_ACCOUNT: /run/secrets/rooms-fcm.json
+    volumes:
+      - type: bind
+        source: ${ROOMS_FCM_SERVICE_ACCOUNT:?Set an absolute path to your Firebase service account JSON}
+        target: /run/secrets/rooms-fcm.json
+        read_only: true
+        bind:
+          create_host_path: false

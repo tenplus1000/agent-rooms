@@ -1,0 +1,33 @@
+<resources>
+    <string name="address">核心網址</string>
+    <string name="example">https://&lt;機器&gt;.ts.net/</string>
+    <string name="key">使用者鑰匙</string>
+    <string name="key_hint">貼上 room key 發的鑰匙</string>
+    <string name="hint">請確認這是你信任的核心。驗證成功後，鑰匙會加密保存在這支手機。</string>
+    <string name="connect">連線</string>
+    <string name="forget">移除這組連線</string>
+    <string name="invalid">請輸入不含路徑的 HTTPS 網址和使用者鑰匙。</string>
+    <string name="checking">正在驗證連線…</string>
+    <string name="denied">請確認使用者鑰匙是否正確，再試一次。</string>
+    <string name="offline">無法連到核心，請檢查網址、憑證和 Tailscale。</string>
+    <string name="storage">無法讀寫加密儲存，請重新輸入鑰匙。</string>
+    <string name="webview">請更新 Android System WebView，再重開 Agent Rooms。</string>
+    <string name="options">連線與通知</string>
+    <string name="edit">修改連線</string>
+    <string name="normal">一般</string>
+    <string name="urgent">跳出式（緊急）</string>
+    <string name="failed">通知註冊失敗，請檢查 Google Play 服務、網路和核心設定。</string>
+    <string name="disabled">請到 Android 系統設定允許通知。</string>
+    <string name="live">常駐連線</string>
+    <string name="push">FCM 通知</string>
+    <string name="battery">電池設定</string>
+    <string name="power_hint">要在背景接收通知，請到應用程式資訊的「電池」選「不受限制」，再到「設定 → 連線與通知」開啟常駐連線。連線期間會有一則狀態通知。</string>
+    <string name="minutes">心跳間隔（分鐘）</string>
+    <string name="connected">正在接收房間通知</string>
+    <string name="reconnecting">正在連線到核心…</string>
+    <string name="again">連線中斷，正在重試…</string>
+    <string name="apply">儲存</string>
+    <string name="later">稍後</string>
+    <string name="live_hint">開啟後會在背景保持連線，關閉後就不收通知。</string>
+    <string name="power_title">在背景接收通知</string>
+</resources>
