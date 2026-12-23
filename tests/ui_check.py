@@ -3444,6 +3444,8 @@ TOUR_LOCAL = """(() => {
     const clip = { on: true, why: '' };
     window.fetch = (f => (url, o) => String(url).includes('/local/clipboard/sync') ? Promise.resolve(new Response(JSON.stringify(clip))) : f(url, o))(window.fetch);
     window.toolPageUrl = async () => location.origin + '/';
+    // 測試用 http 打開，設定裡不會有「切換核心」：放一行同樣的鈕，看導覽框不框得到
+    languageSettings = (f => box => { box.append(el('div', { class: 'line' }, el('span', { text: location.host }), coreButton())); f(box); })(languageSettings);
     refreshLocal = refreshAccounts = refreshKeys = refreshToolStatus = async () => {};
     S.local = { acc: true, jl: true, open: true, window_accounts: {} };
     S.accounts = [{ name: 'claude', kind: 'claude', home: '/h', warn: 80, running: 0, usage: { five_hours: { used: 20 }, week: { used: 30 } } }];
@@ -3510,7 +3512,7 @@ def check_tour(mobile, room):
             print("   ", bad[-1], got["box"]); shot(device + "導覽有問題-" + str(len(seen)))
         elif os.environ.get("TOUR_SHOTS"):
             shot(f"{device}導覽-{len(seen):02d}-{got['title'].replace('/', '')[:16]}")
-        elif mobile and got["title"] in ("附檔", "開通知", "維修與常駐：兩個職位鈕"):
+        elif mobile and got["title"] in ("附檔", "開通知", "維修與常駐：兩個職位鈕", "直接翻到常駐私訊", "切換核心"):
             shot("手機導覽：" + got["title"].split("：")[0])
         was = js("document.querySelector('.driver-popover-progress-text').textContent")
         press(".driver-popover-next-btn")
@@ -5323,11 +5325,11 @@ def _():
     js("document.getElementById('help').click()"); settle(0.3)
     check("電腦「？」有私訊、通知與設定、手機與 App 三個主題", js("['dm', 'settings', 'phone'].every(id => document.querySelector(`#helpPanel [data-topic=\\\"${id}\\\"]`))"))
     key("Escape"); settle(0.3)
-    for tid, words in (("dm", ("按「對話」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
+    for tid, words in (("dm", ("輸入框左邊這顆", "按「對話」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
                        ("talk", ("輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
                        ("view", ("點空白處取消選取",)), ("member", ("等這一輪做完再收",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
-                       ("settings", ("正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
+                       ("settings", ("記下名稱和網址", "正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
                        ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "直接拖", "長按職位鈕拿起時震動"))):
         text = topic_text(tid)
         check(f"電腦「？」{tid}：寫到 " + "、".join(words), all(w in text for w in words))

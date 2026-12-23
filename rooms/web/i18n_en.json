@@ -1252,5 +1252,12 @@
 "請輸入不含路徑的 HTTPS 網址": "Enter an HTTPS address without a path",
 "已有這個網址": "This URL is already saved",
 "點名稱開啟另一套核心。第一次請在該站輸入鑰匙，也可以各自加到主畫面。這裡只管理本站的捷徑，不會更動其他站的鑰匙或通知。": "Tap a name to open another core. Enter its key there on your first visit. You can add each site to your home screen. These shortcuts are local to this site. Changes here leave other sites’ keys and notifications alone.",
-"瀏覽器無法儲存捷徑": "The browser could not save these shortcuts"
+"瀏覽器無法儲存捷徑": "The browser could not save these shortcuts",
+"（核心裝了獨立頁面才有這顆）": "(Only when the core has app pages installed)",
+"直接翻到常駐私訊": "Go straight to the resident chat",
+"輸入框左邊這顆直接打開你和常駐的私訊，不用先找職位鈕。核心裝了好幾個獨立頁面時，會先列出來讓你選。導覽不會替你打開。": "This button to the left of the message box opens your chat with the resident directly, without looking for the role button. When the core has several app pages, they are listed for you to choose from. The tour does not open it for you.",
+"看地圖時，從底下的輸入列往上滑，看到「放開翻頁」再放開，就到你和常駐的私訊。回地圖：從標題列往下滑，或點左上角的 ←。核心裝了好幾個獨立頁面時，會先列出來讓你選。導覽不會替你打開。": "On the map, swipe up from the message bar at the bottom and let go when you see \"Release to turn the page\" to reach your chat with the resident. To return to the map, swipe down from the title bar or tap ← at the top left. When the core has several app pages, they are listed for you to choose from. The tour does not open it for you.",
+"（用 https 網址打開，或用安卓 App 時才有）": "(Appears when this page is opened over https, or in the Android app)",
+"有好幾套房間（例如筆電一套、雲端一套）時用這裡換。App 記著每套的名稱、網址和鑰匙，點名稱就切過去。連不上時，提示旁邊也有這顆。": "Use this when you have more than one set of rooms, for example one on a laptop and one in the cloud. The app remembers each one's name, address and key; tap a name to switch. When the connection is lost, the same button appears next to the notice.",
+"有好幾套房間（例如筆電一套、雲端一套）時用這裡換：記下名稱和網址，點名稱就打開那一套。鑰匙和通知每個網址各自設定，第一次過去要在那裡輸入鑰匙。連不上時，提示旁邊也有這顆。": "Use this when you have more than one set of rooms, for example one on a laptop and one in the cloud: save a name and address, then choose the name to open it. Each address keeps its own key and notifications, so enter the key there on your first visit. When the connection is lost, the same button appears next to the notice."
 }

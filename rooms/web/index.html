@@ -6553,6 +6553,9 @@ const TOUR_TOPICS = [
       text: "<p>成員正在跑指令時，訊息要等那個指令跑完才進得去。不想等就按「立刻送」：私訊在對話框上面，房間訊息在那則下面的「還沒收到」旁邊。</p><p>用房間開的視窗都能立刻送；沒經房間開的（自己在終端機開的）才送不了，會顯示「不能立刻送」，點開看原因。</p>" },
     { title: "視窗裡講的也在這裡",
       text: "你在成員自己的視窗打的話，和它那一輪的回答，也會出現在對話框。它那一輪寫給你的內容會整段貼回來。" },
+    { sel: "#flipPage", where: "（核心裝了獨立頁面才有這顆）", title: "直接翻到常駐私訊",
+      text: "輸入框左邊這顆直接打開你和常駐的私訊，不用先找職位鈕。核心裝了好幾個獨立頁面時，會先列出來讓你選。導覽不會替你打開。",
+      phone: { sel: "#bar", text: "看地圖時，從底下的輸入列往上滑，看到「放開翻頁」再放開，就到你和常駐的私訊。回地圖：從標題列往下滑，或點左上角的 ←。核心裝了好幾個獨立頁面時，會先列出來讓你選。導覽不會替你打開。" } },
   ] },
   { id: "top", name: "上方狀態列", steps: [
     { sel: () => document.querySelector("#top [data-role][data-drag]") || document.querySelector("#top [data-role]"), side: "bottom", phone: { text: "<b>維修</b>管房間工具，房間壞了或訊息送不到時找它。<b>常駐</b>掌握全局、幫你派房。點一下開它的按鈕，再點一下收起。<p>這兩顆也能拖進房間，讓現任的加入那間房：按住 0.6 秒，看到名字放大浮起再拖。短按和滑過都不會帶走它，放回頂列就取消。</p>" }, title: "維修與常駐：兩個職位鈕",
@@ -6638,6 +6641,9 @@ const TOUR_TOPICS = [
       text: "選「自動」或「固定分母」，填用到幾 % 提醒負責人換人，按「儲存」。" },
     { sel: ".mobilePanel [data-clipsync] .line", where: "（本機小幫手開著，或用安卓 App 時才有這個開關）", demo: { panel: "settings" }, title: "剪貼簿同步",
       text: "<p>安卓 App 開著「常駐連線」時，電腦上複製的文字幾秒內就進手機的剪貼簿，長按就能貼上。電腦和手機各有一個開關。密碼管理程式標成機密的不送。</p><p>手機往電腦要按一下：複製後拉下通知，按狀態通知上的「傳到電腦」；或在別的 App 選「分享」→「傳到電腦」。</p>" },
+    { sel: () => document.querySelector(".mobilePanel [data-cores]")?.closest(".line"), where: "（用 https 網址打開，或用安卓 App 時才有）", demo: { panel: "settings" }, title: "切換核心",
+      text: () => apk ? "有好幾套房間（例如筆電一套、雲端一套）時用這裡換。App 記著每套的名稱、網址和鑰匙，點名稱就切過去。連不上時，提示旁邊也有這顆。"
+        : "有好幾套房間（例如筆電一套、雲端一套）時用這裡換：記下名稱和網址，點名稱就打開那一套。鑰匙和通知每個網址各自設定，第一次過去要在那裡輸入鑰匙。連不上時，提示旁邊也有這顆。" },
     { sel: () => document.querySelector(".mobilePanel [data-names]")?.closest(".line"), demo: { panel: "settings" }, title: "地圖房名固定大小",
       text: "預設關，房名跟著地圖一起縮放。開了之後，地圖縮小房名也看得清楚。只存在這台裝置。" },
     { sel: () => document.querySelector(".mobilePanel [data-reload]")?.closest(".line"), demo: { panel: "settings" }, title: "重新載入與新版本",
