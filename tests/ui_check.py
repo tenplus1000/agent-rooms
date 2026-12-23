@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
 from cli_bridge import WS  # noqa: E402
 from ui_tally import Tally  # noqa: E402
 
-EXPECTED = 1388
+EXPECTED = 1469
 tally = Tally(EXPECTED)
 
 PORT = int(os.environ.get("UI_CHECK_PORT", "8795"))      # 連用三個埠：核心、遠端入口、假小幫手；同時跑兩份就給不同的
@@ -398,7 +398,8 @@ def check_deadlines(mobile):
 
 
 def check_map_fit():
-    """手機地圖按「全部」：每間都在畫面內、置中、房名讀得到；鍵盤開著按、按完鍵盤才升起也一樣。放不下就停在房名不相疊的比例。"""
+    """手機地圖按「全部」：每間都在畫面內、置中、用滿寬或高；鍵盤開著按、按完鍵盤才升起也一樣。
+    房名預設跟著地圖縮放；設定「地圖房名固定大小」開了才至少 11px，放不下就停在房名不相疊的比例。"""
     kept = [r["room_id"] for r in call("GET", "/api/overview")["rooms"] if not r.get("desk") and not r.get("hidden")]
     for rid in kept:
         call("POST", f"/api/rooms/{rid}/hide", hidden=1)
@@ -428,11 +429,24 @@ def check_map_fit():
             const t = Math.min(...rooms.map(b => b.top)), b = Math.max(...rooms.map(b => b.bottom)), at = names.map(box);
             return { n: rooms.length, k: S.view.k, inside: l >= s.left && r <= s.right && t >= s.top && b <= s.bottom,
                 center: Math.max(Math.abs(l + r - s.left - s.right), Math.abs(t + b - s.top - s.bottom)) / 2,
+                fill: Math.max((r - l) / s.width, (b - t) / s.height),
                 font: Math.min(...names.map(n => parseFloat(getComputedStyle(n).fontSize))) * S.view.k,
                 apart: at.every((a, i) => at.slice(i + 1).every(c => a.right <= c.left - 5 || c.right <= a.left - 5 || a.bottom <= c.top + 1 || c.bottom <= a.top + 1)) }; })()""")
 
+    def scaled(got):
+        return abs(got["font"] - 14 * got["k"]) < .01
+
     def good(got, n):
-        return got["n"] == n and got["inside"] and got["center"] < 3 and got["font"] > 10.9 and got["apart"]
+        names = got["font"] > 10.9 and got["apart"] if fixed else scaled(got)
+        return got["n"] == n and got["inside"] and got["center"] < 3 and got["fill"] >= .85 and names
+
+    def setting(on):
+        tap("#mobileSettings"); js("document.querySelector('[data-names=on]').scrollIntoView({block: 'nearest'})"); settle()
+        tap(f"[data-names={'on' if on else 'off'}]")
+        pressed = js("document.querySelector('[data-names=on]')?.getAttribute('aria-pressed')")
+        shot("手機設定的房名固定大小" + ("開" if on else "關"))
+        tap(".mobilePanel h3 button")
+        return pressed == str(on).lower()
 
     size(860)
     # 實際用過的一種擺法：九間錯開，左右跨約 1500 個座標單位
@@ -440,33 +454,71 @@ def check_map_fit():
     for i, at in enumerate(spots):
         add(["短名", "長一點的房間名稱", "Room name 房間"][i % 3], *at)
     sync()
-    js("$('input').blur()"); press(); shut = look()
-    check("手機：按「全部」每間都在畫面內、置中、房名讀得到", good(shut, 9))
-    shot("手機全部看得到")
-    js("$('input').value = '打到一半'; $('input').focus()"); size(500)
-    check("手機：按完「全部」鍵盤才升起，照剩下的高度重新放好", good(look(), 9))
-    shot("手機全部看得到後鍵盤升起")
-    press()
-    check("手機：鍵盤開著按「全部」會收鍵盤，字還在", js("document.activeElement !== $('input') && $('input').value") == "打到一半")
-    size(860); again = look()
-    check("手機：鍵盤開著按，結果跟收著按一樣", good(again, 9) and abs(again["k"] - shut["k"]) < .001)
-    # 瀏覽器的鍵盤只蓋掉看得到的範圍，視窗大小不變
-    js("document.documentElement.style.setProperty('--mobile-dock-height', '400px')"); settle()
-    check("手機：視窗大小沒變、只有地圖變矮，也重新放好", good(look(), 9))
-    js("syncMobileDockOffset()"); settle()
-    js("S.view.x += 30; applyView()"); moved = js("JSON.stringify(S.view)"); size(500)
-    check("手機：自己移過地圖之後，鍵盤升降不動他的視角", js("JSON.stringify(S.view)") == moved)
-    size(860); js("$('input').value = ''; $('input').blur()"); clear()
+    tap("#mobileSettings")
+    check("手機：設定有「地圖房名固定大小」，預設關", js("document.querySelector('[data-names=off]')?.getAttribute('aria-pressed')") == "true")
+    tap(".mobilePanel h3 button")
+    for fixed in (False, True):
+        tag = "，房名固定大小" if fixed else ""
+        if fixed:
+            js("$('input').blur()"); press()
+            check("手機：打開「地圖房名固定大小」馬上生效，還停在「全部」", setting(True) and good(look(), 9))
+        js("$('input').blur()"); press(); shut = look()
+        check(f"手機：按「全部」每間都在畫面內、置中、用滿寬或高的 85%{tag or '，房名跟著地圖縮放'}", good(shut, 9))
+        shot("手機全部看得到" + tag)
+        js("$('input').value = '打到一半'; $('input').focus()"); size(500)
+        check("手機：按完「全部」鍵盤才升起，照剩下的高度重新放好" + tag, good(look(), 9))
+        shot("手機全部看得到後鍵盤升起" + tag)
+        press()
+        check("手機：鍵盤開著按「全部」會收鍵盤，字還在" + tag, js("document.activeElement !== $('input') && $('input').value") == "打到一半")
+        size(860); again = look()
+        check("手機：鍵盤開著按，結果跟收著按一樣" + tag, good(again, 9) and abs(again["k"] - shut["k"]) < .001)
+        # 瀏覽器的鍵盤只蓋掉看得到的範圍，視窗大小不變
+        js("document.documentElement.style.setProperty('--mobile-dock-height', '400px')"); settle()
+        check("手機：視窗大小沒變、只有地圖變矮，也重新放好" + tag, good(look(), 9))
+        js("syncMobileDockOffset()"); settle()
+        js("S.view.x += 30; applyView()"); moved = js("JSON.stringify(S.view)"); size(500)
+        check("手機：自己移過地圖之後，鍵盤升降不動他的視角" + tag, js("JSON.stringify(S.view)") == moved)
+        size(860); js("$('input').value = ''; $('input').blur()")
+        js("S.view.k = 1.5; applyView()")
+        check("手機：放大之後房名跟著放大" + tag, scaled(look()))
+    clear()
     for i in range(40):
         add(f"很長的房間名稱第{i + 1}間", i % 10 * 300, i // 10 * 300)
     sync(); press(); many = look()
     check("手機：房間多到放不下時，停在房名讀得到、不相疊的比例，置中，其餘滑過去看",
           many["n"] == 40 and not many["inside"] and many["center"] < 3 and many["font"] > 10.9 and many["apart"])
     shot("手機房間多到放不下")
+    fixed = False
+    check("手機：關掉「地圖房名固定大小」，40 間也全部放進畫面", setting(False) and good(look(), 40))
     clear()
     for rid in kept:
         call("POST", f"/api/rooms/{rid}/hide", hidden=0)
     sync(); js("fitMobileMap()"); settle()
+
+
+def check_fixed_names():
+    """電腦：同一個設定。縮小地圖時房名預設跟著縮，開了至少 11px，重新載入還在。"""
+    font = "Math.min(...[...document.querySelectorAll('#svg .room-label')].map(n => parseFloat(getComputedStyle(n).fontSize))) * S.view.k"
+    near = lambda want: abs(js(font) - want) < .05
+
+    def setting(on):
+        click(*center("#deskSettings")); settle()
+        js("document.querySelector('[data-names=on]').scrollIntoView({block: 'nearest'})"); settle()
+        click(*center(f"[data-names={'on' if on else 'off'}]")); settle()
+        click(*center(".mobilePanel h3 button")); settle()
+
+    before = js("JSON.stringify(S.view)")
+    js("S.view.k = .7; applyView()")
+    check("電腦：房名預設跟著地圖縮放", near(14 * .7))
+    setting(True)
+    check("電腦：打開「地圖房名固定大小」，縮小時房名 11px", near(11) and js("S.view.k") == .7)
+    ws.cdp("Page.reload"); time.sleep(2.5); settle()
+    check("電腦：重新載入後設定還在，房名一開始就是 11px", near(11))
+    js("S.view.k = 1; applyView()")
+    check("電腦：放大時房名照原本大小", near(14))
+    js("S.view.k = .7; applyView()"); setting(False)
+    check("電腦：關掉就跟著地圖縮放", near(14 * .7))
+    js(f"S.view = {before}; applyView()")
 
 
 def check_canvas(mobile):
@@ -3011,6 +3063,7 @@ try:
     call("POST", "/api/desk", session="m"); sync()
     check_deadlines(False)
     check_canvas(False)
+    check_fixed_names()
     check_hold_drag(False)
     check_desk(False)
     check_blank_tap(False)
@@ -4519,12 +4572,20 @@ try:
     # 用實際位置分行，也點測晶片兩端，避免邊界正確但被遮住。
     # 右上角：「設定」疊在「?」正上方、右緣對齊，沒進房清單讓出這一欄
     def check_corner(label):
-        got = js("""(() => { const r = id => document.getElementById(id).getBoundingClientRect(),
-            s = r('deskSettings'), h = r('help'), l = r('loose'), t = r('top');
-            return { above: s.bottom <= h.top, right: Math.abs(s.right - h.right) < 1,
-                     inside: s.top >= t.top && h.bottom <= t.bottom, clear: l.right <= Math.min(s.left, h.left) }; })()""")
-        check(label + "：設定在說明鈕正上方、右緣對齊", got["above"] and got["right"])
-        check(label + "：兩顆鈕在頂列內、清單沒被蓋住", got["inside"] and got["clear"])
+        got = js("""(() => { const r = id => $(id).getBoundingClientRect(), font = id => getComputedStyle($(id)).fontSize,
+            s = r('deskSettings'), h = r('help'), l = r('loose'), t = r('top'), n = r('newRoom');
+            return { right: Math.abs(s.right - h.right) < 1, inside: s.top >= t.top && h.bottom <= t.bottom,
+                     height: s.height === n.height && h.height === n.height, square: h.width === h.height,
+                     font: ['deskSettings', 'help'].every(id => font(id) === font('newRoom')),
+                     top: s.top - t.top, aligned: s.top === n.top, gap: h.top - s.bottom,
+                     clear: Math.min(s.left, h.left) - l.right }; })()""")
+        check(label + "：設定在說明鈕正上方、右緣對齊", got["gap"] >= 0 and got["right"])
+        check(label + "：兩顆鈕在頂列內", got["inside"])
+        check(label + "：設定、說明和開房間同高", got["height"])
+        check(label + "：字級跟開房間相同、說明鈕等寬高", got["font"] and got["square"])
+        check(label + "：設定上緣跟開房間對齊、距頂至少 4px", got["aligned"] and got["top"] >= 4)
+        check(label + "：設定和說明鈕相隔至少 4px", got["gap"] >= 4)
+        check(label + "：右欄離清單含捲軸至少 8px", got["clear"] >= 8)
 
     def check_top(count, width):
         ws.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
@@ -4582,12 +4643,15 @@ try:
         to_end()
         check(label + "：捲到底看見最後一顆、晶片完整、固定鈕可點", last_chip_ok() and js(visible))
 
-    # 清單只有一行時頂列最矮：兩顆疊起來也不能把它撐高
+    # 清單只有一行時，頂列要容得下直排的兩顆鈕，畫面也跟著往下讓。
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
     check_corner("電腦清單一行")
-    check("電腦清單一行：頂列不加高", js("(() => { const l = document.getElementById('loose'); return l.scrollHeight <= 28 && document.getElementById('top').offsetHeight <= 45; })()"))
+    check("電腦清單一行：畫面在頂列下方", js("$('loose').scrollHeight <= 28 && Math.abs($('stage').getBoundingClientRect().top - $('top').offsetHeight) < 1"))
     shot("電腦頂列一行")
     spawn(0, 60)
+    # 窄版電腦會縮小左側按鈕間距，右欄仍要避開捲軸。
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=900, height=900, deviceScaleFactor=1, mobile=False); settle()
+    check_corner("電腦 900 寬 60 人")
     check_top(60, 1400)
     check_top(60, 1100)
     check("畫面跟著頂列往下讓", js("Math.abs(document.getElementById('stage').getBoundingClientRect().top - document.getElementById('top').offsetHeight) < 1 && document.getElementById('top').offsetHeight > 44"))

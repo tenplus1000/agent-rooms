@@ -29,23 +29,18 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #top { position: fixed; top: var(--visible-top, 0px); left: 0; right: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 0 14px; background: rgba(14, 17, 22, 0.9); border-bottom: 1px solid var(--line); z-index: 20; }
 #top .title { font-weight: 600; letter-spacing: 1px; }
-#top #deskSettings { margin-left: auto; }
-#top #deskSettings + .hint { margin-left: 0; }
-#top .hint { color: var(--dim); font-size: 12px; margin-left: auto; cursor: pointer; border: 1px solid var(--line); background: none; padding: 0;
-  border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; }
+#deskCorner { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; padding: 6px 0 6px 6px; }
+#deskCorner #help { aspect-ratio: 1; padding-inline: 0; border-radius: 50%; background: none; color: var(--dim); }
 #outfix { display: flex; align-items: center; gap: 8px; flex: none; min-height: 28px; }
 #loose { align-items: center; align-content: flex-start; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
 /* 電腦：清單橫跨「房間」到右上角之前，固定鈕疊在第一行留給它們的空間；右上角「設定」在上、「?」在下。 */
 #top:has(#loose.wrap) { display: grid; grid-template-columns: repeat(4, max-content) minmax(0, 1fr) max-content; align-items: start; }
 #top:has(#loose.wrap) > :is(.title, button) { grid-row: 1; z-index: 1; margin-top: 6px; }
-#top:has(#loose.wrap) > :is(.title, #help) { margin-top: 10px; }
-#top:has(#loose.wrap) > .title { grid-column: 1; }
+#top:has(#loose.wrap) > .title { grid-column: 1; margin-top: 10px; }
 #top:has(#loose.wrap) > #newRoom { grid-column: 2; }
 #top:has(#loose.wrap) > #hiddenRooms { grid-column: 3; }
 #top:has(#loose.wrap) > #fit { grid-column: 4; }
-#top:has(#loose.wrap) > :is(#deskSettings, #help) { grid-column: -2; justify-self: end; height: 20px; }
-#top:has(#loose.wrap) > #deskSettings { margin-top: 1px; padding: 0 8px; font-size: 12px; }
-#top:has(#loose.wrap) > #help { width: 20px; margin-top: 23px; }
+#top:has(#loose.wrap) > #deskCorner { grid-area: 1 / -2; }
 #outside:has(#loose.wrap) { display: grid; grid-template-columns: subgrid; grid-area: 1 / 1 / 2 / -2; padding: 7px 0 3px; }
 #outside:has(#loose.wrap) #outfix { grid-area: 1 / 5; place-self: start; z-index: 1; }
 #loose.wrap { z-index: 0; grid-area: 1 / 1 / 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 8px; max-height: 96px;
@@ -156,7 +151,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #world svg:has(> .driver-active-element) { overflow: visible !important; }
 .room-label { fill: var(--text); font-size: var(--label-size, 14px); font-weight: 600; cursor: grab; user-select: none; }
 .room-sub { fill: var(--dim); font-size: 11px; user-select: none; }
-/* 手機縮小地圖時房名不跟著變小（labelSize），房名上面的工具名和泡泡往上讓出它長高的部分 */
+/* 設定「地圖房名固定大小」開著時，地圖縮小房名不跟著變小（labelSize），房名上面的工具名和泡泡往上讓出它長高的部分 */
 #world .room-tool { transform: translateY(calc(14px - var(--label-size, 14px))); }
 #world .bubble { margin-top: calc(14px - var(--label-size, 14px)); }
 .room-note { fill: var(--warn); font-size: 11px; cursor: pointer; user-select: none; }
@@ -924,8 +919,10 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   <button id="hiddenRooms" title="隱藏的房間：不畫在圖上的房。上面是照常運作的，下面是暫停的（訊息照記、不叫醒人）">隱藏的房間</button>
   <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
-  <button id="deskSettings" class="deskonly" aria-haspopup="dialog" title="設定">設定</button>
-  <button class="hint" id="help" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</button>
+  <div id="deskCorner" class="deskonly">
+    <button id="deskSettings" aria-haspopup="dialog" title="設定">設定</button>
+    <button class="hint" id="help" title="滾輪縮放、拖空白處移動畫面&#10;點房間的頂面選它，拖房名搬房間&#10;Shift＋左鍵選多間，拖其中一間就整組一起搬&#10;拖點換房：拖到 ★ 換負責人，拖離 ★ 卸任，拖到上面的狀態列就是離開房間&#10;點常駐／維修進入跟它講話的模式，再點一下離開&#10;Esc 關最上層">?</button>
+  </div>
 </div>
 <div class="mobile" id="mobileRooms"></div>
 <div class="mobile" id="drawerShade"></div>
@@ -991,11 +988,13 @@ const roomBorn = store.get("born", {});       // 上面兩個記的是哪一間�
 // ── 視角：平移＋縮放 ─────────────────────────────
 const ZOOM_MIN = 0.05;   // 412px 寬能看 8240 個座標單位；內容更分散時「全部」可再縮小
 S.view = store.get("view", { x: 0, y: 0, k: 1 });
-// 手機上房名在螢幕上至少這麼大，地圖縮小時不跟著縮；縮到比「全部」還小才一起縮，免得疊成一團。
+// 房名預設跟著地圖縮放。設定「地圖房名固定大小」開著時，在螢幕上至少這麼大；縮到比「全部」還小才一起縮，免得疊成一團。
 const LABEL = 14, LABEL_MIN = 11;
+let fixedNames = store.get("fixedNames", false);
 const labelSize = k => Math.max(LABEL, LABEL_MIN / k);
 function sizeLabels(k) {
-  const world = $("world"), px = mobileLayout() ? labelSize(Math.max(k, S.labelFit || 0)) + "px" : "";
+  if (fixedNames && rooms().length) S.labelFit ??= labelFloor();      // 還沒按過「全部」（電腦沿用上次的視角）：以房名不相疊為限
+  const world = $("world"), px = fixedNames ? labelSize(Math.max(k, S.labelFit || 0)) + "px" : "";
   if (world.style.getPropertyValue("--label-size") !== px) world.style.setProperty("--label-size", px);
 }
 // 房名保持 LABEL_MIN 時，任兩個房名都不相疊的最小比例。放大到原尺寸還是疊的，是房間本來就擺在一起，不算。
@@ -1011,6 +1010,12 @@ function labelFloor() {
     if (k <= LABEL_MIN / LABEL) floor = Math.max(floor, k);
   }));
   return floor;
+}
+function setFixedNames(on) {
+  store.set("fixedNames", fixedNames = on);
+  S.labelFit = undefined;
+  if (S.fitted) S.fitted.w = 0;      // 手機還停在「全部」：外框跟著房名變，重新放一次
+  applyView(); recoverView();
 }
 function applyView() {
   if (!S.floatView) sizeLabels(S.view.k);     // 替虛線房讓位時整張圖等比縮，房名也一起
@@ -1091,10 +1096,10 @@ function fitAll(e) {
     return true;
   };
   S.labelFit = 0;
-  if (mobile) sizeLabels(1);
+  sizeLabels(1);
   if (!measure()) return;
   let k = fit;
-  if (mobile) {
+  if (fixedNames) {
     // 房名不跟著縮，地圖越小它佔的比例越大：照這個比例的房名重量，直到放得下
     const floor = labelFloor();
     k = Math.max(fit, floor);
@@ -1587,6 +1592,7 @@ function mobileHelp() {
       "「語言 Language」切換中文、English，所有裝置一起換。",
       "「成員上下文」設定怎麼算、用到幾 % 提醒換人。",
       "「長按職位鈕拿起時震動」預設關，只存在這支手機，iPhone 不支援。",
+      "「地圖房名固定大小」預設關，房名跟著地圖縮放；開了之後，地圖縮小房名也看得清楚。",
       "要更新畫面：在頁面最上面往下拉，或按「設定」裡的「重新載入」。出現「有新版本」就點它。",
       "連不上電腦時，最上面出現「連線中斷，重新連線中…」，連上後自己補上，打到一半的字還在。一直連不上就看 Tailscale 和電腦有沒有開。"]],
   ];
@@ -5460,6 +5466,10 @@ function openSettings() {
   clipboardSettings(box);
   languageSettings(box);
   contextSettings(box);
+  const names = ["關", "開"].map((text, i) => el("button", { text, "data-names": i ? "on" : "off", "aria-pressed": String(fixedNames === !!i),
+    on: { click: () => { setFixedNames(!!i); names.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i))); } } }));
+  box.append(el("div", { class: "line" },
+    el("span", {}, document.createTextNode("地圖房名固定大小"), el("small", { text: "開著時，地圖縮小房名也不會小到看不清楚；關著就跟房間一起縮放。只存在這台裝置" })), ...names));
 }
 // 剪貼簿同步：電腦和手機各有自己的開關。電腦的存在那台電腦（本機小幫手），手機的存在 App
 function clipboardSettings(box) {
@@ -7029,7 +7039,10 @@ function paintOverview(firstLoad) {
   render();
   if (S.hidFill) S.hidFill();
   if (firstLoad && mobileLayout()) fitMobileMap();
-  if (firstLoad && !mobileLayout() && !store.get("viewSet", false)) { fitAll(); store.set("viewSet", true); }
+  if (firstLoad && !mobileLayout()) {
+    if (store.get("viewSet", false)) sizeLabels(S.view.k);      // 房間畫好了才量得到房名
+    else { fitAll(); store.set("viewSet", true); }
+  }
 }
 
 $("newRoom").addEventListener("click", newRoom);
