@@ -63,13 +63,36 @@ ICONS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/favicon.ico": ("fav
          "/badge-96.png": ("badge-96.png", "image/png")}
 
 
+def web_index(lang):
+    """把獨立頁面當資料放進首頁。APK、瀏覽器和離線快取拿同一份，不另開讀檔入口。"""
+    pages = []
+    for manifest in sorted((INDEX_HTML.parent / "pages").glob("*/page.json")):
+        directory = manifest.parent
+        html = directory / "index.html"
+        if directory.parent.is_symlink() or directory.is_symlink() or manifest.is_symlink() or html.is_symlink():
+            continue
+        try:
+            info = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(info, dict):
+                raise ValueError
+            name = info.get("en", info["name"]) if lang == "en" else info["name"]
+            if not all(isinstance(s, str) and s.strip() for s in (name, info["icon"])):
+                raise ValueError
+            pages.append(dict(name=name, icon=info["icon"], html=html.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError):
+            print(f"Skipping invalid page: {directory.name}", file=sys.stderr)
+    # 即使頁面內有 </script>，也不能結束外層的 script。
+    bundle = json.dumps(pages).replace("<", r"\u003c").encode()
+    return i18n.page(INDEX_HTML, lang).replace(b"/*__PAGES__*/[]", bundle, 1)
+
+
 def web_build(lang="zh"):
     """畫面檔（網頁、sw.js、manifest、圖示）的內容雜湊。送 sw.js 時換進 __BUILD__：畫面一改，sw.js 的位元組就變，
     瀏覽器才認得有新版，已開著的 App 才能提示「有新版本」。"""
     h = hashlib.sha256()
     for path in sorted({INDEX_HTML, *(INDEX_HTML.parent / n for n, _ in ICONS.values())}):
         if path.exists():
-            h.update(path.name.encode() + b"\0" + i18n.page(path, lang))
+            h.update(path.name.encode() + b"\0" + (web_index(lang) if path == INDEX_HTML else i18n.page(path, lang)))
     return h.hexdigest()[:12]
 
 TASK_ACTIONS = {
@@ -464,7 +487,7 @@ def make_handler(core, remote=False):
                     return i18n.page(icon, lang), kind
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():
-                    return i18n.page(INDEX_HTML, core.language()), "text/html; charset=utf-8"
+                    return web_index(core.language()), "text/html; charset=utf-8"
                 return b"agent-rooms core", "text/plain; charset=utf-8"
             if method == "POST" and path == "/api/shelve_hint":
                 if a.get("keep"):

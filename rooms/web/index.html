@@ -909,6 +909,21 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
 .driver-popover.ar-tour .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
 .driver-popover.ar-tour .driver-popover-arrow-side-left { border-left-color: var(--panel); }
 .driver-popover.ar-tour .driver-popover-arrow-side-right { border-right-color: var(--panel); }
+#flipPage { align-self: center; width: 38px; height: 38px; color: var(--accent); padding: 0; }
+#flipPage svg { vertical-align: middle; }
+#appPage { background: var(--bg); flex-direction: column; align-items: stretch; justify-content: flex-start; }
+#appPage header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 8px; display: flex; align-items: center; gap: 10px; }
+#appPage button { min-height: 40px; min-width: 40px; }
+#appPage iframe { border: 0; flex: 1; }
+#appPage nav { display: grid; padding: 16px; gap: 10px; overflow: auto; }
+#pagePeek { position: fixed; z-index: 55; inset: var(--visible-top) 0 var(--mobile-keyboard-inset, 0px);
+  display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 16px; pointer-events: none;
+  background: linear-gradient(var(--panel2), var(--bg) 220px); border-radius: 20px 20px 0 0;
+  box-shadow: 0 -6px 24px #0006; border-top: 1px solid var(--line); }
+#pagePeek.down { justify-content: end; border-radius: 0 0 20px 20px; box-shadow: 0 6px 24px #0006; }
+#pagePeek b { font-size: 17px; }
+#pagePeek span { color: var(--dim); font-size: 13px; }
+#pagePeek.ready b { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -944,6 +959,11 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
     width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
     <path d="M21 11.5 12.5 20a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.66 5.66l-9 9a2 2 0 0 1-2.83-2.83L15 6.16"/>
   </svg></button>
+  <button class="deskonly" id="flipPage" aria-label="開啟獨立頁面" hidden>
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M4 18V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8l-6 6H6a2 2 0 0 1-2-2Z M14 20v-6h6 M8 11l4-4 4 4"/>
+    </svg>
+  </button>
   <textarea id="input" placeholder="輸入訊息（@名字 可以找任何房間的人；Enter 送出，Shift+Enter 換行；截圖直接貼上）"></textarea>
   <button id="send">送出</button>
   <input type="file" id="filepick" multiple style="display:none">
@@ -1570,6 +1590,7 @@ function mobileHelp() {
       "@ 名單先列這間房的人，再來是維修、常駐，分隔線下面是其他房的人。",
       "點個人，再到待辦裡看記事本和看板。"]],
     ["dm", "私訊", [
+      "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
       "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
       "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「對話」。背景成員和遠端成員不用開視窗。",
       "開著對話框時，地圖上它的左上角有小泡泡。它回了你還沒看，是小紅點。",
@@ -2262,13 +2283,27 @@ function chatBtn(m, before) {
     title: blocked || "只有你和它的對話，房間裡的人看不到",
     on: { click: () => { if (blocked && !a.dm) return toast(`${a.name}：${blocked}`); before?.(); openDm(m); } } });
 }
-async function openDm(m) {
+async function openDm(m, page) {
   try {
     const got = await api("POST", "/api/dm", { session: m.session });
     await refresh();
+    if (page) {
+      if (page !== appPage) return;  // 等回應時已返回或點了別的通知
+      closeLayer("appPage");
+      if (resident()?.sid !== m.session) return toast("常駐已更換，請重新開啟。");
+    }
     openWin(got.room_id);
+    if (page && S.wins[got.room_id]) {
+      const w = S.wins[got.room_id];
+      w.fromPage = true;
+      w.el.addEventListener("touchmove", moveFlip, { passive: false });
+    }
     await dmStart(got.room_id);
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    if (page && page !== appPage) return;
+    if (page) closeLayer("appPage");
+    toast(e.message);
+  }
 }
 // 請小幫手開視窗；開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
 // 背景成員例外：它本來就沒有視窗，訊息由轉送程式在背景送進去、回答貼回來，不請小幫手開視窗。
@@ -2538,7 +2573,7 @@ const VIEWER = DEVICE + "-" + Math.random().toString(36).slice(2), DM_BEAT = 100
 let dmOpen = {}, dmReports = 0;                // session -> 上次報的「看到第幾則」；這一頁報了幾次
 const dmInFront = () => document.visibilityState === "visible" && document.hasFocus();
 // 眼前是不是正開著這間房（或私訊）。跳通知之前，service worker 和安卓 App（MainActivity.viewing）都來問這一頁
-function viewingRoom(roomId) { return !!S.wins[roomId] && dmInFront() && (!mobileLayout() || roomId === chatId); }
+function viewingRoom(roomId) { return !appPage && !!S.wins[roomId] && dmInFront() && (!mobileLayout() || roomId === chatId); }
 function dmReport(session, seen, on) {         // keepalive：離開頁面的那一刻也送得出去
   return api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen, n: ++dmReports }, { keepalive: true });
 }
@@ -6715,6 +6750,137 @@ async function pushHash(endpoint) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
   return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join("").slice(0, 12);
 }
+// 獨立頁面隨首頁送來。程式只在無同源權限的 iframe 裡跑，每次開頁給一個專用的訊息埠。
+const appPages = /*__PAGES__*/[];
+const pageTitle = () => appPages.length === 1 ? appPages[0].name : "獨立頁面";
+const resident = () => globals().find(g => g.kind === "resident");
+let appPage = null;
+function pageUpdate() {
+  // 只傳畫面用得到的狀態，不交出鑰匙、總覽或通用的 HTTP 代理。
+  const g = resident();
+  appPage.port?.postMessage({ type: "update", resident: g ? { name: g.name, unread: dmUnread(agentBy(g.sid)) } : null });
+}
+function showAppPage() {
+  if (appPage || !appPages.length) return;
+  $("input").blur();
+  const back = () => closeLayer("appPage");
+  const title = el("b", { text: pageTitle() });
+  const panel = el("section", { id: "appPage", class: "layer", role: "dialog", "aria-label": pageTitle() },
+    el("header", {}, el("button", { text: "←", "aria-label": "回地圖", on: { click: back } }), title));
+  panel.addEventListener("touchmove", moveFlip, { passive: false });
+  const current = appPage = { panel };
+  document.body.append(panel);
+  pushLayer(() => {
+    current.port?.close(); panel.remove(); appPage = null; dmPresence();
+  }, "appPage");
+  dmPresence();
+  function load(item) {
+    title.textContent = item.icon + " " + item.name;
+    const frame = el("iframe", { sandbox: "allow-scripts", title: item.name, referrerpolicy: "no-referrer" });
+    frame.addEventListener("load", () => {
+      if (current !== appPage) return;
+      const { port1, port2 } = new MessageChannel();
+      current.port = port1;
+      port1.onmessage = ({ data }) => {
+        if (current !== appPage) return;
+        if (data?.type === "back") return back();
+        if (data?.type !== "open-resident" || current.opening) return;
+        const g = resident(), a = g && agentBy(g.sid);
+        if (!a || (a.dm_blocked && !a.dm)) {
+          back(); toast(a?.dm_blocked || "還沒指定常駐，請先在地圖上指定。"); return;
+        }
+        current.opening = true;
+        openDm(a, current);
+      };
+      frame.contentWindow.postMessage({ type: "ready", lang: document.documentElement.lang }, "*", [port2]);
+      pageUpdate();
+    }, { once: true });
+    frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
+    panel.append(frame);
+  }
+  if (appPages.length === 1) load(appPages[0]);
+  else {
+    const list = el("nav");
+    for (const item of appPages) list.append(el("button", { text: item.icon + " " + item.name,
+      on: { click: () => { list.remove(); load(item); } } }));
+    panel.append(list);
+  }
+}
+$("flipPage").hidden = !appPages.length;
+$("flipPage").title = pageTitle();
+$("flipPage").onclick = () => showAppPage();
+
+// 地圖只從輸入列向上。私訊只在本入口開過的那扇窗，從標題或已到頂的紀錄向下。
+// touchstart 不攔，保留輸入框焦點、送到選單、附檔和送出原有的點按處理。
+const FLIP_DISTANCE = 72;
+let flip = null;
+function clearFlip() {
+  flip?.peek?.remove();
+  flip = null;
+}
+function flipSource(target) {
+  if (!mobileLayout() || !appPages.length || !S.ov || !target.closest || document.querySelector(".picked")) return;
+  if (appPage) return S.layers.at(-1)?.id === "appPage" && target.closest("#appPage header") && appPage.panel;
+  if (chatId) {
+    const w = S.wins[chatId];
+    if (!w?.fromPage || w.layer !== S.layers.at(-1)?.id || target.closest("button, a, input, textarea")) return;
+    if (target.closest(".activeChat header") || (target.closest(".activeChat .log") && w.log.scrollTop <= 0 && w.first === 1)) return w.el;
+    return;
+  }
+  if (!target.closest("#bar") || !document.body.classList.contains("mobileMap") || mobilePage ||
+      S.layers.some(l => l.id !== "selection")) return;
+  const input = $("input");
+  if (target.closest("#input") && (input.scrollHeight > input.clientHeight + 1 ||
+      input.selectionStart !== input.selectionEnd || !getSelection().isCollapsed)) return;
+  return $("bar");
+}
+addEventListener("touchstart", e => {
+  clearFlip();
+  if (e.touches.length !== 1) return;
+  const source = flipSource(e.target);
+  if (!source) return;
+  const t = e.touches[0];
+  flip = { source, x: t.clientX, y: t.clientY, down: source !== $("bar"), start: e.timeStamp };
+}, { passive: true });
+$("bar").addEventListener("touchmove", moveFlip, { passive: false });
+function moveFlip(e) {
+  if (!flip || flip.source !== e.currentTarget) return;
+  const t = e.touches[0], dx = Math.abs(t.clientX - flip.x);
+  const d = (t.clientY - flip.y) * (flip.down ? 1 : -1);
+  if (!flip.peek) {
+    if (e.timeStamp - flip.start > 450 || !e.cancelable) return clearFlip();
+    if (Math.max(dx, Math.abs(d)) < 8) return;
+    if (d <= dx * 1.5) return clearFlip();
+    const label = flip.down ? "回地圖" : pageTitle();
+    flip.peek = el("div", { id: "pagePeek", class: flip.down ? "down" : "", "aria-hidden": "true" },
+      el("b", { text: (flip.down ? "↓ " : "↑ ") + label }), el("span"));
+    document.body.append(flip.peek);
+  }
+  if (e.cancelable) e.preventDefault();
+  flip.go = d >= FLIP_DISTANCE && d > dx * 1.5;
+  flip.peek.lastChild.textContent = flip.go ? "放開翻頁" : flip.down ? "往下滑" : "往上滑";
+  flip.peek.classList.toggle("ready", flip.go);
+  const offset = Math.max(0, d);
+  flip.peek.style.transform = flip.down ? `translateY(calc(-100% + ${offset}px))` : `translateY(calc(100% - ${offset}px))`;
+}
+addEventListener("touchcancel", clearFlip);
+addEventListener("touchend", e => {
+  if (!flip) return;
+  const { source, peek, go, down } = flip;
+  flip = null;
+  if (!peek) return;
+  if (e.cancelable) e.preventDefault();
+  const turn = go && source === flipSource(e.target);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) peek.remove();
+  else {
+    const end = turn ? "translateY(0)" : down ? "translateY(-100%)" : "translateY(100%)";
+    const animation = peek.animate([{ transform: peek.style.transform }, { transform: end, opacity: 0 }],
+      { duration: turn ? 190 : 120, easing: "ease-out" });
+    animation.onfinish = animation.oncancel = () => peek.remove();
+  }
+  if (turn) { if (down) closeTop(); else showAppPage(); }
+}, { passive: false });
+
 // 重新載入：App（獨立視窗）沒有網址列，所以設定裡有鈕、手機頁面頂端可以下拉。service worker 是網路優先，重載拿到的就是新版。
 function reloadPage() { location.reload(); }
 // 下拉重新載入：只有手勢從頁面最上面開始才算（頂列、或已經在最頂的清單／抽屜）。
@@ -6797,6 +6963,7 @@ if (pwa.secure) {
 }
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
 async function openPushedRoom(roomId) {
+  closeLayer("appPage");
   if (apk) { closeLayer(apk.settingsLayer); mobileDrawer(false); }
   if (!S.ov || (apk && !roomOf(roomId))) await refresh();
   if (!S.ov || !roomOf(roomId)) { toast("找不到這間房：" + roomId); return; }
@@ -7111,6 +7278,7 @@ function startOverviewUpdates() {
   start();
 }
 function paintOverview(firstLoad) {
+  if (appPage) pageUpdate();
   let first = false;
   for (const r of S.ov.rooms) {
     const last = lastEvent(r), id = r.room_id, top = last ? last.seq : 0;

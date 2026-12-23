@@ -206,6 +206,9 @@ def fresh(name):
     ws.cdp("Page.bringToFront")
     start_core(); seed()
     ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])   # 系統設了減少動態：導覽換步不播動畫
+    # 初始頁面也不能連到測試機上的真小幫手。
+    ws.cdp("Network.enable")
+    ws.cdp("Network.setBlockedURLs", urls=["http://127.0.0.1:8777/*"])
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
 
 
@@ -2334,6 +2337,112 @@ def check_send_now(mobile):
     call("POST", "/api/accounts", accounts={}, settings={}); sync()
 
 
+def check_app_pages():
+    """從地圖翻進常駐私訊。先建私訊，確認翻頁沿用同一頻道。"""
+    js("""window.__oldLocal = local; window.__pageChat = [];
+        local = async (method, path, data) => {
+          if (path === '/local/chat') { __pageChat.push(data.session); return {state:'opening'}; }
+          throw Error();
+        };""")
+    call("POST", "/api/windows", sessions=["r"], windows=["r"]); sync()
+    dm = call("POST", "/api/dm", session="r")["room_id"]; sync()
+    def no_page():
+        if js("!!$('pagePeek')"):
+            until("!$('pagePeek')", 1)  # 未開啟減少動態時，放手後的收尾動畫
+        return js("!appPage && !flip && !chatId && !document.querySelector('.win,#pagePeek')")
+    def swipe(d, end="touchEnd"):
+        x, y = center("#input")
+        for i in range(9):
+            ws.cdp("Input.dispatchTouchEvent", type="touchMove" if i else "touchStart",
+                   touchPoints=[dict(x=x, y=y-d*i/8)])
+            time.sleep(.025)
+        if end == "touchEnd":
+            check("上滑途中只有預覽，還沒開私訊", visible("#pagePeek.ready") and js("!__pageChat.length"))
+            shot("獨立頁面-412-上滑中")
+        ws.cdp("Input.dispatchTouchEvent", type=end, touchPoints=[]); settle()
+    if not js("document.body.classList.contains('mobileMap')"):
+        tap("#fit")
+    js("fitMobileMap()"); settle()
+    check("手機隱藏電腦翻頁鈕", not visible("#flipPage"))
+    shot("獨立頁面-412-上滑前")
+    tap("#input")
+    check("輕點仍可打字", no_page() and js("document.activeElement === $('input')"))
+    type_text("留在地圖的草稿")
+    tap("#target")
+    check("點送到只開選單", visible(".targetList") and no_page())
+    key("Escape"); settle()
+    gesture((*center("#input"), 0, -36))
+    check("短滑不翻頁", no_page())
+    gesture((*center("#input"), 100, -90))
+    check("斜滑不翻頁", no_page())
+    gesture((*center("#input"), 0, -125), (*center("#target"), 0, -130))
+    check("雙指不翻頁", no_page())
+    swipe(140, "touchCancel")
+    check("取消手勢不翻頁", no_page() and js("!__pageChat.length"))
+    js(r"""$('input').value='aaa\n'.repeat(20); fitInput(); $('input').scrollTop=0""")
+    gesture((*center("#input"), 0, -136))
+    check("多行文字在輸入框裡捲動", no_page() and js("$('input').scrollTop > 0"))
+    js("$('input').value='留在地圖的草稿'; fitInput(); $('fit').click()"); settle()
+    gesture((*center("#input"), 0, -136))
+    check("清單底下滑動不翻頁", no_page() and not js("document.body.classList.contains('mobileMap')"))
+    js("$('fit').click()"); settle()
+    swipe(235)
+    until("!!chatId && !!S.wins[chatId]?.fromPage")
+    check("上滑開現任常駐的同一個私訊", dm and js("chatId") == dm and js("__pageChat.splice(0)") == ["r"])
+    check("不帶入地圖草稿", js("!$('input').value"))
+    shot("獨立頁面-412-上滑後")
+    gesture((*center("#input"), 0, -136))
+    check("私訊裡的輸入欄不再翻頁", js("chatId") == dm and js("!__pageChat.length"))
+    gesture((*center(".activeChat header .t"), 0, 125))
+    check("下滑回地圖並還原草稿", no_page() and js("$('input').value === '留在地圖的草稿'"))
+    js("$('input').value=''; fitInput()")
+    gesture((*center("#target"), 0, -160))
+    until("!!chatId")
+    check("從送到上滑只開私訊", js("chatId") == dm and not visible(".targetList"))
+    tap(".activeChat header button:last-child")
+    check("左上箭頭回地圖", no_page())
+    call("POST", "/api/global", session="r", kind=""); sync()
+    js("__pageChat.length = 0")
+    gesture((*center("#input"), 0, -160))
+    until("$('toast').textContent.includes('還沒指定常駐')")
+    check("沒指定常駐時提示、不開維修或專屬管道", no_page() and js("!__pageChat.length") and "還沒指定常駐" in js("$('toast').textContent"))
+    call("POST", "/api/global", session="r", kind="resident", alias="總管"); sync()
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False)
+    js("$('toast').style.display='none';fitAll()"); settle()
+    check("電腦輸入框旁有翻頁鈕", visible("#flipPage") and center("#clip")[0] < center("#flipPage")[0] < center("#input")[0])
+    shot("獨立頁面-1400-翻頁鈕")
+    click(*center("#flipPage")); until("!!document.querySelector('.win')")
+    check("電腦按鈕開同一個私訊", dm and js("document.querySelector('.win')?.dataset.win") == dm and js("__pageChat.splice(0)") == ["r"])
+    shot("獨立頁面-1400-私訊")
+    key("Escape"); settle()
+    check("電腦關閉回地圖", no_page())
+    # 加一個測試頁面。確認內容在隔離框內執行，收到的只有白名單上的資料。
+    js("""appPages.push({ name: '測試頁', icon: '+', html: `<script>
+        addEventListener('message', e => {
+          const report = { ready: e.data };
+          try { void parent.document; report.parent = true; } catch {}
+          try { void localStorage; report.storage = true; } catch {}
+          e.ports[0].onmessage = m => parent.postMessage({...report, update: m.data}, '*');
+        });
+        </script>` });
+        window.__pageReport = null;
+        window.__report = e => { if (e.source === document.querySelector('#appPage iframe')?.contentWindow) __pageReport = e.data; };
+        addEventListener('message', __report)""")
+    click(*center("#flipPage")); settle()
+    check("多頁先列出名稱", js("document.querySelectorAll('#appPage nav button').length") == 2)
+    click(*center("#appPage nav button:last-child")); until("!!__pageReport")
+    check("隔離頁面無法讀外層或瀏覽器儲存，僅收到語言與常駐摘要",
+          js("__pageReport") == {"ready": {"type": "ready", "lang": "zh-Hant"},
+            "update": {"type": "update", "resident": {"name": js("nameOf('r')"), "unread": False}}})
+    js("openPushedRoom(agentBy('r').dm.room_id)"); settle()
+    check("點通知離開自訂頁、開原私訊", not visible("#appPage") and js("document.querySelector('.win')?.dataset.win") == dm)
+    js("removeEventListener('message', __report); appPages.pop(); closeTop(); local = __oldLocal")
+    call("POST", "/api/windows", sessions=[], windows=[]); sync()
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
+
+
 def check_dm_attach():
     """手機選好的附件：狀態列、步驟、對話最後一則、房間按鈕列都停在附件上面，不互相蓋住。"""
     who = "a3"
@@ -3197,6 +3306,12 @@ def _():
 def _():
     device(True)
     check_role_dm(True)
+
+
+@section("獨立頁面", 23)
+def _():
+    device(True)
+    check_app_pages()
 
 
 @section("在做什麼（電腦）", 18, slow=True)

@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; text-align: center; font: 15px system-ui; color: #aebed0; }
+  p { margin-top: 30vh; }
+</style>
+<p role="status"></p>
+<script>
+addEventListener("message", e => {
+  if (e.source !== parent || e.data?.type !== "ready") return;
+  const en = e.data.lang === "en";
+  document.querySelector("p").textContent = en ? "Opening chat…" : "正在開啟私訊…";
+  e.ports[0].postMessage({ type: "open-resident" });
+}, { once: true });
+</script>

@@ -1,4 +1,13 @@
 {
+"開啟獨立頁面": "Open app pages",
+"獨立頁面": "App pages",
+"常駐已更換，請重新開啟。": "The resident has changed. Please reopen the page.",
+"回地圖": "Back to map",
+"還沒指定常駐，請先在地圖上指定。": "Assign a resident on the map first.",
+"往上滑": "Swipe up",
+"往下滑": "Swipe down",
+"放開翻頁": "Release to turn the page",
+"在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。": "Swipe up from the message bar on the map to chat privately with the resident. Swipe down from the header or tap the back arrow to return.",
 "換帳號 ": "Account ",
 "選單 ▸": "Menu ▸",
 "＋": "+",
