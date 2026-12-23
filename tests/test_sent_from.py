@@ -142,6 +142,11 @@ class WindowTest(Base):
             self.assertFalse(text.startswith("〔"), prompt)
             self.assertFalse([r for r in rows if "sent_from" in r], prompt)
 
+    def test_other_agents_words_are_not_marked_as_the_users(self):
+        for prompt in ('<agent-message from="a1"> [Subagent hand-back] 做完了', "[Cross-session delivery notice] Your message was held"):
+            text, rows = self.run_hook(prompt)
+            self.assertFalse(text.startswith("〔"), prompt)
+
     def test_rules_tell_members_what_to_do(self):
         for rules in (cli.RULES, cli.CODEX_RULES, cli.MAINTAINER_RULES, cli.RESIDENT_RULES):
             self.assertIn("〔{user} 從手機〕", rules)

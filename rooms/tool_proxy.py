@@ -23,12 +23,14 @@ RESPONSE_HEADERS = ("Content-Type", "Content-Length", "Content-Encoding", "Conte
                     "X-Frame-Options")
 
 HELPER_GET = {"/local/accounts": "force", "/local/keys": "check", "/local/caps": "",
-              "/local/window": "session", "/local/doing": "session", "/local/session": "sid", "/local/badges": "sids",
-              "/local/loose": "sids", "/local/tools/map": "id", "/local/tools/status": ""}
+              "/local/window": "session", "/local/doing": "session", "/local/busy": "session", "/local/session": "sid", "/local/badges": "sids",
+              "/local/loose": "sids", "/local/tools/map": "id", "/local/tools/status": "",
+              "/local/clipboard/sync": ""}
 TOOL_ACTIONS = {"/local/tools/start", "/local/tools/stop", "/local/tools/restart"}
 HELPER_POST = TOOL_ACTIONS | {"/local/accounts", "/local/accounts/remove", "/local/keys/add",
                               "/local/keys/switch", "/local/keys/scan", "/local/open",
-                              "/local/open_after", "/local/chat", "/local/windows", "/local/folder", "/local/decide"}
+                              "/local/open_after", "/local/chat", "/local/windows", "/local/folder", "/local/decide",
+                              "/local/clipboard", "/local/clipboard/sync"}
 
 
 def _identifier(value):
@@ -71,6 +73,10 @@ def _valid_action(path, data):
         account = data.get("account", "")
         return (data.keys() <= allowed and _identifier(data.get("session"))
                 and isinstance(account, str) and account.isprintable() and "/" not in account and "\\" not in account)
+    if path == "/local/clipboard":
+        return set(data) == {"text"} and isinstance(data["text"], str) and bool(data["text"].strip())
+    if path == "/local/clipboard/sync":
+        return set(data) == {"on"} and isinstance(data["on"], bool)
     if path == "/local/windows":
         return (set(data) == {"sessions"} and isinstance(data["sessions"], list)
                 and all(_identifier(s) for s in data["sessions"]))
@@ -162,6 +168,8 @@ def _public_helper(path, data):
         return out
     if path == "/local/window":
         return _fields(data, "background pending")
+    if path == "/local/busy":
+        return _fields(data, "running")
     if path == "/local/doing":
         out = _fields(data, "found running skipped partial")
         out["steps"] = [_fields(row, "kind name text state") for row in data.get("steps") or []]
@@ -172,6 +180,10 @@ def _public_helper(path, data):
         return _fields(data, "opened queued background why")
     if path == "/local/chat":
         return _fields(data, "state why")
+    if path == "/local/clipboard":
+        return _fields(data, "copied why")
+    if path == "/local/clipboard/sync":
+        return _fields(data, "on why")
     if path == "/local/badges":
         return {s: n for s, n in data.items() if _identifier(s) and type(n) is int}
     if path == "/local/loose":

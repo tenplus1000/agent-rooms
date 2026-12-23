@@ -677,7 +677,7 @@ class DispatchTest(LiveServer):
         got = self.pending()
         with mock.patch.object(dispatch, "locate", return_value=where), \
                 mock.patch.object(dispatch, "adapter", adapter), \
-                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch, "window_open", return_value=False):
+                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), mock.patch.object(dispatch, "window_open", return_value=False):
             w = self.worker()
             w.headless = got.get("headless")
             w.deliver(got["room_id"], got["events"])
@@ -702,7 +702,7 @@ class DispatchTest(LiveServer):
             return {"turn": {"id": "t1"}}, None
         got = self.pending()
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/sock", "測試帳號")), \
-                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"):
+                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"):
             self.worker().deliver(got["room_id"], got["events"])
         self.assertEqual([d["action"] for d in self.core.deliveries()][-2:], ["start", "failed_after"])
         self.assertEqual(self.core.room(USER, self.room)["lit"], 1)
@@ -712,7 +712,7 @@ class DispatchTest(LiveServer):
         adapter, sent = self.fake_adapter("notLoaded")
         got = self.pending()
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/sock", "測試帳號")), \
-                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), \
+                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), \
                 mock.patch.object(dispatch, "window_open", return_value=False):
             self.worker().deliver(got["room_id"], got["events"])
         self.assertEqual(sent, [])                                     # 關著就不替他跑一輪
@@ -790,7 +790,7 @@ class DispatchTest(LiveServer):
         worker = self.worker()
         adapter, _ = self.fake_adapter("notLoaded", err)
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/sock", "測試帳號")), \
-                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), \
+                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), \
                 mock.patch.object(dispatch, "window_open", return_value=True):
             for _ in range(2):
                 got = self.pending()
@@ -803,7 +803,7 @@ class DispatchTest(LiveServer):
 
     def test_unknown_thread_is_reported(self):
         self.core.post("s-claude", self.room, "@工人 做 T1")
-        with mock.patch.object(dispatch, "locate", return_value=None), mock.patch.object(dispatch.time, "sleep"):
+        with mock.patch.object(dispatch, "locate", return_value=None), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"):
             got = self.pending()
             self.worker().deliver(got["room_id"], got["events"])
         self.assertEqual(self.core.deliveries()[-1]["action"], "not_found")

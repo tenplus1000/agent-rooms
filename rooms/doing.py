@@ -221,10 +221,57 @@ def record_of(session):
     return found
 
 
+IDLE = ("idle", "shell")          # Claude 閒著時寫的狀態；shell 是閒著、但有背景指令在跑
+QUIET, HELD_TTL = 60, 60          # Codex 的紀錄檔這麼久沒動，才去看還有沒有程式開著它；看過的這麼久內不重看（秒）
+_held = {}
+
+
+def _codex_busy(path, session):
+    """最近一個開始／結束記號是開始，就是正在跑。跑到一半整個程式沒了不會有結束記號：檔案安靜一陣子之後，
+    沒有程式開著它就不算。"""
+    for line in lines_back(path):
+        if b'"task_started"' not in line and b'"task_complete"' not in line and b'"turn_aborted"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        kind = (row.get("payload") or {}).get("type") if row.get("type") == "event_msg" else ""
+        if kind in ("task_complete", "turn_aborted"):
+            return False
+        if kind == "task_started":
+            break
+    if time.time() - os.path.getmtime(path) < QUIET:
+        return True
+    if time.time() - _held.get(session, (0,))[0] > HELD_TTL:
+        from rooms import procs
+        _held[session] = (time.time(), bool(procs.holding(session)))
+    return _held[session][1]
+
+
+def busy(session):
+    """{running}：這個對話此刻是不是正在跑一輪，不管是誰叫醒的。私訊框每幾秒問一次，所以只回這一項，步驟點開才讀（doing）。
+    紀錄檔看不出「被按掉」和「視窗關了」，所以 Claude 先看它自己寫的狀態，舊版沒寫才看紀錄檔。"""
+    from rooms import dispatch, windows
+    if not valid(session):
+        raise ValueError(tr("沒有指定對話"))
+    found = record_of(session)
+    if not found:
+        return {"running": False}
+    if found[1] == "codex":
+        return {"running": _codex_busy(found[0], session)}
+    status = windows.claude_status(dispatch.claude_homes(), session)
+    return {"running": status is not None and (status not in IDLE if status else doing(session)["running"])}
+
+
+def valid(session):
+    return bool(session and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,199}", session))
+
+
 def doing(session):
     """{running, steps, skipped, partial}：這一輪的步驟（由舊到新，最近 SHOW 步）。沒有在跑就是空的，不拿上一輪的來充數。
     skipped：前面還有幾步沒給；partial：這一輪太長，更早的沒讀，連有幾步都不知道。"""
-    if not session or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,199}", session):
+    if not valid(session):
         raise ValueError(tr("沒有指定對話"))
     found = record_of(session)
     if not found:

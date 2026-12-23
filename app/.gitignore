@@ -5,3 +5,4 @@ www/
 *.p12
 google-services.json
 android/app/src/main/res/mipmap-nodpi/
+android/app/src/main/res/drawable-xxxhdpi/

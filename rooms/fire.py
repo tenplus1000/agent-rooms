@@ -20,6 +20,7 @@ import urllib.request
 
 from rooms import dispatch
 from rooms.i18n import tr
+from rooms.identity import USER_NAME
 from rooms.dispatch import call, log
 
 FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/{}/fire"
@@ -101,38 +102,54 @@ class FireWorker(dispatch.Worker):
                 time.sleep(dispatch.BACKOFF["error"])
 
     def step(self, room_id, events, now=None):
-        """看這批待處理的訊息決定要不要按門鈴。回傳做了什麼（測試用）。"""
+        """看這批待處理的訊息決定要不要按門鈴。回傳做了什麼（測試用）。
+        一批可能跨房（使用者的私訊、它負責的房叫它的），編號各房自己數，所以照訊息所在的那間各自比；room_id 是它人在的那間。"""
         now = now or time.time()
-        wakes = [e for e in events if self.session in e.get("wake", ()) and e.get("from") != self.session]
-        if not wakes:
+        first, calls = {}, {}                # 每間房：還沒 ack 的第一則、找它的那幾則
+        for e in events:
+            rid = e.get("room_id") or room_id
+            first.setdefault(rid, e["seq"])
+            if self.session in e.get("wake", ()) and e.get("from") != self.session:
+                calls.setdefault(rid, []).append(e)
+        if not calls:
             return "none"
-        newest = wakes[-1]["seq"]
-        mark = self.state.setdefault(room_id, {"seq": 0, "at": 0, "silent": 0})
-        fired = mark["seq"]
-        busy = fired and events[0]["seq"] <= fired     # 上次按門鈴的那則還沒 ack：它還在處理
-        if busy and now - mark["at"] < GRACE:
+        marks = {rid: self.state.setdefault(rid, {"seq": 0, "at": 0, "silent": 0}) for rid in calls}
+        stuck = [rid for rid, m in marks.items() if m["seq"] and first[rid] <= m["seq"]]     # 上次按門鈴的那則還沒 ack：它還在處理
+        if any(now - marks[rid]["at"] < GRACE for rid in stuck):
             return "busy"
-        if busy and mark.get("silent") != fired:
-            mark["silent"] = fired
+        silent = [rid for rid in stuck if marks[rid].get("silent") != marks[rid]["seq"]]
+        if silent:
+            for rid in silent:
+                marks[rid]["silent"] = marks[rid]["seq"]
             self.save()
-            self.fail("no_reply", tr("叫醒 {0} 分鐘了還沒處理，訊息留著；有新的找它的訊息會再叫一次", int(GRACE / 60)), wakes)
+            self.fail("no_reply", tr("叫醒 {0} 分鐘了還沒處理，訊息留著；有新的找它的訊息會再叫一次", int(GRACE / 60)),
+                      [e for rid in silent for e in calls[rid]])
             return "silent"
-        if newest <= fired:
+        fresh = [rid for rid in calls if calls[rid][-1]["seq"] > marks[rid]["seq"]]
+        # 使用者的私訊單獨叫一次：核心也是先單獨給私訊，房間的等它收完再叫
+        private = [rid for rid in fresh if calls[rid][-1].get("dm")]
+        fresh = private or fresh
+        if not fresh:
             return "waiting"
+        wakes = [e for rid in fresh for e in calls[rid]]
         self.sent = [t for t in self.sent if now - t < 3600]
-        if len(self.sent) >= CAP:
+        if len(self.sent) >= CAP and not private:            # 使用者自己打的字不受我們的次數限制（平台的上限照樣在）
             self.fail("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP), wakes)
             return "capped"
+        newest = {rid: calls[rid][-1]["seq"] for rid in fresh}
+        text = "\n".join(tr("{0} 私訊你（{1} #{2}），請醒來收訊息，回在私訊裡", USER_NAME, rid, seq) if private
+                         else tr("房間 {0} 有人找你（#{1}）", rid, seq) for rid, seq in newest.items())
         try:
-            run_id = fire(self.trigger, self.get_token(), tr("房間 {0} 有人找你（#{1}）", room_id, newest))
+            run_id = fire(self.trigger, self.get_token(), text)
         except Exception as error:
             self.fail("fire_failed", tr("叫醒的網址打不通（{0}），訊息留著，下一圈再試", error), wakes)
             return "failed"
         self.sent.append(now)
-        mark.update(seq=newest, at=now)
+        for rid, seq in newest.items():
+            marks[rid].update(seq=seq, at=now)
         self.save()
         self.waiting = True
-        self.note("fired", tr("#{0} 已叫醒它（{1}），等它自己來拿", newest, run_id))
+        self.note("fired", tr("#{0} 已叫醒它（{1}），等它自己來拿", tr("、#").join(map(str, newest.values())), run_id))
         return "fired"
 
     def done(self):

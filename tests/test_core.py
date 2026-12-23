@@ -267,6 +267,21 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(RoomError):
             self.core.history("s-cx1", self.room)
 
+    def test_moving_someone_outside_to_outside_records_nothing(self):
+        # 本來就不在房裡的人放回房外（舊資料可能記成空字串）：不寫移動紀錄、不寫房間事件、不動他負責的房
+        self.core.move("s-cx1", "s-cx1", self.room)
+        self.core.set_owner(USER, self.room, "s-cx1")
+        self.core.move("s-cx1", "s-cx1", None)                              # 自己離開：還是負責人
+        path, seen = self.core.data / "moves.jsonl", self.core.history(USER, self.room)
+        before = path.read_text(encoding="utf-8")
+        for kept in (None, ""):
+            for asked in (None, ""):
+                self.core.state["agents"]["s-cx1"]["room_id"] = kept
+                self.core.move(USER, "s-cx1", asked)
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+                self.assertEqual(self.core.history(USER, self.room), seen)
+                self.assertEqual(self.core.state["rooms"][self.room]["owner"], "s-cx1")
+
     def test_latecomer_sees_everything_from_room_creation(self):
         self.core.post("s-claude", self.room, "第一則")
         self.core.set_whiteboard("s-claude", self.room, "規格")

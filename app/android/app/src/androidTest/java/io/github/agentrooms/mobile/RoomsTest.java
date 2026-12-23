@@ -4,12 +4,23 @@ import android.app.NotificationManager;
 import android.app.Instrumentation;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Resources;
+import android.net.Uri;
 import android.service.notification.StatusBarNotification;
+import androidx.test.core.app.ActivityScenario;
+import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -28,6 +39,51 @@ public class RoomsTest {
         }
     }
 
+    @Test public void onlySecretTextIsMarkedSensitive() {
+        android.content.ClipData secret = RoomsPlugin.clip("fake.secret", true), plain = RoomsPlugin.clip("hello", false);
+        assertEquals("fake.secret", secret.getItemAt(0).getText().toString());
+        assertTrue(secret.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"));
+        assertNull(plain.getDescription().getExtras());
+    }
+
+    @Test public void otherAppsCanShareTextButNotReadTheClipboard() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.content.pm.PackageManager packages = app.getPackageManager();
+        android.content.ComponentName reads = new android.content.ComponentName(app, ToComputer.class);
+        android.content.ComponentName shares = new android.content.ComponentName(app, ToComputer.class.getPackage().getName() + ".ShareToComputer");
+        assertFalse(packages.getActivityInfo(reads, 0).exported);
+        assertTrue(packages.getActivityInfo(shares, 0).exported);
+        Intent text = new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(app.getPackageName());
+        assertEquals(1, packages.queryIntentActivities(text, 0).size());
+        assertEquals(shares.getClassName(), packages.resolveActivity(text, 0).activityInfo.name);
+        assertTrue(packages.queryIntentActivities(text.setType("image/png"), 0).isEmpty());
+    }
+
+    // Same prepared emulator. Off means neither the button nor anything arriving.
+    @Test public void clipboardSwitchChangesTheStatusButton() throws Exception {
+        assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SharedPreferences prefs = Alerts.prefs(app);
+        int mode = prefs.getInt("mode", 0);
+        boolean on = Alerts.clipboard(app);
+        try (ActivityScenario<MainActivity> visible = ActivityScenario.launch(MainActivity.class)) {
+            prefs.edit().putInt("mode", 2).remove("clipboard").commit();
+            assertTrue("On by default", Alerts.clipboard(app));
+            app.stopService(new Intent(app, NotificationService.class));
+            app.startForegroundService(new Intent(app, NotificationService.class));
+            for (boolean wanted : new boolean[]{true, false, true}) {
+                visible.onActivity(page -> Alerts.clipboard(page, wanted));
+                Thread.sleep(1500);
+                android.app.Notification.Action[] buttons = status(manager).getNotification().actions;
+                assertEquals(wanted ? 1 : 0, buttons == null ? 0 : buttons.length);
+            }
+        } finally {
+            prefs.edit().putInt("mode", mode).putBoolean("clipboard", on).commit();
+            if (mode == 0) app.stopService(new Intent(app, NotificationService.class));
+        }
+    }
+
     @Test public void encryptedRoundTripInTestPackage() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         SharedPreferences sandbox = context.getSharedPreferences("test-connections", 0);
@@ -42,6 +98,111 @@ public class RoomsTest {
             store.forget();
         }
         assertNull(store.active());
+    }
+
+    @Test public void onlyTheCorePageStaysInTheApp() {
+        String origin = "https://test.ts.net";
+        for (String url : new String[]{"/", "/?room=R1", "/#x"}) assertTrue(url, MainActivity.page(origin, Uri.parse(origin + url)));
+        for (String url : new String[]{origin, origin + "/api/files/a", origin + ":8443/", origin + ".example.org/", "https://example.org/"})
+            assertFalse(url, MainActivity.page(origin, Uri.parse(url)));
+    }
+
+    @Test public void saysWhatIsWrongWithTheCore() throws Exception {
+        assertNull(CoreInfo.problem(200, "zh", String.valueOf(CoreInfo.API)));
+        assertNull(CoreInfo.problem(200, "en", String.valueOf(CoreInfo.API + 5)));
+        assertEquals(CoreInfo.Problem.OLD, CoreInfo.problem(200, "zh", null));
+        assertEquals(CoreInfo.Problem.OLD, CoreInfo.problem(404, "zh", String.valueOf(CoreInfo.API - 1)));
+        assertEquals(CoreInfo.Problem.DENIED, CoreInfo.problem(401, "zh", String.valueOf(CoreInfo.API)));
+        assertEquals(CoreInfo.Problem.STOPPED, CoreInfo.problem(502, null, null));      // Tailscale is up, the core is not
+        for (int code : new int[]{200, 301, 401, 404}) assertEquals(CoreInfo.Problem.NOT_CORE, CoreInfo.problem(code, null, null));
+        assertEquals(CoreInfo.Problem.UNREACHABLE, CoreInfo.problem(new java.net.UnknownHostException()));
+        assertEquals(CoreInfo.Problem.UNREACHABLE, CoreInfo.problem(new java.net.SocketTimeoutException()));
+        assertEquals(CoreInfo.Problem.CERTIFICATE, CoreInfo.problem(new javax.net.ssl.SSLHandshakeException("")));
+    }
+
+    private static boolean shown(Activity page, int id) {
+        android.view.View view = page.findViewById(id);
+        return view != null && view.isShown();
+    }
+
+    // Uses the app's real connection slot, so it steps aside when someone is signed in.
+    @Test public void withoutTheCoreItExplainsAndOffersRetryAndEdit() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Context app = inst.getTargetContext();
+        CoreStore store = new CoreStore(app);
+        assumeTrue(store.active() == null);
+        String origin = "https://127.0.0.1:9";      // nothing listens there
+        SharedPreferences prefs = Alerts.prefs(app);
+        try {
+            store.save(null, origin, "fake.secret");
+            prefs.edit().putBoolean("explained", true).commit();
+            for (boolean english : new boolean[]{false, true}) {
+                Lang.save(app, origin, english);
+                Activity page = inst.startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                for (int i = 0; i < 100 && !shown(page, R.id.retry); i++) Thread.sleep(100);
+                assertTrue(shown(page, R.id.retry));
+                assertTrue(shown(page, R.id.edit));
+                assertEquals(english ? "Cannot reach the core" : "連不上核心",
+                    ((TextView) page.findViewById(R.id.reason)).getText().toString());
+                assertEquals(origin, ((TextView) page.findViewById(R.id.origin)).getText().toString());
+                inst.runOnMainSync(() -> page.findViewById(R.id.retry).performClick());
+                for (int i = 0; i < 100 && !shown(page, R.id.retry); i++) Thread.sleep(100);
+                assertTrue("Still offline after a retry", shown(page, R.id.retry));
+                inst.runOnMainSync(page::finish);
+            }
+        } finally {
+            store.forget();
+            Lang.prefs(app).edit().remove(origin).commit();
+            prefs.edit().remove("explained").commit();
+        }
+    }
+
+    @Test public void anyChinesePhoneGetsChineseBeforeSignIn() {
+        for (String tag : new String[]{"zh-Hant-TW", "zh-TW", "zh-HK", "zh-CN", "zh-Hans-CN", "zh", "yue-Hant-HK"})
+            assertFalse(tag, Lang.phoneEnglish(Locale.forLanguageTag(tag)));
+        for (String tag : new String[]{"en-US", "en-GB", "ja-JP", "de", "ar-EG"})
+            assertTrue(tag, Lang.phoneEnglish(Locale.forLanguageTag(tag)));
+    }
+
+    // Uses the app's real connection slot, so it steps aside when someone is signed in.
+    @Test public void nativeTextFollowsTheCore() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Context app = inst.getTargetContext();
+        CoreStore store = new CoreStore(app);
+        assumeTrue(store.active() == null);
+        String origin = "https://language.example.org";
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        try {
+            boolean phone = Lang.phoneEnglish(Resources.getSystem().getConfiguration().getLocales().get(0));
+            assertEquals(phone, Lang.english(app));
+            store.save(null, origin, "fake.secret");
+            assertEquals("A core whose language is not known yet", phone, Lang.english(app));
+            Lang.save(app, origin, true);
+            Alerts.statusChannel(app);
+            for (boolean english : new boolean[]{true, false, true}) {
+                Lang.save(app, origin, english);
+                assertEquals(english, Lang.english(app));
+                Context text = Lang.wrap(app);
+                assertEquals(english ? "Connection and notifications" : "連線與通知", text.getString(R.string.options));
+                assertEquals(english ? "Cancel" : "取消", text.getString(android.R.string.cancel));
+                assertEquals(app.getResources().getConfiguration().fontScale,
+                    text.getResources().getConfiguration().fontScale, 0);
+                assertEquals(english ? "General" : "一般", manager.getNotificationChannel(Alerts.NORMAL).getName());
+                assertEquals(english ? "Heads-up (urgent)" : "跳出式（緊急）",
+                    manager.getNotificationChannel(Alerts.URGENT).getName());
+                assertEquals(english ? "Persistent connection" : "常駐連線",
+                    manager.getNotificationChannel(Alerts.STATUS).getName());
+                Activity page = inst.startActivitySync(new Intent(app, ConnectActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                assertEquals(english ? "Connect" : "連線",
+                    ((TextView) page.findViewById(R.id.connect)).getText().toString());
+                inst.runOnMainSync(page::finish);
+            }
+        } finally {
+            store.forget();
+            Lang.prefs(app).edit().remove(origin).commit();
+            manager.deleteNotificationChannel(Alerts.STATUS);
+        }
     }
 
     // Only on an explicitly prepared emulator with a disposable test core.
@@ -95,6 +256,161 @@ public class RoomsTest {
             }
         } finally {
             prefs.edit().putInt("mode", original).commit();
+        }
+    }
+
+    private static String js(MainActivity page, String script) throws Exception {
+        ArrayBlockingQueue<String> result = new ArrayBlockingQueue<>(1);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+            page.getBridge().getWebView().evaluateJavascript(script, result::offer));
+        return result.poll(10, TimeUnit.SECONDS);
+    }
+
+    /** The value a promise settles to, as text, or "no answer". */
+    private static String settled(MainActivity page, String promise) throws Exception {
+        js(page, "window.testResult = null; Promise.race([" + promise + ", new Promise(r => setTimeout(r, 4000, 'no answer'))])"
+            + ".then(r => { testResult = String(r); }, e => { testResult = e.name; }); 0");
+        for (int i = 0; i < 60; i++) {
+            String value = js(page, "testResult");
+            if (!"null".equals(value)) return value.replace("\"", "");
+            Thread.sleep(100);
+        }
+        return "never settled";
+    }
+
+    // Same prepared emulator. Pass "-e other https://…" for a second HTTPS site whose page posts what it can see to its parent:
+    // <script>parent.postMessage([typeof roomsAndroid, typeof Capacitor, typeof androidBridge].join(), "*")</script>
+    @Test public void theKeyAndTheAppStayWithTheCore() throws Exception {
+        String other = InstrumentationRegistry.getArguments().getString("other");
+        assumeTrue(other != null);
+        try (ActivityScenario<MainActivity> visible = ActivityScenario.launch(MainActivity.class)) {
+            MainActivity[] found = new MainActivity[1];
+            visible.onActivity(activity -> found[0] = activity);
+            MainActivity page = found[0];
+            for (int i = 0; i < 100 && !"true".equals(js(page, "typeof S === 'object' && !!S.ov")); i++) Thread.sleep(200);
+            String fetch = "fetch(%s, { headers: { Authorization: 'Bearer ' + roomsAndroid.marker } }).then(r => r.status)";
+            assertEquals("200", settled(page, String.format(fetch, "'/api/push'")));
+            assertEquals("TypeError", settled(page, String.format(fetch, "'" + other + "/api/push'")));
+            assertEquals(String.valueOf(RoomsPlugin.VERSION), js(page, "roomsAndroid.version"));
+            assertEquals("false", js(page, "document.documentElement.innerHTML.includes(" +
+                org.json.JSONObject.quote(new CoreStore(page).active().token()) + ")"));
+            assertEquals("undefined,undefined,undefined", settled(page, "new Promise(r => { onmessage = e => r(e.data);" +
+                "const f = document.createElement('iframe'); f.src = '" + other + "/'; document.body.append(f); })"));
+            assertEquals("undefined", settled(page, "Capacitor.nativePromise('Rooms', 'copy', { text: 'x' })"));
+            assertEquals("no answer", settled(page, "Capacitor.nativePromise('CapacitorHttp', 'request', { url: '" + other + "/', method: 'GET' })"));
+            assertEquals("no answer", settled(page, "Capacitor.nativePromise('WebView', 'getServerBasePath', {})"));
+        }
+    }
+
+    private static boolean keyboard(Activity page) {
+        WindowInsetsCompat now = ViewCompat.getRootWindowInsets(page.getWindow().getDecorView());
+        return now != null && now.isVisible(WindowInsetsCompat.Type.ime());
+    }
+
+    /**
+     * Pixels: above the WebView to the status bar, below it to the keyboard (or the navigation bar without one),
+     * and from the bottom of what the page can see to that same edge.
+     */
+    private static int[] gaps(MainActivity page) throws Exception {
+        float seen = Float.parseFloat(js(page, "(visualViewport.offsetTop + visualViewport.height) * devicePixelRatio"));
+        int[] result = new int[3];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            android.view.View root = page.getWindow().getDecorView(), web = page.getBridge().getWebView();
+            Insets covered = ViewCompat.getRootWindowInsets(root).getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+            int[] at = new int[2];
+            web.getLocationInWindow(at);
+            int free = root.getHeight() - covered.bottom - at[1];
+            result[0] = at[1] - covered.top;
+            result[1] = free - web.getHeight();
+            result[2] = free - Math.round(seen);
+        });
+        return result;
+    }
+
+    private static void fits(String when, MainActivity page) throws Exception {
+        int[] now = gaps(page);
+        for (int i = 0, same = 0; i < 50 && same < 5; i++) {      // until the keyboard animation is over
+            Thread.sleep(200);
+            int[] next = gaps(page);
+            same = java.util.Arrays.equals(now, next) ? same + 1 : 0;
+            now = next;
+        }
+        for (int gap : now) assertEquals(when + ", empty pixels [above the WebView, below it, below the page]: "
+            + java.util.Arrays.toString(now), 0, gap, 3);      // 3: one CSS pixel
+    }
+
+    // Uses the app's real connection slot, so it steps aside when someone is signed in. Needs an on-screen keyboard.
+    @Test public void thePageEndsAtTheKeyboard() throws Exception {
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Context app = inst.getTargetContext();
+        CoreStore store = new CoreStore(app);
+        assumeTrue(store.active() == null);
+        SharedPreferences prefs = Alerts.prefs(app);
+        try {
+            store.save(null, "https://127.0.0.1:9", "fake.secret");      // nothing listens there
+            prefs.edit().putBoolean("explained", true).commit();
+            MainActivity page = (MainActivity) inst.startActivitySync(
+                new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            for (int i = 0; i < 100 && !shown(page, R.id.retry); i++) Thread.sleep(100);
+            android.webkit.WebView web = page.getBridge().getWebView();
+            inst.runOnMainSync(() -> web.loadDataWithBaseURL("https://127.0.0.1:9/", "<!doctype html>" +
+                "<meta name=viewport content='width=device-width, initial-scale=1'><input id=box>", "text/html", "UTF-8", null));
+            for (int i = 0; i < 100 && !"true".equals(js(page, "!!document.getElementById('box')")); i++) Thread.sleep(100);
+            fits("Without a keyboard", page);
+            for (int round = 1; round <= 2; round++) {
+                js(page, "document.getElementById('box').focus()");
+                for (int i = 0; i < 50 && !keyboard(page); i++) {
+                    inst.runOnMainSync(() -> {
+                        web.requestFocus();
+                        page.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(web, 0);
+                    });
+                    Thread.sleep(200);
+                }
+                assertTrue("No on-screen keyboard", keyboard(page));
+                fits("With the keyboard up, round " + round, page);
+                inst.runOnMainSync(() -> new WindowInsetsControllerCompat(page.getWindow(), web).hide(WindowInsetsCompat.Type.ime()));
+                for (int i = 0; i < 50 && keyboard(page); i++) Thread.sleep(100);
+                fits("After the keyboard closed, round " + round, page);
+            }
+            inst.runOnMainSync(page::finish);
+        } finally {
+            store.forget();
+            prefs.edit().remove("explained").commit();
+        }
+    }
+
+    private static StatusBarNotification status(NotificationManager manager) throws InterruptedException {
+        for (int i = 0; i < 150; i++) {        // Android may hold back a new foreground service notification for 10 s.
+            for (StatusBarNotification n : manager.getActiveNotifications()) if (n.getId() == 117) return n;
+            Thread.sleep(100);
+        }
+        fail("No connection status");
+        return null;
+    }
+
+    // Same prepared emulator. Posting the status again would bring it back after the user swiped it away.
+    @Test public void reconnectLeavesTheStatusAlone() throws Exception {
+        assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SharedPreferences prefs = app.getSharedPreferences("notifications", 0);
+        int mode = prefs.getInt("mode", 0), minutes = prefs.getInt("minutes", 2);
+        Intent service = new Intent(app, NotificationService.class);
+        try (ActivityScenario<MainActivity> visible = ActivityScenario.launch(MainActivity.class)) {
+            app.stopService(service);
+            prefs.edit().putInt("mode", 2).putInt("minutes", 1).commit();
+            app.startForegroundService(service);
+            long posted = status(manager).getPostTime();
+            Thread.sleep(3000);
+            posted = Math.max(posted, status(manager).getPostTime());
+            prefs.edit().putInt("minutes", 3).commit();
+            app.startForegroundService(service);        // opens a new connection
+            Thread.sleep(3000);
+            assertEquals(posted, status(manager).getPostTime());
+        } finally {
+            app.stopService(service);
+            prefs.edit().putInt("mode", mode).putInt("minutes", minutes).commit();
         }
     }
 }

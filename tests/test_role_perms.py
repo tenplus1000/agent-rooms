@@ -305,7 +305,7 @@ class ReadOnlyDeliveryTest(LiveServer):
             return {"turn": {"id": "t1"}}, None
         got = self.core.listen("s-cx", wait=0, triggers_only=True, consume=False)
         with mock.patch.object(dispatch, "locate", return_value=where), mock.patch.object(dispatch, "adapter", adapter), \
-                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch, "window_open", return_value=False), \
+                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), mock.patch.object(dispatch, "window_open", return_value=False), \
                 mock.patch.object(dispatch, "user_active", return_value=0):
             w = dispatch.Worker("s-cx")
             w.deliver(got["room_id"], got["events"])

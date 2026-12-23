@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -69,6 +70,57 @@ class NotificationsTest(unittest.TestCase):
         self.core.revoke_keys(USER, USER)
         self.core._push_user("paused", self.room, "agent")
         self.assertEqual(stream.readline(), b"")
+
+    PHONE = "Dalvik/2.1.0 (Linux; U; Android 15; SM-A546E Build/AP3A.240905.015.A2)"
+
+    def lines(self, count):
+        path = self.core.data / "notifications.log"
+        for _ in range(100):
+            rows = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            if len(rows) >= count:
+                return rows
+            time.sleep(.03)
+        self.fail(f"expected {count} lines, got {rows}")
+
+    def post(self, key, body):
+        conn = http.client.HTTPConnection(*self.addr, timeout=3)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/api/push/seen", json.dumps(body), {
+            "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": self.PHONE})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read()).get("result")
+
+    def test_log_tells_connected_sent_seen_and_disconnected(self):
+        conn = http.client.HTTPConnection(*self.addr, timeout=3)
+        conn.request("GET", "/api/notifications?heartbeat=1",
+                     headers={"Authorization": "Bearer " + self.key, "User-Agent": self.PHONE})
+        stream = conn.getresponse()
+        for _ in range(3):
+            stream.readline()
+        self.assertRegex(self.lines(1)[0], r"^\S+[+-]\d{4} #1 connected Android 15; SM-A546E heartbeat=1m$")
+        self.core._push_user("mention", self.room, "agent")
+        event = stream.readline().decode().strip().removeprefix("id: ")
+        self.assertRegex(self.lines(2)[1], r" #1 sent alert 1$")
+        self.assertEqual(self.post(self.key, {"id": event, "shown": True, "slept": 31, "screen": False, "awake": True}),
+                         (200, {"logged": True}))
+        self.assertRegex(self.lines(3)[2],
+                         r" alert 1 shown by Android 15; SM-A546E after \d+\.\ds \(CPU slept 31s, screen off, kept awake\)$")
+        self.assertEqual(self.post(self.key, {"id": "bad\nline-1"}), (200, {"logged": False}))
+        self.assertEqual(self.post(self.member, {"id": event})[0], 403)
+        stream.close()
+        conn.close()
+        self.core._push_user("paused", self.room, "agent")       # wakes the feed, which then notices the closed socket
+        self.assertRegex(self.lines(4)[3], r" #1 disconnected after \d+s: ")
+        text = "\n".join(self.lines(4))
+        for private in (self.key, self.room, "Garden", "Maple"):
+            self.assertNotIn(private, text)
+
+    def test_log_is_bounded(self):
+        with patch.object(notifications, "LOG_BYTES", 200):
+            for _ in range(20):
+                self.core.notifications.log("#1", "connected")
+        old = self.core.data / "notifications.log.1"
+        self.assertLess(old.stat().st_size + (self.core.data / "notifications.log").stat().st_size, 600)
 
     def test_replay_is_bounded(self):
         feed = self.core.notifications

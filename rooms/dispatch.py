@@ -13,6 +13,8 @@ Claude 平常不經過這裡：每一輪結束時 Stop hook 在背景等房間�
      就標回線上，留著的一起補送。做完的成員由負責人用 `room off` 標下線，效果一樣。
      負責人或使用者用 `room on` 叫回來的、或 `room spawn` 開的（headless）→ 沒有視窗也在背景載入送進去；
      其他（額度用完、桌面版沒開）→ 記錄、亮燈、過一陣子再試
+  4. 使用者按了「立刻送」（listen 回 now）→ 上面這些「等它跑完」都不等，現在就送；背景 Claude 成員見 claude_run.py，
+     開著視窗的 Claude 從輸入外殼打進去（見 Worker.type_in、ptyshell.py）
   5. 送成功才 ack；送出後結果不確定 → 也 ack（不自動重送），記錄並亮燈，請使用者查紀錄
 
 每一次叫醒、插話、延後、擋下都寫進核心的 deliveries.jsonl。
@@ -34,7 +36,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import i18n, paths, perms, procs, worktree
+from rooms import claude_run, i18n, paths, perms, procs, ptyshell, turntext, worktree
 from rooms.i18n import tr
 from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
@@ -505,6 +507,9 @@ class Worker(threading.Thread):
         self.headless = None      # 負責人或使用者要他沒開視窗也做事（room on／room spawn）
         self.held = None          # 這一批已經記過「等使用者那一輪」了
         self.wait_turn = False    # 成員設了「等這一輪做完再收」：正在跑時不 turn/steer
+        self.now = False          # 使用者按了「立刻送」：不等它手上那一輪
+        self.typed = None         # 已經從輸入外殼叫過的那一批（每間房各到第幾則）
+        self.idle_since = None    # 視窗閒著、私訊沒有 hook 收，從什麼時候開始的
         self.user_seen = last_seen(session)   # 已經回報過的使用者最後一次在這個對話講話的時間
 
     def note(self, action, detail, light=False, notify=(), rooms=()):
@@ -514,6 +519,104 @@ class Worker(threading.Thread):
                  notify=list(notify), rooms=list(rooms))
         except Exception as error:
             log(tr("記錄失敗"), error)
+
+    def hold(self, seconds):
+        """等一陣子再試；使用者這時按了「立刻送」就馬上回來。"""
+        left = seconds
+        while left > 0 and not self.stop:
+            began, wait = time.time(), min(left, 30)
+            try:
+                if call("GET", "/api/listen", session=self.session, wait=wait, triggers_only=1, now_only=1,
+                        consume=0, heartbeat=0).get("now"):
+                    return
+            except Exception:
+                pass
+            if time.time() - began < wait * 0.9:       # 核心沒等就回來（連不上、舊版）：自己等，別空轉
+                time.sleep(wait)
+            left -= wait
+
+    def not_now(self, why):
+        """使用者按了「立刻送」但送不了：把原因交給畫面，不讓他空等。"""
+        self.now = False
+        log(self.session, tr("立刻送不了"), why)
+        try:
+            call("POST", "/api/not_now", session=self.session, why=why)
+        except Exception as error:
+            log(tr("記錄失敗"), error)
+
+    def not_typed_why(self, why):
+        """輸入外殼不肯送的代號 → 給使用者看的原因。"""
+        return {
+            "typing": tr("{0} 正在那個視窗打字，先不插進去", USER_NAME),
+            "draft": tr("那個視窗的輸入框裡有打到一半的字，不能插進去；送出或清掉之後才能送"),
+            "no_box": tr("那個視窗現在沒有輸入框（可能停在權限詢問或選單），要先到視窗處理"),
+        }.get(why) or tr("那個視窗的輸入外殼沒有回應；訊息留著，照平常的時機送")
+
+    def window_poll(self, got):
+        """視窗開著、訊息還在等：隔幾秒再看一次。有私訊、又打得進去的看勤一點，Esc 之後才不用等很久。"""
+        return 1 if is_dm(batch_of(got)[1]) and self.session in shell_windows() else 15
+
+    def type_in(self, got):
+        """視窗開著，該由房間打進去的就從輸入外殼打（等於使用者在視窗裡打字，正在跑的指令會移到背景）。回有沒有送。
+        兩種情況才打，其他照舊由視窗自己的 hook 收：
+          - 使用者按了「立刻送」
+          - 有他的私訊在等，視窗閒著、又沒有 hook 在等：他按 Esc 打斷時 Stop hook 不會觸發，沒有人來收
+        房間訊息不走第二種：他剛把它停下來，不能因為別的成員說話又讓它跑起來。"""
+        self.now = bool(got.get("now"))
+        room_id, events = batch_of(got)
+        idle = window_status(self.session) not in (None, "busy")
+        if not self.now:
+            if not is_dm(events) or not idle or hook_waiting(self.session):
+                self.idle_since = None
+                return False
+            self.idle_since = self.idle_since or time.time()
+            if time.time() - self.idle_since < SHELL_GRACE:
+                return False
+        elif idle and hook_waiting(self.session):
+            time.sleep(SHELL_GRACE)             # 閒著、hook 也在等：它自己馬上會收，兩邊都送會收到兩次
+            got = call("GET", "/api/listen", session=self.session, wait=0, triggers_only=1, now_only=1, consume=0, heartbeat=0)
+            if not got.get("now"):
+                return True
+            room_id, events = batch_of(got)
+        pid = shell_windows().get(self.session)
+        state = ptyshell.ask(pid, {"op": "state"}, timeout=3) if pid else None
+        why = state.get("why", "") if state else "gone"
+        if why:
+            if self.now:
+                self.not_now(self.not_typed_why(why))
+            elif pid and self.held != ("shell", events[-1]["seq"]):
+                self.held = ("shell", events[-1]["seq"])
+                self.note("delayed", tr("私訊還沒打進視窗：{0}", self.not_typed_why(why)))
+            return False
+        # 只打一句短的，訊息由它的 UserPromptSubmit hook 附上、附了才算送到（跟重開視窗的 REOPEN_PROMPT 一樣）。
+        # 不打全文：好幾行的貼上會被 Claude Code 標成別處貼來的內容，它不照做（見 ptyshell.TEXT_MAX）
+        batch = last_seqs(events, room_id)
+        if self.typed == batch:                 # 這一批叫過了，它的 hook 沒來收：再打也一樣，不一直打
+            if self.now:
+                self.not_now(tr("已經在那個視窗裡叫它了，但它的 hook 沒有來收；訊息留著，照平常的時機送"))
+            return False
+        what = tr("{0} 的私訊附在下面，照平常處理。", USER_NAME) if is_dm(events) else tr("房間的新訊息附在下面，照平常處理。")
+        from rooms.cli import mark_woke
+        mark_woke(self.session)                 # 這一句也會更新 acc 的 last_seen：記下來，才不會當成使用者在打字
+        reply = ptyshell.ask(pid, {"op": "send", "text": tr(REOPEN_MARK) + what})
+        if reply and not reply.get("ok") and not reply.get("sent"):
+            if self.now:                        # 看完到送出之間他剛好開始打字
+                self.not_now(self.not_typed_why(reply.get("why")))
+            return False
+        self.typed, self.idle_since = batch, None
+        if not reply or not reply.get("ok"):
+            self.fail("uncertain", tr("從輸入外殼打進視窗後，沒看到它送出去；請看那個視窗的輸入框有沒有留著「{0}」", what), events)
+            return True
+        deadline = time.time() + 6              # hook 最多跑 4 秒多
+        while time.time() < deadline:
+            left = call("GET", "/api/listen", session=self.session, wait=0, triggers_only=1, consume=0, heartbeat=0)["events"]
+            if not any(e["seq"] <= batch.get(e.get("room_id") or room_id, 0) for e in left):
+                self.reported = None
+                self.note("typed", tr("從輸入外殼打進視窗：{0} 則（到 #{1}）", len(events), events[-1]["seq"]))
+                self.now = False
+                return True
+            time.sleep(0.3)
+        return False                            # 下一圈照上面「叫過了」處理
 
     def copy_ready(self, events):
         """開在獨立副本的成員：副本合回去清掉後又被叫醒，先在原本的位置重開一份。開不回來就講原因、訊息留著，回 False。"""
@@ -527,6 +630,8 @@ class Worker(threading.Thread):
 
     def fail(self, action, detail, events):
         """送不到：亮燈，並在房裡告訴找他的人。同一批只通知一次，之後重試只記紀錄。"""
+        if self.now:
+            self.not_now(detail)
         key = (action, events[-1]["seq"])
         if self.reported == key:
             log(self.session, action, tr("（已通知過）"), detail)
@@ -559,12 +664,13 @@ class Worker(threading.Thread):
                 room_id, events = batch_of(got)
                 self.headless = got.get("headless")
                 self.wait_turn = bool(got.get("wait_turn"))
+                self.now = bool(got.get("now"))
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
-                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):      # 使用者自己打的字不受次數限制
+                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events) and not self.now:      # 使用者自己打的字、自己按的不受次數限制
                     if held != ("cap", events[-1]["seq"]):
                         self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP_PER_HOUR), light=True)
                         held = ("cap", events[-1]["seq"])
-                    time.sleep(60)
+                    self.hold(60)
                     continue
                 if not self.stop:               # 剛離開房間就不送了
                     self.deliver(room_id, events)
@@ -596,27 +702,27 @@ class Worker(threading.Thread):
         where = locate(self.session)
         if where is None:
             self.fail("not_found", tr("找不到這個 Codex 對話的紀錄（不是 Codex，或還沒開始過）"), events)
-            time.sleep(BACKOFF["unavailable"])
+            self.hold(BACKOFF["unavailable"])
             return
         kind, sock, why = where
         if kind == "cli" and sock is None:
             self.fail("unavailable", why + tr("；訊息留著，之後會再試"), events)
-            time.sleep(BACKOFF["unavailable"])
+            self.hold(BACKOFF["unavailable"])
             return
         state, error = adapter(kind, sock, {"method": "thread/state", "params": {"threadId": self.session}})
         if error:
             reason = "desktop_closed" if kind == "desktop" else "unavailable"
             self.fail(reason, tr("問不到對話狀態：{0}；訊息留著，之後會再試", error), events)
-            time.sleep(BACKOFF[reason])
+            self.hold(BACKOFF[reason])
             return
         call("POST", "/api/touch", session=self.session)
         status = (state.get("threadRuntimeStatus") or {}).get("type")
-        if status == "active" and user_active(self.session, self.last_sent):
+        if status == "active" and not self.now and user_active(self.session, self.last_sent):
             # 正在跑的是使用者剛開的那一輪：不插進去，等它跑完（閒下來）馬上送
             if self.held != events[-1]["seq"]:
                 self.note("delayed", tr("使用者正在跟它講話，等那一輪跑完再送"))
                 self.held = events[-1]["seq"]
-            time.sleep(BACKOFF["user_turn"])
+            self.hold(BACKOFF["user_turn"])
             return
         blocked = edit_blocked(self.session)
         if blocked and kind == "desktop":
@@ -624,22 +730,24 @@ class Worker(threading.Thread):
             # 確認不了就不送，訊息留著，免得受限的職位拿到一輪可以寫檔的
             self.fail("readonly_unavailable", tr("這個對話的職位不允許改檔，但它開在 Codex 桌面版，房間送進去的那一輪沒辦法設成唯讀，"
                       "所以不替它送；訊息留著。改用 CLI 開這個對話（codex resume），或由使用者在職位的「權限」打開改檔"), events)
-            time.sleep(BACKOFF["unavailable"])
+            self.hold(BACKOFF["unavailable"])
             return
         if status == "active" and blocked:
             # 插話（turn/steer）只是把訊息加進正在跑的那一輪，沙盒沿用那一輪的；那一輪可能是使用者在視窗裡開的、可以寫檔。
             # 等它跑完，用新的一輪（turn/start 帶唯讀）送進去
+            if self.now:
+                self.not_now(tr("職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送"))
             if self.held != ("readonly", events[-1]["seq"]):
                 self.note("delayed", tr("職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送"))
                 self.held = ("readonly", events[-1]["seq"])
-            time.sleep(BACKOFF["user_turn"])
+            self.hold(BACKOFF["user_turn"])
             return
-        if status == "active" and self.wait_turn:
+        if status == "active" and self.wait_turn and not self.now:
             # 成員設了「等這一輪做完再收」：不插話（turn/steer），等它跑完用新的一輪（turn/start）送
             if self.held != ("wait_turn", events[-1]["seq"]):
                 self.note("delayed", tr("這個成員設了等這一輪做完再收：不插進正在跑的那一輪，等它跑完再送"))
                 self.held = ("wait_turn", events[-1]["seq"])
-            time.sleep(BACKOFF["user_turn"])
+            self.hold(BACKOFF["user_turn"])
             return
         if status == "active":
             method = "turn/steer"
@@ -648,7 +756,7 @@ class Worker(threading.Thread):
         elif status == "notLoaded" and kind == "cli" and window_open(self.session):
             self.fail("detached", tr("那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
                       "關掉那個視窗、用 {0} 重開後會自動補送", resume_hint(self.session, window_holder(self.session))), events)
-            time.sleep(BACKOFF["detached"])
+            self.hold(BACKOFF["detached"])
             return
         elif status == "notLoaded" and kind == "cli" and self.headless:
             method = "turn/start"            # 轉接器會先在背景載入（thread/resume）再送
@@ -662,7 +770,7 @@ class Worker(threading.Thread):
             return
         else:
             self.fail("unavailable", tr("對話狀態是 {0}（可能是額度用完），訊息留著，之後會再試", status), events)
-            time.sleep(BACKOFF["unavailable"])
+            self.hold(BACKOFF["unavailable"])
             return
         if not self.copy_ready(events):
             return
@@ -686,7 +794,7 @@ class Worker(threading.Thread):
         if error and DETACHED in error:
             self.fail("detached", tr("那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
                       "關掉那個視窗、用 {0} 重開後會自動補送", resume_hint(self.session, window_holder(self.session))), events)
-            time.sleep(BACKOFF["detached"])
+            self.hold(BACKOFF["detached"])
             return
         # 送出去了，或結果不確定：都推進游標，不自動重送
         turn = result if isinstance(result, dict) else {}
@@ -738,7 +846,7 @@ def codex_turn_ends(thread_id):
 
 
 def codex_dm_answers(agents):
-    """有使用者私訊在等回答的 Codex：那一輪結束了就把最後的回答交給核心貼進對話頻道。
+    """有使用者私訊在等回答的 Codex：那一輪結束了就把那一輪寫的文字交給核心貼進對話頻道。
     在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。"""
     for a in agents:
         waiting = (a.get("dm") or {}).get("waiting")
@@ -749,8 +857,10 @@ def codex_dm_answers(agents):
             if not seqs:
                 continue
             waiting = [w for w in waiting if w["seq"] not in seqs]
+            parts = turntext.codex_rollout(codex_rollout(a["session"]) or "", end["turn"])
             call("POST", "/api/dm/answer", session=a["session"], text=end["text"], turn=end["turn"], seqs=seqs,
-                 why=tr("這一輪被中斷了，沒有回答。") if end["aborted"] else "")
+                 parts=turntext.with_last(parts, end["text"], end["at"]) if parts else None,
+                 why=tr("這一輪被中斷了，沒有做完。") if end["aborted"] else "")
             log(a["session"], tr("私訊的回答貼進對話頻道"), seqs)
 
 
@@ -861,6 +971,30 @@ def claude_idle(session):
     return None
 
 
+def shell_windows():
+    """包在輸入外殼裡的 Claude 視窗：{對話 id: pid}。對話 id 讀那個 pid 現在的登記檔，不記開視窗時的：
+    同一個視窗 /clear、/resume 之後就換了對話，照舊的 id 送會打進別的對話。"""
+    from rooms import windows
+    found = {}
+    for sock in glob.glob(os.path.join(ptyshell.folder(), "*.sock")):
+        pid = os.path.basename(sock)[:-len(".sock")]
+        for home in claude_homes():
+            try:
+                with open(os.path.join(home, "sessions", pid + ".json"), encoding="utf-8") as fh:
+                    info = json.load(fh)
+                if info.get("sessionId") and windows._alive(info):
+                    found[info["sessionId"]] = int(pid)
+            except (OSError, ValueError, AttributeError):
+                continue
+    return found
+
+
+def window_status(session):
+    """這個 Claude 對話的視窗現在的狀態（busy、idle、shell…），沒有視窗回 None。"""
+    from rooms import windows
+    return windows.claude_status(claude_homes(), session)
+
+
 def hook_waiting(session):
     """這個對話的 Stop／SessionStart hook 還在背景等房間嗎（room hook 等的時候把自己的 pid 寫在這個檔）。"""
     import tempfile
@@ -872,6 +1006,7 @@ def hook_waiting(session):
     return any("room" in a for a in procs.args(pid) or ())    # pid 可能被別的程式重用：要確定還是 room hook
 
 
+SHELL_GRACE = 3           # 視窗閒著、沒有 hook 在等，這麼久才從外殼打：一輪剛做完時，新的 hook 正要起來接手
 HOOK_GRACE = 90           # 視窗閒著、訊息等了這麼久還沒有 hook 在等，就當作 hook 已經結束
 
 
@@ -1084,6 +1219,31 @@ def account_home(kind, name):
 REOPEN_PROMPT = "你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
 
 
+def pty_enabled():
+    """輸入外殼開著沒（ROOMS_PTY_SHELL=off 關掉），而且 python 和外殼的檔案都還在。"""
+    if os.environ.get("ROOMS_PTY_SHELL", "").strip().lower() in ("off", "0", "no", "false") or not sys.executable:
+        return False
+    return os.access(sys.executable, os.X_OK) and os.path.isfile(os.path.join(ROOT, "rooms", "ptyshell.py"))
+
+
+def wrapped(args):
+    """在目前終端機直接換成 claude 的地方（room pick）：用輸入外殼包起來，房間才能把「立刻送」打進去。"""
+    if not pty_enabled():
+        return list(args)
+    return [sys.executable, "-P", os.path.join(ROOT, "rooms", "ptyshell.py"), "--"] + list(args)
+
+
+def window_exec(args):
+    """視窗腳本的最後一段：用輸入外殼包起來開（ROOMS_PTY_SHELL=off 就不包）。
+    python 或外殼的檔案不見了（repo 搬走）就照沒包的開，視窗一定開得起來。"""
+    quoted = " ".join(shlex.quote(a) for a in args)
+    plain = f"exec {quoted}\n"
+    if os.environ.get("ROOMS_PTY_SHELL", "").strip().lower() in ("off", "0", "no", "false") or not sys.executable:
+        return plain
+    python, shell = shlex.quote(sys.executable), shlex.quote(os.path.join(ROOT, "rooms", "ptyshell.py"))
+    return f"[ -x {python} ] && [ -f {shell} ] && exec {python} -P {shell} -- {quoted}\n" + plain
+
+
 def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     """開一個新視窗接回這個 Claude 對話。成功回 None，不行就回原因。
     prompt=None：只接回對話、不送任何話（使用者在房間頁面按「開視窗」，要自己接著打）。"""
@@ -1110,7 +1270,7 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
         fh.write(tr("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
                  "cd {0} || cd ~\n", shlex.quote(cwd))
                  + (f"export CLAUDE_CONFIG_DIR={shlex.quote(home)}\n" if home and home != CLAUDE_HOME else "")
-                 + "exec " + " ".join(shlex.quote(a) for a in args) + "\n")
+                 + window_exec(args))
     os.chmod(script, 0o700)
     return launch_window(script, name)
 
@@ -1224,7 +1384,7 @@ def open_codex(thread_id, name, home, cwd):
         fh.write(tr("#!/bin/bash -l\n# 房間轉送程式產生：接手 Codex 對話\n"
                  "cd {0} || cd ~\n", shlex.quote(cwd))
                  + (f"export CODEX_HOME={shlex.quote(home)}\n" if os.path.realpath(home) != os.path.realpath(os.path.expanduser("~/.codex")) else "")
-                 + f"exec {shlex.quote(exe)} resume {shlex.quote(thread_id)}\n")
+                 + window_exec([exe, "resume", thread_id]))
     os.chmod(script, 0o700)
     return launch_window(script, name)
 
@@ -1310,6 +1470,8 @@ class ClaudeWorker(Worker):
                 if at > opened:                     # 使用者按「對話」剛開過視窗：等它起來，不再開一個
                     opened_seq, opened = seq, at
                 if claude_alive(self.session):
+                    if self.type_in(got):
+                        continue
                     # 開著：平常由 Stop／PostToolUse hook 送，這裡不插手。但 hook 等到 timeout 會被 Claude Code 結束
                     # （舊設定一天），之後視窗開著也叫不醒：閒著、訊息擺超過 HOOK_GRACE、又沒有 hook 在等，就亮燈說送不到
                     events = calls_for(self.session, got["events"])
@@ -1317,9 +1479,9 @@ class ClaudeWorker(Worker):
                             and time.time() - datetime.datetime.fromisoformat(events[0]["at"]).timestamp() > HOOK_GRACE:
                         self.fail("hook_gone", tr("視窗開著，但它在背景等房間的 hook 已經結束了（等太久被 Claude Code 收掉）；"
                                   "在那個視窗打一句話就會接上，訊息留著"), events)
-                        time.sleep(60)
+                        self.hold(60)
                         continue
-                    time.sleep(15)
+                    self.hold(self.window_poll(got))
                     continue
                 events = calls_for(self.session, got["events"])
                 if not events:
@@ -1536,22 +1698,32 @@ class HeadlessClaudeWorker(Worker):
                            consume=0, heartbeat=0)
                 if not got["events"] or self.stop:
                     continue
+                self.now = bool(got.get("now"))
                 if claude_running(self.session):
-                    time.sleep(15)              # 上一輪還在跑（轉送程式重啟前開的）：跑完才送下一批
+                    if self.now:
+                        self.not_now(tr("它這一輪是房間的轉送程式重啟前開的，插不進去；這一輪做完就送"))
+                    self.hold(15)               # 上一輪還在跑（轉送程式重啟前開的）：跑完才送下一批
                     continue
-                if os.path.exists(open_after_path(self.session)) or window_alive(self.session):
-                    # 使用者要接手（等著開視窗，或視窗已經開著）：交給視窗的 hook 收，不在背景另開一輪
-                    time.sleep(15)
+                if window_alive(self.session):
+                    # 使用者接手了，視窗開著：交給視窗的 hook 收（或從輸入外殼打進去），不在背景另開一輪
+                    if not self.type_in(got):
+                        self.hold(self.window_poll(got))
+                    continue
+                if os.path.exists(open_after_path(self.session)):
+                    time.sleep(15)              # 使用者要接手，等著開視窗
                     continue
                 wait = quota_until(claude_member(self.session)["account"]) - time.time()
                 if wait > 0:
-                    time.sleep(min(wait, 60))   # 額度用完：訊息留著（游標沒推進），重置後補送
+                    if self.now:
+                        at = datetime.datetime.fromtimestamp(time.time() + wait).astimezone().strftime("%H:%M")
+                        self.not_now(tr("它的帳號額度用完了，約 {0} 重置後送", at))
+                    self.hold(min(wait, 60))    # 額度用完：訊息留著（游標沒推進），重置後補送
                     continue
                 room_id, events = batch_of(got)
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
-                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):
+                if len(self.sent) >= CAP_PER_HOUR and not is_dm(events) and not self.now:
                     self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP_PER_HOUR), light=True)
-                    time.sleep(60)
+                    self.hold(60)
                     continue
                 self.turn(room_id, events)
             except Exception as error:
@@ -1570,7 +1742,8 @@ class HeadlessClaudeWorker(Worker):
             text = prompt
         room_cmd = os.path.join(ROOT, "bin", "room")
         # stream-json：結果那一行跟 json 輸出同一個物件，另外看得到「被擋、換模型重跑」的事件（json 輸出沒有）
-        args = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", member["mode"],
+        # 輸入也用 stream-json：stdin 開著，使用者按「立刻送」時送得進去（見 claude_run.py）
+        args = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", member["mode"],
                 "--allowedTools", f"Bash({room_cmd}:*)"]
         is_56 = claude_is_56(member)
         if is_56:
@@ -1608,17 +1781,8 @@ class HeadlessClaudeWorker(Worker):
             # 自己一個 session：轉送程式重啟（systemd 只停主程式）時不會被一起砍掉
             proc = subprocess.Popen(args, cwd=member["cwd"], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-            # 馬上開始寫 stdin：claude 等 3 秒沒收到就放棄（Input must be provided），核心的呼叫都排在後面
-            piped = {}
-
-            def pump():
-                try:
-                    piped["out"] = proc.communicate(input=text)
-                except Exception as error:
-                    piped["error"] = error
-
-            pump_thread = threading.Thread(target=pump, daemon=True)
-            pump_thread.start()
+            # 馬上開始寫 stdin，不等下面對核心的呼叫
+            run = claude_run.ClaudeRun(proc, text)
             # 起得來才推進游標（起不來這一批留著，下一圈重送）；跑起來之後轉送程式重啟也不會重送；撞到額度上限才倒回
             try:
                 for rid, seq in last_seqs(events, room_id).items():
@@ -1633,10 +1797,19 @@ class HeadlessClaudeWorker(Worker):
             os.makedirs(os.path.dirname(running), exist_ok=True)
             with open(running, "w") as fh:
                 fh.write(str(proc.pid))
-            pump_thread.join()
-            if "error" in piped:
-                raise piped["error"]
-            stdout, stderr = piped["out"]
+            asked = []                      # 做事途中立刻送進去的那幾則
+            threading.Thread(target=self.watch_now, args=(run, asked), daemon=True).start()
+            pieces, posted, mark, answered, turn = [], 0, 0, False, f"{proc.pid}-{int(time.time())}"
+            for item in run.results():
+                new = claude_run.said(item, pieces)
+                pieces += new
+                if run.open and new:
+                    # 這一輪答完了，但還有背景工作在跑（例如剛被移過去的長指令）：私訊的回答先貼，不等那個指令
+                    parts = turntext.claude_stream("".join(run.lines[mark:]))
+                    if self.dm_done("\n\n".join(new), parts=turntext.with_last(parts, new[-1], run.result_at) if parts else None,
+                                    turn=turn, ended=run.result_at):
+                        answered, posted, mark = True, len(pieces), len(run.lines)      # 下一次只貼這之後寫的
+            stdout, stderr = "".join(run.lines), run.err
             done = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
             try:
                 os.remove(running)
@@ -1644,6 +1817,7 @@ class HeadlessClaudeWorker(Worker):
                 pass
             out.write(json.dumps({"at": time.time(), "seq": events[-1]["seq"], "code": done.returncode,
                                   "output": done.stdout[-20000:], "stderr": done.stderr[-5000:]}, ensure_ascii=False) + "\n")
+        events = events + asked             # 途中送進去的也算這一輪的：撞額度要一起倒回，沒回話要一起代貼
         result, model, refusals = read_claude_output(done.stdout, done.stderr)
         said = str(result.get("result") or "")
         errored = bool(done.returncode or result.get("is_error"))
@@ -1707,30 +1881,74 @@ class HeadlessClaudeWorker(Worker):
             why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
             self.fail("failed_after", tr("那一輪沒跑完（{0}）；"
                       "訊息已送過不重送，可用 {1} 接上看", why[:200] or tr('程式被停掉或中斷，沒有留下原因'), claude_member_hint(self.session, member)), events)
-            self.dm_done("", tr("這一輪沒跑完，沒有回答。"))
+            self.dm_done("", tr("這一輪沒跑完。"), turntext.claude_stream("".join(run.lines[mark:])))
             return
         self.reported = None
         log(self.session, tr("那一輪跑完"), tr("{0:.0f} 秒", result.get('duration_ms', 0) / 1000))
-        # 2.1.353 起，背景工作接著又跑一輪時，result 只剩最後一輪的話，前面幾輪的答案在 earlier_results（舊的在前）；
-        # 正式交件常在前面那段，代貼要整段一起貼，不能只貼最後一句
-        earlier = result.get("earlier_results")
-        earlier = [str(x).strip() for x in earlier if str(x).strip()] if isinstance(earlier, list) else []
-        answer = "\n\n".join(earlier + ([said.strip()] if said.strip() else []))
-        answered = self.dm_done(answer)
-        if is_dm(events):
+        # 背景工作接著又跑一輪時會有好幾段答案：正式交件常在前面那段，代貼要整段一起貼，不能只貼最後一句
+        answer = "\n\n".join(pieces)
+        # 私訊貼這一輪寫的每一段；代貼進房間的只用最後的輸出（理由在規格「成員對話」）
+        parts = turntext.claude_stream("".join(run.lines[mark:]))
+        answered = self.dm_done("\n\n".join(pieces[posted:]), parts=turntext.with_last(parts, said) if parts else None, turn=turn) or answered
+        events = [e for e in events if not e.get("dm")]
+        if not events:
             return
+        room_id = events[0].get("room_id") or room_id
         if answered:
             # 房間找它的這一輪中途收到使用者私訊：最後的回答是給使用者的，不能代貼進房間；只告訴找它的人沒等到回話
             self.private_turn(room_id, events)
             return
         self.relay_if_silent(room_id, events, answer, retry=prompt is None)
 
-    def dm_done(self, text, why=""):
-        """這一輪結束了：有使用者私訊在等就貼進對話頻道（核心看紀錄決定）；回有沒有貼。"""
+    def watch_now(self, run, asked):
+        """這一輪在跑的時候等使用者按「立刻送」：按了就把還沒送到的訊息當場送進去，記進 asked。"""
+        while not run.ended.is_set():
+            began = time.time()
+            try:
+                got = call("GET", "/api/listen", session=self.session, wait=20, triggers_only=1, now_only=1, consume=0, heartbeat=0)
+                if got.get("now") and got.get("events") and not run.ended.is_set():
+                    self.push_now(run, got, asked)
+            except Exception as error:
+                log(self.session, tr("立刻送出錯"), error)
+            if time.time() - began < 1:         # 核心沒在等就回來（連不上、舊版）：別空轉
+                run.ended.wait(1)
+
+    def push_now(self, run, got, asked):
+        self.now = True
+        if not run.open:
+            self.not_now(tr("它這一輪正在收尾，插不進去；做完就送"))
+            return
+        room_id, events = batch_of(got)
+        if is_dm(events):
+            text = render_dm(events)
+        else:                                   # 房間規則這一輪開頭給過了，只送新的訊息（跟 PostToolUse 插話一樣）
+            from rooms.cli import line_for, room_names
+            names = room_names(call("GET", "/api/overview"))
+            text = tr("房間的新訊息：\n") + "\n".join(line_for(e, names, self.session, here=room_id) for e in events)
+        # 先推游標再送：指令一被移到背景，它的 PostToolUse hook 馬上會來收，晚一步就會收到兩次
+        marks = last_seqs(events, room_id)
+        for rid, seq in marks.items():
+            call("POST", "/api/ack", session=self.session, room_id=rid, seq=seq)
+        asked += events
+        if not run.send_now(text):
+            asked[:] = [e for e in asked if e not in events]
+            for rid in marks:                   # 剛好結束了：倒回去，下一輪照常送
+                first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
+                call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
+            return
+        self.now = False
+        self.note("steer", tr("立刻送進正在跑的那一輪：{0} 則（到 #{1}）", len(events), events[-1]["seq"]))
+
+    def dm_done(self, text, why="", parts=None, turn="", ended=None):
+        """這一輪結束了：有使用者私訊在等就貼進對話頻道（核心看紀錄決定）；回有沒有貼。
+        parts：這一輪寫的每一段文字（turntext），沒有就貼 text。
+        turn：這次跑的編號。它答完私訊後背景工作又帶出一段，同一個編號的也會貼。
+        ended：這段答案什麼時候出來的，之後才送進去的私訊不是它回答的。"""
         for wait in (0, 2, 5, 10, 20):
             time.sleep(wait)
             try:
-                return bool(call("POST", "/api/dm/answer", session=self.session, text=text, why=why).get("posted"))
+                return bool(call("POST", "/api/dm/answer", session=self.session, text=text, why=why, parts=parts or None,
+                                 turn=turn, ended=ended).get("posted"))
             except Exception as error:
                 log(self.session, tr("交私訊的回答失敗"), error)
         return False
@@ -2231,10 +2449,18 @@ def open_windows():
     return windows.claude_open(claude_homes(), background) | windows.codex_open(ACCOUNTS)
 
 
-def report_windows(windows=None):
-    """告訴核心哪些對話有視窗開著（windows），和哪些算在線上（再加上房間在背景替它跑著一輪的）。"""
+def relayed_members():
+    """{session: "slack"／"fire"}：這支轉送程式替哪些雲端成員收訊息、叫醒它。設定在它的環境變數裡，核心要知道才說得出私訊送不送得到。"""
+    from rooms import fire, slack
+    return {**dict.fromkeys(fire.members(), "fire"), **dict.fromkeys(slack.members(), "slack")}
+
+
+def report_windows(windows=None, relayed=None):
+    """告訴核心哪些對話有視窗開著（windows），和哪些算在線上（再加上房間在背景替它跑著一輪的），
+    還有哪些視窗包在輸入外殼裡（shells）：核心照這個決定能不能「立刻送」。"""
     windows = open_windows() if windows is None else windows
-    call("POST", "/api/windows", sessions=sorted(windows | running_sessions()), windows=sorted(windows))
+    call("POST", "/api/windows", sessions=sorted(windows | running_sessions()), windows=sorted(windows), relayed=relayed,
+         shells=sorted(shell_windows()))
 
 
 def running_sessions():
@@ -2306,7 +2532,7 @@ def window_loop():
     """每 15 秒告訴核心哪些對話有視窗開著（網頁照這個畫綠框），以及各對話的名稱（自動取名的成員改成對話名稱）。"""
     while True:
         try:
-            report_windows()
+            report_windows(relayed=relayed_members())      # 小幫手也會回報視窗，但它讀不到這份設定，不帶
         except Exception as error:
             log(tr("回報視窗狀態失敗"), error)
         try:

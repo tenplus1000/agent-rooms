@@ -1,10 +1,17 @@
 package io.github.agentrooms.mobile;
 
+import android.app.DownloadManager;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -15,22 +22,29 @@ import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.CapConfig;
+import com.getcapacitor.MessageHandler;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Scanner;
 import org.json.JSONObject;
 
 public final class MainActivity extends BridgeActivity {
     private CoreStore.Core core;
-    private boolean opening, initialized;
-    private volatile boolean english;
+    private boolean opening, initialized, ready;
+    /** Why the core's page is not on screen. Null while it loads and once it is there. */
+    private volatile CoreInfo.Problem problem;
+    /** The document now being loaded holds the core's page, not the empty stand-in of a failed attempt. */
+    private volatile boolean fetched;
+    private View cover;
+    private String heading;
 
     @Override protected void load() {
         try {
             core = new CoreStore(this).active();
         } catch (Exception error) {
-            Toast.makeText(this, R.string.storage, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.wrap(this).getString(R.string.storage), Toast.LENGTH_LONG).show();
         }
         if (core == null) {
             connect(false);
@@ -38,13 +52,12 @@ public final class MainActivity extends BridgeActivity {
             return;
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            Toast.makeText(this, R.string.webview, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.wrap(this).getString(R.string.webview), Toast.LENGTH_LONG).show();
             finish();
             return;
         }
-        english = getSharedPreferences("display", MODE_PRIVATE).getBoolean(core.origin(), false);
         config = new CapConfig.Builder(this)
-            .setHostname(Uri.parse(core.origin()).getAuthority()).setStartPath("/boot.html")
+            .setHostname(Uri.parse(core.origin()).getAuthority()).setStartPath("/index.html")
             .setLoggingEnabled(false).setWebContentsDebuggingEnabled(false)
             .setResolveServiceWorkerRequests(false).create();
         registerPlugin(RoomsPlugin.class);
@@ -53,25 +66,33 @@ public final class MainActivity extends BridgeActivity {
         findViewById(android.R.id.content).setBackgroundColor(0xff0e1116);
         new androidx.core.view.WindowInsetsControllerCompat(getWindow(), web).setAppearanceLightStatusBars(false);
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content), (view, insets) -> {
-            Insets i = insets.getInsets(WindowInsetsCompat.Type.systemBars() |
-                WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            // Not the keyboard: Capacitor's SystemBars has already made room for it on the decor view.
+            Insets i = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(i.left, i.top, i.right, i.bottom);
             return WindowInsetsCompat.CONSUMED;
+        });
+        // The page comes from the core, so it only gets this app's own plugin, not Capacitor's built-in ones.
+        MessageHandler.Interceptor calls = bridge.getCallInterceptor("message");
+        bridge.registerInterceptor("message", call -> {
+            if ("Rooms".equals(call.getString("pluginId"))) calls.intercept(call);
         });
         // Bind the credential only to this document. No key in a URL, Web Storage or plugin result.
         try (Scanner scanner = new Scanner(getAssets().open("auth.js"), "UTF-8")) {
             String script = scanner.useDelimiter("\\A").next();
-            WebViewCompat.addDocumentStartJavaScript(web, script + "(" + JSONObject.quote(core.token()) + ");",
+            WebViewCompat.addDocumentStartJavaScript(web, script + "(" + JSONObject.quote(core.token()) + "," + RoomsPlugin.VERSION + ");",
                 Collections.singleton(core.origin()));
         } catch (IOException error) {
             throw new IllegalStateException(error);
         }
         bridge.setWebViewClient(new RoomsClient());
-        String room = requestedRoom(getIntent());
-        web.loadUrl(core.origin() + "/" + (room == null ? "" : "?room=" + room));
+        cover = LayoutInflater.from(Lang.dialog(this)).inflate(R.layout.offline, null);
+        addContentView(cover, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        cover.findViewById(R.id.retry).setOnClickListener(view -> open(null));
+        cover.findViewById(R.id.edit).setOnClickListener(view -> connect(false));
+        open(requestedRoom(getIntent()));
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (web.canGoBack()) web.goBack();
+                if (ready && web.canGoBack()) web.goBack();
                 else moveTaskToBack(true);
             }
         });
@@ -81,6 +102,33 @@ public final class MainActivity extends BridgeActivity {
         if (request == Alerts.REQUEST) Alerts.update(this);
         else super.onRequestPermissionsResult(request, permissions, grants);
     }
+
+    /** Loads the page from the core. A null room keeps the one a failed attempt was heading for. */
+    private void open(String room) {
+        if (room != null) heading = room;
+        problem = null;
+        fetched = ready = false;
+        show();
+        bridge.getWebView().loadUrl(core.origin() + "/" + (heading == null ? "" : "?room=" + heading));
+    }
+
+    /** Covers the page while it loads or when it cannot load, so neither a blank nor a WebView error page shows. */
+    private void show() {
+        CoreInfo.Problem reason = problem;
+        cover.setVisibility(ready ? View.GONE : View.VISIBLE);
+        cover.findViewById(R.id.loading).setVisibility(reason == null ? View.VISIBLE : View.GONE);
+        cover.findViewById(R.id.failed).setVisibility(reason == null ? View.GONE : View.VISIBLE);
+        android.content.Context text = Lang.wrap(this);
+        write(R.id.loading_text, text.getString(R.string.loading));
+        write(R.id.retry, text.getString(R.string.retry));
+        write(R.id.edit, text.getString(R.string.edit));
+        write(R.id.origin, core.origin());
+        if (reason == null) return;
+        write(R.id.reason, text.getString(reason.title));
+        write(R.id.causes, text.getString(reason.text));
+    }
+
+    private void write(int view, String text) { ((TextView) cover.findViewById(view)).setText(text); }
 
     void connect(boolean denied) {
         if (opening) return;
@@ -95,11 +143,12 @@ public final class MainActivity extends BridgeActivity {
             initialized = true;
             Alerts.init(this, core);
         }
+        // Coming back from turning on Tailscale, for example.
+        if (problem != null) open(null);
     }
 
     void language(String lang) {
-        english = "en".equals(lang);
-        getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean(core.origin(), english).apply();
+        Lang.save(this, core.origin(), "en".equals(lang));
     }
 
     private String requestedRoom(Intent intent) {
@@ -111,9 +160,33 @@ public final class MainActivity extends BridgeActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String room = requestedRoom(intent);
-        if (bridge != null && room != null) {
-            bridge.getWebView().evaluateJavascript("openPushedRoom(" + JSONObject.quote(room) + ")", null);
+        // Capacitor also calls this while the app starts. load() then opens the room itself.
+        if (cover == null || room == null) return;
+        if (!ready) open(room);
+        else bridge.getWebView().evaluateJavascript("openPushedRoom(" + JSONObject.quote(room) + ")", null);
+    }
+
+    /** Hands a one-time attachment link to the system download manager. The ticket in the path is the only credential. */
+    private boolean download(Uri uri) {
+        java.util.List<String> path = uri.getPathSegments();
+        if (!uri.toString().startsWith(core.origin() + "/api/download/") || path.size() != 4) return false;
+        // Before Android 10 the public folder needs a storage permission; the browser handles the link there.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
+        try {
+            getSystemService(DownloadManager.class).enqueue(new DownloadManager.Request(uri)
+                .setTitle(path.get(3))
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, path.get(3)));
+            Toast.makeText(this, Lang.wrap(this).getString(R.string.downloading), Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException error) {      // download manager disabled, or no storage
+            Toast.makeText(this, Lang.wrap(this).getString(R.string.download_failed), Toast.LENGTH_LONG).show();
         }
+        return true;
+    }
+
+    /** Reloading the page (new language, new version) also asks here. Only other addresses open in the browser. */
+    static boolean page(String origin, Uri uri) {
+        return uri.toString().startsWith(origin + "/") && "/".equals(uri.getPath());
     }
 
     private final class RoomsClient extends BridgeWebViewClient {
@@ -122,6 +195,8 @@ public final class MainActivity extends BridgeActivity {
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
             if (!req.isForMainFrame()) return false;
             Uri uri = req.getUrl();
+            if (download(uri)) return true;
+            if (page(core.origin(), uri)) return false;
             if ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme())) {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 catch (android.content.ActivityNotFoundException ignored) {}
@@ -135,20 +210,47 @@ public final class MainActivity extends BridgeActivity {
                 return req.isForMainFrame() ? blocked() : null;
             }
             String path = uri.getPath();
-            if (!req.isForMainFrame() && path.startsWith("/api/")) return null;
-            if (req.isForMainFrame() && "/".equals(path)) {
-                try {
-                    InputStream html = getAssets().open(english ? "public/en.html" : "public/index.html");
-                    return new WebResourceResponse("text/html", "UTF-8", 200, "OK",
-                        Collections.singletonMap("Content-Security-Policy",
-                            "script-src 'unsafe-inline' " + core.origin() + "/driver.js.iife.js; object-src 'none'; base-uri 'none'"), html);
-                } catch (IOException error) { return blocked(); }
-            }
-            if ("/boot.html".equals(path) || "/driver.css".equals(path) || "/driver.js.iife.js".equals(path)
-                || "/favicon.svg".equals(path) || "/apple-touch-icon.png".equals(path)) {
+            if (req.isForMainFrame() && page(core.origin(), uri)) return corePage();
+            // Bundled: the page does not have to run a third-party script from a CDN next to the key.
+            if ("/index.html".equals(path) || "/driver.css".equals(path) || "/driver.js.iife.js".equals(path))
                 return super.shouldInterceptRequest(view, req);
+            return req.isForMainFrame() ? blocked() : null;
+        }
+
+        /**
+         * Always the core's current page. Fetching it here instead of in the WebView gives one place that checks the
+         * certificate, the core's version and a dead connection before anything of it runs.
+         */
+        private WebResourceResponse corePage() {
+            byte[] html = new byte[0];
+            String policy = null;
+            try {
+                CoreInfo.Page page = CoreInfo.page(core.origin());
+                html = page.html();
+                policy = page.policy();
+                problem = null;
+                fetched = true;
+                Lang.save(MainActivity.this, core.origin(), page.english());
+            } catch (IOException error) {
+                fetched = false;
+                problem = CoreInfo.problem(error);
+                runOnUiThread(() -> {
+                    if (problem == null) return;
+                    ready = false;
+                    show();
+                });
             }
-            return blocked();
+            if (policy == null) policy = "script-src 'unsafe-inline' " + core.origin() + "/driver.js.iife.js; object-src 'none'; base-uri 'none'";
+            return new WebResourceResponse("text/html", "UTF-8", 200, "OK",
+                Map.of("Content-Security-Policy", policy, "Cache-Control", "no-store"), new ByteArrayInputStream(html));
+        }
+
+        @Override public void onPageCommitVisible(WebView view, String url) {
+            super.onPageCommitVisible(view, url);
+            if (!fetched || !page(core.origin(), Uri.parse(url))) return;
+            ready = true;
+            heading = null;
+            show();
         }
 
         private WebResourceResponse blocked() {

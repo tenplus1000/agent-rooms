@@ -13,6 +13,7 @@ from unittest import mock
 from rooms import cli, dispatch
 from rooms.core import USER, RoomError
 from rooms.server import make_handler
+from tests.fakes import claude_proc, first_text
 from tests.test_delivery import LiveServer
 
 
@@ -54,7 +55,7 @@ class CodexTest(OwnerAwayBase):
             sent.append(request["params"]["input"][0]["text"])
             return {"turn": {"id": "t"}}, None
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/s", "x")), mock.patch.object(dispatch, "adapter", adapter), \
-                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch, "user_active", return_value=0), \
+                mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), mock.patch.object(dispatch, "user_active", return_value=0), \
                 mock.patch.object(dispatch, "edit_blocked", return_value=False), mock.patch.object(dispatch, "codex_member", return_value={}):
             dispatch.Worker("s-cx").deliver(*dispatch.batch_of(got))
         self.assertIn(f"【房間 房（{self.room}）｜來自 主持】〔不是你現在所在的房，回這間要帶 room_id={self.room}〕@工人 主持的事", sent[0])
@@ -64,9 +65,8 @@ class CodexTest(OwnerAwayBase):
 
 class BackgroundClaudeTest(OwnerAwayBase):
     def turn(self, got, out, code=0):
-        proc = mock.Mock(returncode=code, pid=1)
-        proc.communicate.return_value = (json.dumps(out), "")
-        self.inputs = proc.communicate
+        proc = claude_proc(out, code)
+        self.inputs = proc
         with tempfile.TemporaryDirectory() as d, mock.patch.object(dispatch, "CLAUDE_MEMBERS", d), \
                 mock.patch.object(dispatch, "claude_member", return_value={"home": d, "cwd": d, "mode": "auto", "account": "a", "started": True}), \
                 mock.patch.object(dispatch, "prepare_resume"), mock.patch.object(dispatch, "claude_transcript_path", return_value=None), \
@@ -139,13 +139,13 @@ class BackgroundClaudeTest(OwnerAwayBase):
         with mock.patch.object(self.core, "screen_rights", side_effect=[RoomError("判官的理由", 422), None]):
             self.turn(got, {"type": "result", "result": "結果"})
         self.assertEqual(self.runs, 2)
-        prompt = self.inputs.call_args.kwargs["input"]
+        prompt = first_text(self.inputs)
         self.assertIn("判官的理由", prompt)
         self.assertIn(f"--room {self.room}", prompt)
 
     def test_prompt_says_where_he_can_speak(self):
         self.turn(self.away("s-claude"), {"type": "result", "result": "好"})
-        prompt = self.inputs.call_args.kwargs["input"]
+        prompt = first_text(self.inputs)
         self.assertIn(f"【房間 房（{self.room}）｜來自 工人】〔不是你現在所在的房，回這間要加 --room {self.room}〕", prompt)
         self.assertIn(f"你現在人在 他現在在的房（{self.home}），同時是 房（{self.room}）的", prompt)
         self.assertIn("兩間都能發言、看紀錄", prompt)

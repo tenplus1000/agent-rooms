@@ -11,6 +11,10 @@ ROOMS_CLAUDE_HOMES／ROOMS_CODEX_HOMES 裡取的名字優先用。
 結果存在 ~/.cache/agent-rooms/usage.json，所有程式共用（畫面、命令列、轉送程式不會各問各的）；
 Claude 10 分鐘、Codex 5 分鐘內不重問。用量網址查太頻繁會回 429：這時照舊顯示上次查到的數字並註明時間，
 隔 10、20、40… 分鐘（最多 1 小時）再試。token 只在這台機器上用，不印、不存。
+
+登入到期（要本人重新登入）跟被限流分開：額度欄直接寫要怎麼登入，之後不問用量網址、不叫 claude，
+等登入檔改了才重查。判斷照登入檔（Claude 的 loginEnded、refreshTokenExpiresAt、通行碼被清掉），
+或換新之後伺服器還是不認（401；Codex 另外看它叫人重新登入的訊息）。
 """
 import fcntl
 import hashlib
@@ -18,6 +22,7 @@ import re
 import json
 import os
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -215,20 +220,73 @@ def _expiring(home, margin=60):
     return bool(expires) and expires / 1000 < time.time() + margin
 
 
+def _login_over(creds):
+    """登入資料本身就看得出要重新登入：claude 記了 loginEnded、換新用的通行碼過期了、或通行碼已經清掉。"""
+    renew_until = creds.get("refreshTokenExpiresAt")
+    return bool(creds.get("loginEnded")) or not creds.get("accessToken") or bool(renew_until and renew_until / 1000 <= time.time())
+
+
+def _claude_login_over(home):
+    try:
+        return _login_over(_claude_creds(home))
+    except (OSError, ValueError, KeyError):
+        return False            # 讀不到登入資料：留給 _claude 回「沒有登入」
+
+
+def _login_stamp(kind, home):
+    """登入資料改過沒有：登入檔的修改時間。Claude 在 macOS 沒有檔（存在鑰匙圈），拿登入資料裡的到期欄位代替。"""
+    try:
+        return (Path(home) / (".credentials.json" if kind == "claude" else "auth.json")).stat().st_mtime_ns
+    except OSError:
+        pass
+    if kind != "claude":
+        return None
+    try:
+        creds = _claude_creds(home)
+    except (OSError, ValueError, KeyError):
+        return None
+    return json.dumps([creds.get(k) for k in ("expiresAt", "refreshTokenExpiresAt", "loginEnded")])
+
+
+def _short(path):
+    """指令裡的資料夾：在家目錄底下寫成 ~/…，有空白之類的字就整個加引號。"""
+    home = str(Path.home())
+    if path.startswith(home + os.sep) and shlex.quote(path[len(home) + 1:]) == path[len(home) + 1:]:
+        return "~" + path[len(home):]
+    return shlex.quote(path)
+
+
+def login_again(account):
+    """登入到期時額度欄寫的話：照這個帳號的資料夾給指令。"""
+    kind, home = account.get("kind", "claude"), account["home"]
+    default = os.path.realpath(home) == os.path.realpath(os.path.join(Path.home(), "." + kind))
+    if kind == "codex":
+        command = "codex login" if default else f"CODEX_HOME={_short(home)} codex login"
+        return tr("這個帳號的登入到期了，要重新登入：在終端機跑 {0}", command)
+    if default:
+        return tr("這個帳號的登入到期了，要重新登入：開一個 claude 視窗打 /login")
+    name = account.get("name") or Path(home).name.lstrip(".")
+    return tr("這個帳號的登入到期了，要重新登入：開一個 {0} 視窗（{1}）打 /login", name, f"CLAUDE_CONFIG_DIR={_short(home)} claude")
+
+
 def _claude(home):
     try:
         creds = _claude_creds(home)
     except (OSError, ValueError, KeyError):
         return {"error": tr("這個帳號沒有登入（找不到登入檔）")}
+    if _login_over(creds):
+        return {"ended": True}
+    renewed = False             # 這一次叫過 claude 換新了沒：一次只叫一回
     if creds.get("expiresAt") and creds["expiresAt"] / 1000 < time.time() + 60:
         if not _claude_refresh(home):
             return {"error": tr("通行碼到期了，但這台找不到 claude 程式來換新（可以設 ROOMS_CLAUDE_BIN）"), "plan": creds.get("subscriptionType")}
+        renewed = True
         try:
             creds = _claude_creds(home)
         except (OSError, ValueError, KeyError):
             return {"error": tr("這個帳號沒有登入（找不到登入檔）")}
-        if creds.get("expiresAt") and creds["expiresAt"] / 1000 < time.time():
-            return {"error": tr("通行碼沒換新成功：用這個帳號開一次 claude 看看是不是要重新登入"), "plan": creds.get("subscriptionType")}
+        if _login_over(creds):      # 換新時 claude 發現登入到期，會清掉通行碼、記上 loginEnded
+            return {"ended": True}
 
     def ask(token):
         req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
@@ -239,11 +297,16 @@ def _claude(home):
         try:
             got = ask(creds["accessToken"])
         except urllib.error.HTTPError as exc:
-            if exc.code != 401:
+            if exc.code != 401 or renewed:
                 raise
             _claude_refresh(home)          # 時間還沒到就被拒：一樣讓 claude 換新再問一次
-            got = ask(_claude_creds(home)["accessToken"])
+            creds = _claude_creds(home)
+            if _login_over(creds):
+                return {"ended": True}
+            got = ask(creds["accessToken"])
     except urllib.error.HTTPError as exc:
+        if exc.code == 401:                # 換新過了還是不認
+            return {"ended": True}
         if exc.code == 429:
             return {"error": tr("查太頻繁，被用量網址擋了"), "limited": True, "plan": creds.get("subscriptionType")}
         return {"error": tr("問不到用量：HTTP {0}", exc.code), "plan": creds.get("subscriptionType")}
@@ -286,7 +349,11 @@ def _codex(home, timeout=20):
             if msg.get("id") != 2:
                 continue
             if "error" in msg:
-                return {"error": str(msg["error"].get("message") or msg["error"])[:200]}
+                said = str(msg["error"].get("message") or msg["error"])
+                # codex 自己換新過了還是不行：叫人重新登入、說沒有帳號、或伺服器回 401
+                if any(sign in said.lower() for sign in ("sign in again", "codex account authentication required", "401 unauthorized")):
+                    return {"ended": True}
+                return {"error": said[:200]}
             rl = (msg.get("result") or {}).get("rateLimits") or {}
 
             def win(w):
@@ -344,11 +411,26 @@ def usage(account, force=False):
 
         def from_good(why):
             return dict(good, stale=tr("{0}；這是 {1} 查到的", why, _hhmm(good['checked']))) if good else {"error": why, "checked": now}
+
+        def ended():
+            """只記登入資料的版本：上次的數字、被限流的等待都丟掉，重新登入後馬上查。"""
+            stamp = _login_stamp(kind, key)
+            _save_entry(key, {} if stamp is None else {"ended": stamp})
+            return {"error": login_again(account), "checked": now}
         if good and not force and now - good["checked"] < CACHE_SECONDS.get(kind, 300):
             return good
+        if kind == "claude" and _claude_login_over(key):
+            return ended()
+        if "ended" in entry:
+            # Codex 問一次不叫模型，按 ↻ 可以重問；Claude 重問可能要叫 claude 換新，只等登入檔改
+            if entry["ended"] == _login_stamp(kind, key) and not (force and kind == "codex"):
+                return {"error": login_again(account), "checked": now}
+            entry = {}
         if now < entry.get("retry_at", 0):
             return from_good(tr("查太頻繁被擋，{0} 再查", _hhmm(entry['retry_at'])))
         out = _claude(key) if kind == "claude" else _codex(key)
+        if out.get("ended"):
+            return ended()
         out["checked"] = now
         if not out.get("error"):
             entry, result = {"good": out}, out

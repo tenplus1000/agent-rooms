@@ -148,7 +148,7 @@ class SeenAccountTest(unittest.TestCase):
         self.live["/h/codex-b/sock"] = "active"
         dispatch.locate("t-w")
         worker = dispatch.Worker("t-w")
-        with mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch, "window_open", return_value=False):
+        with mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), mock.patch.object(dispatch, "window_open", return_value=False):
             self.assertFalse(worker.confirm_closed())         # 隔一下再問：還活著
             self.live.clear()
             self.assertTrue(worker.confirm_closed())          # 兩次都沒載入才算關了

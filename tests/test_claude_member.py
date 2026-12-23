@@ -23,7 +23,7 @@ import json, os, select, sys
 if os.environ.get("FAKE_STDIN_WAIT") and not select.select([sys.stdin], [], [], float(os.environ["FAKE_STDIN_WAIT"]))[0]:
     print("Error: Input must be provided"); sys.exit(1)       # 真的 claude：3 秒沒收到 stdin 就放棄
 with open({str(self.record)!r}, "a") as fh:
-    fh.write(json.dumps({{"args": sys.argv[1:], "stdin": sys.stdin.read(), "cwd": os.getcwd(), "home": os.environ.get("CLAUDE_CONFIG_DIR"),
+    fh.write(json.dumps({{"args": sys.argv[1:], "stdin": json.loads(sys.stdin.readline())["message"]["content"], "cwd": os.getcwd(), "home": os.environ.get("CLAUDE_CONFIG_DIR"),
                          "dispatched": os.environ.get("ROOMS_DISPATCHED")}}) + "\\n")
 if "--session-id" in sys.argv:                       # 真的 claude 一開始就建好對話紀錄
     sid = sys.argv[sys.argv.index("--session-id") + 1]

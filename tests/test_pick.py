@@ -143,11 +143,13 @@ class ResumeTest(Base):
         self.other_file = self.convo(self.project, "ot", user("不要動", cwd=self.cwd), owner(A2, O2), age=200)
         self.untouched = open(self.other_file, "rb").read()
         self.ran = []
+        self.pty = "off"
 
     def run_pick(self, account="", choice="pk", alive=False):
         chooser = lambda rows, heading: next(r for r in rows if r["session"] == choice)
         with mock.patch.object(dispatch, "claude_alive", return_value=alive), \
-                mock.patch.object(dispatch, "CLAUDE_BIN", "claude"):
+                mock.patch.object(dispatch, "CLAUDE_BIN", "claude"), \
+                mock.patch.dict(os.environ, {"ROOMS_PTY_SHELL": self.pty}):
             return pick.main(account, cwd=self.cwd, chooser=chooser,
                              execute=lambda exe, args, env: self.ran.append((args, env)), out=lambda *a: None)
 
@@ -190,6 +192,26 @@ class ResumeTest(Base):
             self.assertEqual(self.ran[0][0][-1], "--remote-control", system)
 
 
+class PickWrapTest(ResumeTest):
+    """room pick 換成 claude 時包輸入外殼，房間的「立刻送」才打得進去；ROOMS_PTY_SHELL=off 就照原本的開。"""
+
+    def test_pick_runs_claude_inside_the_input_shell(self):
+        self.pty = ""
+        self.assertEqual(self.run_pick("claude2"), 0)
+        args, _ = self.ran[0]
+        self.assertTrue(args[2].endswith(os.path.join("rooms", "ptyshell.py")), args)
+        self.assertEqual(args[3:], ["--", "claude", "--resume", "pk", "--remote-control"])
+
+    def test_off_switch_and_missing_shell_open_plain(self):
+        self.assertEqual(self.run_pick("claude2"), 0)
+        self.assertEqual(self.ran[0][0][0], "claude")
+        self.ran.clear()
+        self.pty = ""
+        with mock.patch.object(dispatch, "ROOT", "/搬走了"):
+            self.assertEqual(self.run_pick("claude2"), 0)
+        self.assertEqual(self.ran[0][0][0], "claude")
+
+
 class OpenClaudeRuleTest(Base):
     """房間開視窗（open_claude）也照同一條 RC 規則：同帳號照最後狀態，換帳號不帶。"""
     def script(self, home):
@@ -213,7 +235,7 @@ class BackgroundTurnRuleTest(Base):
         seen = os.path.join(self.tmp, "seen.txt")
         fake = os.path.join(self.tmp, "fake-claude")
         with open(fake, "w") as fh:
-            fh.write("#!/usr/bin/env python3\nimport glob, json, os, sys\nsys.stdin.read()\n"
+            fh.write("#!/usr/bin/env python3\nimport glob, json, os, sys\nsys.stdin.readline()\n"
                      f"p = glob.glob(os.path.join({self.main!r}, 'projects', '*', 'bg1.jsonl'))[0]\n"
                      f"open({seen!r}, 'w').write(open(p).read())\n"
                      "print(json.dumps({'is_error': False, 'result': '', 'duration_ms': 1}))\n")

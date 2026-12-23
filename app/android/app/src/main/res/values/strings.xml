@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Agent Rooms</string>
-    <string name="title_activity_main">Agent Rooms</string>
-    <string name="package_name">io.github.agentrooms.mobile</string>
-    <string name="custom_url_scheme">io.github.agentrooms.mobile</string>
+    <string name="app_name" translatable="false">Agent Rooms</string>
+    <string name="title_activity_main" translatable="false">Agent Rooms</string>
+    <string name="package_name" translatable="false">io.github.agentrooms.mobile</string>
+    <string name="custom_url_scheme" translatable="false">io.github.agentrooms.mobile</string>
     <string name="address">Core URL</string>
     <string name="example">https://&lt;machine&gt;.ts.net/</string>
     <string name="key">User key</string>
@@ -14,7 +14,6 @@
     <string name="invalid">Enter an HTTPS address without a path and a user key.</string>
     <string name="checking">Checking the connection…</string>
     <string name="denied">Check your user key and try again.</string>
-    <string name="offline">Cannot reach the core. Check the address, certificate and Tailscale.</string>
     <string name="storage">Cannot open secure storage. Enter your key again.</string>
     <string name="webview">Update Android System WebView and reopen Agent Rooms.</string>
     <string name="options">Connection and notifications</string>
@@ -29,10 +28,33 @@
     <string name="power_hint">For background alerts, open App info → Battery and select Unrestricted. Then turn on Persistent connection in Settings → Connection and notifications. A status notification appears while connected.</string>
     <string name="minutes">Heartbeat interval (minutes)</string>
     <string name="connected">Listening for room notifications</string>
-    <string name="reconnecting">Connecting to the core…</string>
-    <string name="again">Connection lost. Retrying…</string>
     <string name="apply">Save</string>
     <string name="later">Later</string>
     <string name="live_hint">Keep the connection open in the background to receive alerts. Turn it off to stop alerts.</string>
     <string name="power_title">Receive notifications in the background</string>
+    <string name="awake">Stay awake with the screen off</string>
+    <string name="awake_hint">Alerts arrive within seconds but the battery drains faster. Turn it off and they may wait until you wake the phone. You can swipe away the status notification or turn off its category. Alerts still arrive.</string>
+    <string name="downloading">Downloading. The file goes to your Downloads folder.</string>
+    <string name="download_failed">Cannot start the download. Check that Downloads is enabled in Android settings.</string>
+    <string name="image_failed">Cannot attach this image. It may be larger than 25 MB, or the keyboard no longer has it.</string>
+    <string name="loading">Connecting to the core…</string>
+    <string name="retry">Try again</string>
+    <string name="unreachable_title">Cannot reach the core</string>
+    <string name="unreachable">Possible reasons:\n• Tailscale is off on this phone\n• The computer is off, asleep or offline\n• This phone has no network\n• The address is wrong or has changed</string>
+    <string name="certificate_title">Cannot verify the core</string>
+    <string name="certificate">The HTTPS certificate of this address is not valid, so the app did not connect. Check the address, the date and time on this phone, and the certificate on the computer.</string>
+    <string name="stopped_title">The core is not responding</string>
+    <string name="stopped">The computer can be reached, but Agent Rooms is not answering. It may be restarting. Wait a moment and try again, or check on the computer that it is running.</string>
+    <string name="not_core_title">This is not Agent Rooms</string>
+    <string name="not_core">Something answers at this address, but it is not an Agent Rooms core. Check the address.</string>
+    <string name="old_title">Update the core</string>
+    <string name="old">This app needs a newer core. Update Agent Rooms on the computer, then try again.</string>
+    <string name="old_alerts">Alerts are off because this core cannot send them. Update Agent Rooms on the computer, then open the app.</string>
+    <string name="denied_title">Check your key</string>
+    <string name="to_computer">Send to computer</string>
+    <string name="sent">Now in the computer\'s clipboard.</string>
+    <string name="nothing_copied">There is no text to send.</string>
+    <string name="too_long">Too long. Send up to 64 KB, or attach a file instead.</string>
+    <string name="not_connected">Open Agent Rooms and connect to a core first.</string>
+    <string name="not_sent">Not sent. Check the connection, and that Agent Rooms and its local helper are running on the computer.</string>
 </resources>

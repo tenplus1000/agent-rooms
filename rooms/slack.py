@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from rooms import dispatch
+from rooms import dispatch, slack_emoji
 from rooms.i18n import tr
 from rooms.dispatch import call, log
 
@@ -65,10 +65,14 @@ FOOTER = ("（在這則的討論串回覆，就是在這則標的那間房說話
 # 靠叫醒網址醒來的成員（頻道新訊息叫不醒它）：觸發額度那句不成立，換成這句
 FOOTER_COST = ("（每回一則都會用掉你一次觸發）", "（回你的那則會再叫醒你一次）")     # 靠網址叫醒的成員換成第二句
 assert FOOTER_COST[0] in FOOTER
+# 使用者的私訊：第一句講的是「在標的那間房說話」，換成回在私訊裡；指令照樣能用
+FOOTER_DM = ("在這則的討論串回覆，就是在這則標的那間房說話（你負責的房叫你時，人在別間也回得到）；要找房裡的人就在回覆寫 @名字。",
+             "在這則的討論串回覆，就是回在使用者的私訊裡，只有他看得到；在這一串用指令查到的結果，也回在那則結果的討論串，一樣回到私訊。")
+assert FOOTER_DM[0] in FOOTER
 # 轉給 room 指令跑的（它的身分、核心判權限）。不放：host、spawn（要附使用者原話，各自先存原話再申請，見 host()、spawn()）、
 # 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
 PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "quota"}
-from rooms.identity import USER as _USER_ID
+from rooms.identity import USER as _USER_ID, USER_NAME
 IDENTITY_FLAGS = {"--session", "--user", "--as", "--" + _USER_ID}      # 換身分的參數（--<使用者 id> 是 --user 的別名）
 QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})   # Slack／手機會把引號換成彎的
 COMMAND = re.compile(r"^\s*/room\s+(\w+)\s*(.*?)\s*$")
@@ -111,6 +115,11 @@ def rejoin(messages):
 def still_arriving(msg, now=None):
     """剛到、又長到像是被切斷的：後半段可能還在路上，先不處理。"""
     return len(msg.get("_tail", msg.get("text", ""))) >= SPLIT_AT and (now or time.time()) - float(msg["_last_ts"]) < SPLIT_GAP + 2
+
+
+def is_dm(room_id):
+    """成員對話的頻道（D1、D2…），不是房間：裡面的話只能回到裡面。"""
+    return str(room_id or "").startswith("D")
 
 
 class SlackError(Exception):
@@ -206,13 +215,19 @@ def unescape(text):
     return html.unescape(text)
 
 
+def incoming(text):
+    """Slack 上寫的一則，變成房間裡的文字：表情短碼轉回 Unicode（要在 unescape 前做），再解跳脫。
+    每一條從 Slack 讀訊息的路都走這裡。"""
+    return unescape(slack_emoji.to_unicode(text))
+
+
 def render(event, room_name, before=(), attached=(), me=None):
     """一則叫醒它的訊息；before 是同一批裡在它前面、沒叫醒它的對話，附在前面當前情。
     attached：跟這則一起傳到 Slack 的附件（rel）；其他附件只給檔名。"""
     from rooms.cli import line_for
 
     def one(e):
-        line = line_for(e, room_name, me)
+        line = line_for(e, room_name, me, slack=True)
         if e.get("files"):
             # 附件在本機：叫醒它的那則自己帶的才傳過去，其他只給檔名
             line = line.split(tr("\n〔附件〕"))[0] + "".join(
@@ -226,7 +241,7 @@ def render(event, room_name, before=(), attached=(), me=None):
         lines = [one(e) for e in before][-CONTEXT:]
         parts.append(tr("〔前情，參考用，在上面那則之前發生〕\n") + "\n".join(l if len(l) <= CLIP else l[:CLIP] + "…" for l in lines)
                      + tr("\n〔前情結束〕"))
-    return escape("\n\n".join(parts)) + "\n" + tr(FOOTER)
+    return escape("\n\n".join(parts)) + "\n"
 
 
 class SlackWorker(dispatch.Worker):
@@ -266,11 +281,12 @@ class SlackWorker(dispatch.Worker):
                            consume=0, heartbeat=1)     # 替它收訊息的就是這裡：這裡在跑，它就算在線上
                 if got["events"] and not self.stop:
                     self.sent = [t for t in self.sent if time.time() - t < 3600]
-                    if len(self.sent) >= dispatch.CAP_PER_HOUR:
+                    room_id, events = dispatch.batch_of(got)          # 有使用者的私訊就先單獨送
+                    if len(self.sent) >= dispatch.CAP_PER_HOUR and not dispatch.is_dm(events):      # 使用者自己打的字不受次數限制
                         self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", dispatch.CAP_PER_HOUR), light=True)
                         time.sleep(60)
                     else:
-                        self.deliver(got["room_id"], got["events"])
+                        self.deliver(room_id, events)
                 if time.time() - last_poll >= POLL:
                     self.poll()
                     self.watch_channel()
@@ -295,7 +311,7 @@ class SlackWorker(dispatch.Worker):
         context, first = {}, True               # context：{房號: 還沒附出去的前情}，別間的對話不當這則的前情
         for k, event in enumerate(events):
             room_id = event.get("room_id") or here
-            before = context.setdefault(room_id, [])
+            before, private = context.setdefault(room_id, []), bool(event.get("dm"))
             if event.get("from") == self.session:
                 # 它自己的話（回覆裡提到自己的名字會被當成 @自己）：不送回去給它
                 call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
@@ -307,14 +323,14 @@ class SlackWorker(dispatch.Worker):
                 time.sleep(SEND_GAP)
             first = False
             files = self.sendable(event)
-            text = self.footed(render(event, names, before, attached=[f["rel"] for f in files], me=self.session))
-            board = self.board(room_id)
+            text = render(event, names, () if private else before, attached=[f["rel"] for f in files], me=self.session) + self.footer(private)
+            board = "" if private else self.board(room_id)
             if board:
                 text += "\n" + escape(board)
             if len(text) > LONG:
                 name = tr("房間訊息-{0}-{1}.md", room_id, event['seq'])
                 files = files + [{"name": name, "data": unescape(text).encode("utf-8")}]
-                text = (text[:PREVIEW] + tr("…\n\n（這則太長，Slack 會截斷；全文在附檔 {0}，請讀附檔）\n", name) + self.footer())
+                text = (text[:PREVIEW] + tr("…\n\n（這則太長，Slack 會截斷；全文在附檔 {0}，請讀附檔）\n", name) + self.footer(private))
             try:
                 if files:
                     got = {"ts": self.upload(text, files)}
@@ -344,7 +360,8 @@ class SlackWorker(dispatch.Worker):
             except Exception:                   # noqa: BLE001
                 quiet = False
             self.state["sent"][got["ts"]] = {"room_id": room_id, "seq": event["seq"], "from": event.get("from"),
-                                             "at": time.time(), "replied": None, "seen": [], "warned": quiet}
+                                             "at": time.time(), "replied": None, "seen": [], "warned": quiet,
+                                             **({"asked": event["seq"]} if private else {})}
             self.save()
             self.last_sent = time.time()
             self.sent.append(self.last_sent)
@@ -381,11 +398,11 @@ class SlackWorker(dispatch.Worker):
         return tr("〔這間房的白板，有更新才附〕\n") + (text if len(text) <= BOARD_CLIP else text[:BOARD_CLIP] + "…")
 
     def sendable(self, event):
-        """明確 @ 它的這則自己帶的附件，在上限內、這台找得到的才傳。
+        """明確 @ 它的這則（或使用者私訊它的）自己帶的附件，在上限內、這台找得到的才傳。
         判官判出來在找它的（沒寫 @）照樣送文字，附件只給檔名：判官會判錯，檔案傳出去收不回來。"""
         from rooms.cli import file_path
         found = []
-        if self.session not in (event.get("mentions") or ()):
+        if not event.get("dm") and self.session not in (event.get("mentions") or ()):
             return found
         for f in event.get("files") or ():
             path = file_path(f.get("rel", ""))
@@ -467,7 +484,7 @@ class SlackWorker(dispatch.Worker):
             for msg in rejoin(got.get("messages", [])[1:]):
                 if msg.get("user") != self.conf["user"] or msg["ts"] in row["seen"] or still_arriving(msg):
                     continue
-                text, commands = split_commands(unescape(msg.get("text", "")))
+                text, commands = split_commands(incoming(msg.get("text", "")))
                 files = []
                 for f in msg.get("files") or ():
                     try:
@@ -476,7 +493,7 @@ class SlackWorker(dispatch.Worker):
                         log(self.session, tr("下載它附的檔案失敗"), f.get("name"), error)
                         files.append((f.get("name") or "file", None))
                 given_files, files = self.files_for_commands(commands, files)
-                if (text or files) and not self.relay(row["room_id"], text, files):
+                if (text or files) and not self.relay(row["room_id"], text, files, row.get("asked")):
                     continue                    # 貼不回去：下一輪再試（指令也還沒做）
                 row["seen"].append(msg["ts"])
                 row["replied"] = row["replied"] or now
@@ -484,8 +501,13 @@ class SlackWorker(dispatch.Worker):
                 if text or files:
                     self.note("slack_replied", tr("#{0} 它在 Slack 回了，已貼回房間", row['seq']))
                 self.batch = []
-                self.run_commands(commands, given_files)
-                self.flush()
+                # 私訊裡叫的指令，結果也算這段私訊的：不記的話，它回在結果底下的話會貼進它所在的房
+                self.private = {k: row.get(k) for k in ("room_id", "asked")} if is_dm(row["room_id"]) else None
+                try:
+                    self.run_commands(commands, given_files)
+                    self.flush()
+                finally:
+                    self.private = None
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
                 changed = True
@@ -517,7 +539,7 @@ class SlackWorker(dispatch.Worker):
                 continue
             if msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]:
                 continue                        # 回在某一串裡的，由 poll 照那一串處理
-            text, commands = split_commands(unescape(msg.get("text", "")))
+            text, commands = split_commands(incoming(msg.get("text", "")))
             files = []
             for f in msg.get("files") or ():
                 try:
@@ -785,20 +807,23 @@ class SlackWorker(dispatch.Worker):
         if getattr(self, "batch", None) is not None:
             self.batch.append((room_id, text, list(files)))
             return
-        body = escape(text) + "\n" + self.footer()
+        private = getattr(self, "private", None) or {}
+        room_id = private.get("room_id") or room_id
+        body = escape(text) + "\n" + self.footer(is_dm(room_id))
         ts = self.upload(body, files) if files else slack(
             "chat.postMessage", self.get_token(), body={"channel": self.conf["channel"], "text": body})["ts"]
         if ts:
             self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": tr("指令"), "from": None,
-                                      "at": time.time(), "replied": None, "seen": [], "warned": True}
+                                      "at": time.time(), "replied": None, "seen": [], "warned": True,
+                                      **({"asked": private["asked"]} if private.get("asked") else {})}
             self.save()
         self.ring(tr("指令的結果發到 Slack 了，請到頻道看"))       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
 
-    def footer(self):
-        return tr(FOOTER).replace(tr(FOOTER_COST[0]), tr(FOOTER_COST[1])) if self.conf.get("fire") else tr(FOOTER)
-
-    def footed(self, text):
-        return text[:-len(tr(FOOTER))] + self.footer() if text.endswith(tr(FOOTER)) else text
+    def footer(self, private=False):
+        text = tr(FOOTER)
+        for old, new, on in ((*FOOTER_COST, self.conf.get("fire")), (*FOOTER_DM, private)):
+            text = text.replace(tr(old), tr(new)) if on else text
+        return text
 
     def hourly(self, now=None):
         """靠網址醒來的：一小時沒叫過它就叫一次，讓它把這段時間使用者在它 App 說的話推上來（固定同步）。
@@ -822,7 +847,8 @@ class SlackWorker(dispatch.Worker):
         if not getattr(self, "fire_token", None):
             with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
                 self.fire_token = fh.read().strip()
-        where = tr("房間 {0} 有人找你（#{1}），請到 Slack 頻道看", room_id, newest) if room_id else why
+        where = (tr("{0} 私訊你（{1} #{2}），請到 Slack 頻道看，回在那則的討論串", USER_NAME, room_id, newest) if is_dm(room_id)
+                 else tr("房間 {0} 有人找你（#{1}），請到 Slack 頻道看", room_id, newest) if room_id else why)
         try:
             run_id = fire.fire(trigger, self.fire_token, where)
             self.state["rang"] = time.time()          # 每次叫醒它都會順手同步原話，定時的從這裡重新算
@@ -834,11 +860,12 @@ class SlackWorker(dispatch.Worker):
             log(self.session, tr("指令結果發了但叫不醒它"), error)
             return None
 
-    def relay(self, room_id, text, files=()):
-        """貼回原本那間房；它已經換房就貼到它現在的房。files：[(名字, 內容或 None)]，
+    def relay(self, room_id, text, files=(), reply_to=None):
+        """貼回原本那間房；它已經換房就貼到它現在的房。私訊的回答只貼回私訊，貼不進去就留著下一輪再試，不改貼到房間。
+        reply_to：在回私訊的第幾則。files：[(名字, 內容或 None)]，
         有內容的放進那間房的資料夾附在訊息上，收不下來的在訊息後面註明。"""
         import base64
-        for target in (room_id, None):
+        for target in (room_id,) if is_dm(room_id) else (room_id, None):
             try:
                 if target is None:
                     me = next((a for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), {})
@@ -858,7 +885,7 @@ class SlackWorker(dispatch.Worker):
                                       data=base64.b64encode(data).decode("ascii"), **{"as": self.session}))
                 if skipped:
                     text += "".join(tr("\n〔附件〕{0}（類型不收或太大，留在 Slack）", n) for n in skipped)
-                call("POST", f"/api/rooms/{target}/post", text=text, files=saved, **{"as": self.session})
+                call("POST", f"/api/rooms/{target}/post", text=text, files=saved, reply_to=reply_to, **{"as": self.session})
                 return True
             except dispatch.Refused as error:
                 # 房間明確不收：重送一樣被拒。告訴它原因（它在 Slack 看不到房間的退件），這則就算處理完

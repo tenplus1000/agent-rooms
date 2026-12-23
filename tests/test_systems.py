@@ -93,7 +93,7 @@ class ClaudeAlive(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
         (self.home / "sessions").mkdir()
 
-    @covers("rooms.dispatch.claude_alive", "rooms.windows.claude_open", os="darwin")
+    @covers("rooms.dispatch.claude_alive", "rooms.windows._alive", os="darwin")
     def test_mac_only_needs_the_pid(self):
         (self.home / "sessions" / "1.json").write_text(json.dumps({"pid": ME, "sessionId": "s-1", "procStart": "1765"}))
         with simulate("darwin"), mock.patch.object(dispatch, "claude_homes", return_value=[str(self.home)]), \
@@ -102,7 +102,7 @@ class ClaudeAlive(unittest.TestCase):
             self.assertEqual(windows.claude_open([str(self.home)]), {"s-1"})
 
     @unittest.skipUnless(HAS_PROC, "這台沒有 /proc")
-    @covers("rooms.dispatch.claude_alive", "rooms.windows.claude_open", os=("wsl", "linux"))
+    @covers("rooms.dispatch.claude_alive", "rooms.windows._alive", os=("wsl", "linux"))
     def test_linux_and_wsl_check_the_start_time(self):
         started = procs.start_time(ME)
         for name in ("wsl", "linux"):

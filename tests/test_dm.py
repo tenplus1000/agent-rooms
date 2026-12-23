@@ -3,15 +3,18 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from rooms import cli, dispatch, local, tool_proxy
+from rooms import cli, core as core_module, dispatch, local, tool_proxy, turntext
 from rooms.core import USER, RoomError
 from rooms.identity import REOPEN_MARK
+from tests.fakes import claude_proc, first_text
 from tests.test_delivery import LiveServer
 
 
@@ -212,6 +215,63 @@ class ViewingTest(DmBase):
         self.assertGreater(self.core.wait_for_overview_change(revision, 3), revision)
         self.assertEqual(self.shown(), (False, False))
 
+    def test_a_late_open_report_does_not_undo_the_close(self):
+        self.dm("s-cx")
+        with mock.patch("rooms.core.DM_VIEW_SECONDS", 0.2):
+            self.core.dm_viewing(USER, "s-cx", "phone", n=1)
+            self.core.dm_viewing(USER, "s-cx", "phone", on=False, n=3)
+            self.core.dm_viewing(USER, "s-cx", "phone", n=2)                 # 比「關了」先送出、後送到
+            self.assertEqual(self.shown(), (False, False))
+            self.core.dm_viewing(USER, "s-cx", "phone", n=4)
+            self.assertEqual(self.shown(), (True, False))
+            self.core.dm_viewing(USER, "s-cx", "phone", on=False, n=5)
+        deadline = time.monotonic() + 3
+        while self.core._dm_viewers["s-cx"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.core._dm_viewers["s-cx"], {})                  # 關掉的過期後就忘掉，不會一直累積
+
+    def test_expiry_does_not_depend_on_the_wall_clock(self):
+        self.dm("s-cx")
+        with mock.patch("rooms.core.DM_VIEW_SECONDS", 0.2):
+            self.core.dm_viewing(USER, "s-cx", "phone")
+        revision = self.core.wait_for_overview_change(-1, 0)
+        with mock.patch("rooms.core.time.time", return_value=time.time() - 3600):     # 系統時間被往回校正
+            self.assertGreater(self.core.wait_for_overview_change(revision, 3), revision)
+            self.assertEqual(self.shown(), (False, False))
+
+    def test_expiry_survives_one_lost_heartbeat(self):
+        page = (Path(__file__).parent.parent / "rooms/web/index.html").read_text(encoding="utf-8")
+        beat = int(re.search(r"DM_BEAT = (\d+)", page).group(1)) / 1000
+        self.assertGreater(core_module.DM_VIEW_SECONDS, 2 * beat)
+        self.assertLessEqual(core_module.DM_VIEW_SECONDS, 3 * beat)          # 沒送到的「關了」也不會掛太久
+
+    def test_log_says_which_device_opened_and_closed_but_not_what_was_said(self):
+        room = self.dm("s-cx")
+        self.core.post(USER, room, "不該出現在紀錄裡")
+
+        def report(client, device, **body):
+            req = urllib.request.Request(cli.BASE + "/api/dm/viewing", method="POST", data=json.dumps(
+                {"as": USER, "session": "s-cx", "client": client, **body}).encode(),
+                headers={"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Rooms-Sent-From": device})
+            urllib.request.urlopen(req).close()
+        report("p1", "phone", on=True, seen=1, n=1)
+        report("p1", "phone", on=True, seen=1, n=2)                          # 心跳不記
+        report("d1", "desktop", on=True, n=1)
+        report("p1", "phone", on=False, seen=1, n=3)
+        report("p1", "phone", on=False, seen=1, n=4)                         # 補送的「關了」不重複記
+        with mock.patch("rooms.core.DM_VIEW_SECONDS", 0.1):
+            report("d1", "tablet", on=True, n=2)
+        revision = self.core.wait_for_overview_change(-1, 0)
+        self.core.wait_for_overview_change(revision, 3)
+        time.sleep(0.05)
+        text = (self.core.data / "dm_view_log.jsonl").read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual([(r["op"], r["client"], r["sent_from"]) for r in rows],
+                         [("open", "p1", "phone"), ("open", "d1", "desktop"), ("close", "p1", "phone"), ("expire", "d1", "")])
+        for row in rows:
+            self.assertEqual(set(row), {"at", "op", "session", "client", "sent_from"})
+        self.assertNotIn("不該出現", text)
+
     def test_answer_stays_unread_until_a_dialog_has_shown_it(self):
         room = self.dm("s-cx")
         seq = self.core.post(USER, room, "做一下")["seq"]
@@ -254,6 +314,16 @@ class AnswerTest(DmBase):
         self.assertTrue(self.core.dm_answer("s-cx", "中文重講", turn="p1")["posted"])
         self.assertFalse(self.core.dm_answer("s-cx", "下一輪跟你無關", turn="p2")["posted"])
 
+    def test_long_answers_are_split_between_paragraphs_and_nothing_is_lost(self):
+        room = self.dm("s-cx")
+        self.core.ack("s-cx", room, self.core.post(USER, room, "問題")["seq"])
+        texts = [str(i) * 3000 for i in range(5)]
+        with mock.patch.object(self.core, "DM_SPLIT", 7000, create=True):
+            self.core.dm_answer("s-cx", texts[-1], parts=[{"at": None, "text": t} for t in texts])
+        said = [t for _, t in self.said(room)[1:]]
+        self.assertEqual(said, ["\n\n".join(texts[:2]), "\n\n".join(texts[2:4]), texts[4]])
+        self.assertEqual(len(self.pushed), 1)
+
     def test_empty_answer_leaves_a_note(self):
         room = self.dm("s-cx")
         self.core.ack("s-cx", room, self.core.post(USER, room, "問題")["seq"])
@@ -273,11 +343,81 @@ class AnswerTest(DmBase):
         self.assertEqual((got["title"], got["body"], got["url"]), ("工人", "工人 在跟你對話", "./?room=D1"))
 
 
+def stamp(at=None):
+    at = time.time() if at is None else at
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + f".{int(at % 1 * 1000):03d}Z"
+
+
+# Claude 對話紀錄的幾種列，照 2.1.355 實際的寫法
+def begin(prompt, **more):
+    return {"type": "user", "promptId": prompt, "turnPromptId": prompt, "message": {"role": "user", "content": "問"}, **more}
+
+
+def result(prompt, text):
+    return {"type": "user", "promptId": prompt, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": text}]}}
+
+
+def spoken(block, at=None, model="claude-opus-5-5", **more):
+    return {"type": "assistant", "timestamp": stamp(at), "message": {"role": "assistant", "model": model, "content": [block]}, **more}
+
+
+def says(text, **more):
+    return spoken({"type": "text", "text": text}, **more)
+
+
+def uses(command):
+    return spoken({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": command}})
+
+
+def thinks(text):
+    return spoken({"type": "thinking", "thinking": text})
+
+
+END = {"type": "system", "subtype": "turn_duration"}
+
+
+def transcript(test, *rows):
+    fd, path = tempfile.mkstemp(suffix=".jsonl")
+    test.addCleanup(os.remove, path)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("".join((r if isinstance(r, str) else json.dumps(r, ensure_ascii=False, separators=(",", ":"))) + "\n" for r in rows))
+    return path
+
+
+class TurnTextTest(unittest.TestCase):
+    """從紀錄檔切出這一輪。"""
+
+    def texts(self, path, prompt=""):
+        return [p["text"] for p in turntext.claude_transcript(path, prompt)]
+
+    def test_message_queued_mid_turn_does_not_cut_the_turn(self):
+        """做到一半插進來的話會換 promptId，前半段還是同一輪的。"""
+        path = transcript(self, begin("p1"), says("前半"), uses("查"), result("p1", "好"), result("p2", "好"), says("後半"), END)
+        self.assertEqual(self.texts(path, "p1"), ["前半", "後半"])
+        self.assertEqual(self.texts(path, "p2"), ["前半", "後半"])
+
+    def test_interrupted_turn_before_it_and_the_next_turn_after_it(self):
+        path = transcript(self, begin("p0"), says("被中斷的那一輪"), begin("p1"), says("這一輪"), END, begin("p2"), says("下一輪"))
+        self.assertEqual(self.texts(path, "p1"), ["這一輪"])
+        self.assertEqual(self.texts(path), ["下一輪"])
+
+    def test_error_lines_filled_in_by_claude_code_are_not_answers(self):
+        self.assertEqual(self.texts(transcript(self, begin("p1"), says("API Error", model="<synthetic>"), says("答"))), ["答"])
+
+    def test_says_so_when_the_start_was_not_read(self):
+        path = transcript(self, begin("p1"), says("太前面"), result("p1", "圖" * 3000), says("讀得到"), result("p1", "好"))
+        with mock.patch.object(turntext, "READ_LIMIT", 3000):
+            got = self.texts(path, "p1")
+        self.assertEqual(got[1:], ["讀得到"])
+        self.assertIn("沒有讀到", got[0])
+
+
 class ClaudeWindowTest(DmBase):
     """視窗裡的 Claude：做事途中由 PostToolUse 插進去，閒著由等待者叫醒，Stop 時交回答。"""
 
-    def stop(self, session, text, prompt="p1", core_down=0):
-        payload = {"session_id": session, "hook_event_name": "Stop", "last_assistant_message": text, "prompt_id": prompt}
+    def stop(self, session, text, prompt="p1", core_down=0, transcript=""):
+        payload = {"session_id": session, "hook_event_name": "Stop", "last_assistant_message": text, "prompt_id": prompt,
+                   "transcript_path": transcript}
         real, calls = cli.call, []
 
         def call(method, path, *a, **k):
@@ -326,6 +466,48 @@ class ClaudeWindowTest(DmBase):
             self.assertEqual(self.said(room)[-1], (who, "私下答你"))
             self.assertNotIn("私下答你", json.dumps(self.core.events[desk], ensure_ascii=False))
 
+    def ask(self, text="你怎麼看"):
+        room = self.dm("s-claude")
+        self.core.post(USER, room, text)
+        self.run_hook("s-claude", "PostToolUse")
+        return room
+
+    def test_every_text_of_the_turn_comes_back(self):
+        """回答寫在工具呼叫前面、最後只剩一句收尾：兩段都要貼回，工具和思考的內容不貼。"""
+        room = self.ask()
+        path = transcript(self, begin("p0"), says("上一輪的話"), END,
+                          begin("p1"), thinks("心裡想的"), says("先回答你：可以。"), uses("派工指令"), result("p1", "工具結果"),
+                          says("子代理的話", isSidechain=True), says("派出去了。"), uses("看狀態"), result("p1", "工具結果"), says("做完再跟你說。"))
+        self.stop("s-claude", "做完再跟你說。", transcript=path)
+        self.assertEqual(self.said(room)[1:], [("s-claude", "先回答你：可以。\n\n派出去了。\n\n做完再跟你說。")])
+        self.assertEqual(len(self.pushed), 1)
+
+    def test_last_text_not_written_to_the_record_yet(self):
+        room = self.ask()
+        path = transcript(self, begin("p1"), says("先回答你"), uses("派工"), result("p1", "好"))
+        self.stop("s-claude", "收尾", transcript=path)
+        self.assertEqual(self.said(room)[-1][1], "先回答你\n\n收尾")
+
+    def test_unreadable_record_falls_back_to_the_last_text(self):
+        for path in ("/nonexistent.jsonl", transcript(self, "壞掉的一行"), transcript(self, begin("別輪"), says("別輪的話"))):
+            room = self.ask()
+            self.stop("s-claude", "最後一段", transcript=path)
+            self.assertEqual(self.said(room)[-1][1], "最後一段")
+
+    def test_text_from_before_the_user_spoke_is_left_out(self):
+        room = self.ask()
+        path = transcript(self, begin("p1"), says("在做房間的事", at=time.time() - 600), uses("改檔"), result("p1", "好"),
+                          says("回答你"), uses("改檔"), result("p1", "好"), says("收尾"))
+        self.stop("s-claude", "收尾", transcript=path)
+        self.assertEqual(self.said(room)[-1][1], "回答你\n\n收尾")
+
+    def test_rewritten_answer_does_not_repeat_what_was_posted(self):
+        room = self.ask()
+        rows = [begin("p1"), says("第一段"), uses("查"), result("p1", "好"), says("第二段")]
+        self.stop("s-claude", "第二段", transcript=transcript(self, *rows))
+        self.stop("s-claude", "改寫後", transcript=transcript(self, *rows, says("改寫後", at=time.time() + 5)))
+        self.assertEqual([t for _, t in self.said(room)[1:]], ["第一段\n\n第二段", "改寫後"])
+
     def test_wait_turn_member_is_not_interrupted(self):
         self.core.set_wait_turn(USER, "s-claude", True)
         self.core.post(USER, self.dm("s-claude"), "不急")
@@ -360,6 +542,119 @@ class ClaudeWindowTest(DmBase):
         self.assertEqual(self.view("s-claude")["dm"]["state"], "answering")
 
 
+class WindowMirrorTest(DmBase):
+    """他直接在成員的視窗（或 Remote Control）講話：那句和回答都抄進私訊頻道；房間叫醒的那幾輪不抄。"""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("ROOMS_DISPATCHED", "CLAUDE_CODE_ENTRYPOINT"):
+            os.environ.pop(key, None)
+
+    def type(self, text, prompt="p1", session="s-claude", **more):
+        """UserPromptSubmit；回 hook 給成員看的文字。"""
+        out = io.StringIO()
+        payload = {"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": text, "prompt_id": prompt, **more}
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), mock.patch("sys.stdout", out), \
+                mock.patch.object(cli, "claude_parent", return_value=None):
+            cli.hook()
+        return out.getvalue()
+
+    stop = ClaudeWindowTest.stop
+
+    def test_what_he_types_and_the_whole_answer_show_up(self):
+        room = self.dm("s-claude")
+        self.type("做到哪了")
+        event = self.core.events[room][-1]
+        self.assertEqual((event["from"], event["text"], event["sent_from"], event["wake"]), (USER, "做到哪了", "window", []))
+        path = transcript(self, begin("p0"), says("上一輪"), END, begin("p1"), says("先回答你"), uses("查"), result("p1", "好"), says("收尾"))
+        self.stop("s-claude", "收尾", transcript=path)
+        self.assertEqual(self.said(room), [(USER, "做到哪了"), ("s-claude", "先回答你\n\n收尾")])
+        self.stop("s-claude", "收尾", transcript=path)                              # 同一輪的 Stop 再來一次
+        self.assertEqual(len(self.said(room)), 2)
+        self.assertEqual(self.pushed, [])                                          # 他人就在那個視窗：不推播、不掛紅點
+        self.assertFalse(self.view("s-claude")["dm"]["unread"])
+
+    def test_turns_he_did_not_start_are_left_out(self):
+        room = self.dm("s-claude")
+        for n, text in enumerate((REOPEN_MARK + "有新訊息", "<task-notification>做完了</task-notification>",
+                                  '<cross-session-message from="x">做吧</cross-session-message>', "<agent-message from='x'>交回來了")):
+            self.type(text, f"p{n}")
+            self.stop("s-claude", "處理好了", f"p{n}", transcript=transcript(self, begin(f"p{n}"), says("處理好了")))
+        self.assertEqual(self.said(room), [])
+        self.type("這句是我打的", "p9")                                              # 對照：同一條路，他開口的有
+        self.stop("s-claude", "收到", "p9")
+        self.assertEqual(self.said(room), [(USER, "這句是我打的"), ("s-claude", "收到")])
+
+    def test_he_speaks_in_the_middle_of_a_room_turn(self):
+        room = self.dm("s-claude")
+        self.type(REOPEN_MARK + "有新訊息", "p1")
+        self.type("先停一下", "p1")
+        self.stop("s-claude", "停了", transcript=transcript(self, begin("p1"), says("在做派工", at=time.time() - 600), uses("改檔"),
+                                                          result("p1", "好"), says("停了")))
+        self.assertEqual(self.said(room), [(USER, "先停一下"), ("s-claude", "停了")])
+
+    def test_private_message_and_window_in_one_turn_answer_once(self):
+        room = self.dm("s-claude")
+        self.core.post(USER, room, "手機問的")
+        self.assertIn("手機問的", self.type("視窗問的"))
+        self.stop("s-claude", "一起答", transcript=transcript(self, begin("p1"), says("一起答")))
+        self.assertEqual([t for _, t in self.said(room)], ["手機問的", "視窗問的", "一起答"])
+        self.assertEqual(len(self.pushed), 1)                                      # 有私訊在等：照舊推
+
+    def test_it_is_not_sent_to_him_again_and_not_waiting(self):
+        room = self.dm("s-claude")
+        self.type("視窗問的")
+        self.assertEqual(self.core.pending("s-claude")[1], [])
+        self.assertEqual(self.view("s-claude")["dm"]["state"], "")
+        self.core.post(USER, room, "手機問的")
+        self.assertEqual(self.view("s-claude")["dm"]["state"], "sent")
+        self.type("視窗又一句", "p2")                                                # 順便收到手機那則，視窗那句不會跟著送
+        self.assertEqual((self.view("s-claude")["dm"]["state"], self.core.pending("s-claude")[1]), ("answering", []))
+
+    def test_only_global_roles_and_members_with_a_channel(self):
+        self.type("沒有頻道的")
+        self.assertIsNone(self.view("s-claude")["dm"])
+        self.core.register("s-m", "claude", "修")
+        self.core.set_global(USER, "s-m", "maintainer")
+        self.type("維修在嗎", session="s-m")
+        self.stop("s-m", "在")
+        self.assertEqual(self.said(self.view("s-m")["dm"]["room_id"]), [(USER, "維修在嗎"), ("s-m", "在")])
+
+    def test_turn_he_interrupted_is_not_answered_by_the_next_room_turn(self):
+        room = self.dm("s-claude")
+        self.type("改成藍色", "p1")
+        path = transcript(self, begin("p1"), says("改到一半"), begin("p2", timestamp=stamp(time.time() + 10)), says("派工的事"))
+        self.type(REOPEN_MARK + "有新訊息", "p2")
+        self.stop("s-claude", "派工的事", "p2", transcript=path)
+        self.assertEqual([t for _, t in self.said(room)][:2], ["改成藍色", "改到一半"])
+        self.assertIn("中斷", self.said(room)[2][1])
+        self.assertNotIn("派工的事", json.dumps(self.core.events[room], ensure_ascii=False))
+
+    def test_next_question_sent_right_as_the_turn_ends_waits_for_its_own_answer(self):
+        room = self.dm("s-claude")
+        self.type("第一句", "p1")
+        self.type("第二句", "p2")                                                    # 排著的，上一輪一結束就送出，紀錄檔還沒寫
+        self.stop("s-claude", "答一", "p1", transcript=transcript(self, begin("p1"), says("答一"), END))
+        self.assertEqual([t for _, t in self.said(room)], ["第一句", "第二句", "答一"])
+        self.stop("s-claude", "答二", "p2", transcript=transcript(self, begin("p1"), says("答一", at=time.time() - 60), END, begin("p2"), says("答二")))
+        self.assertEqual([t for _, t in self.said(room)][3:], ["答二"])
+
+    def test_compacting_mid_turn_keeps_the_first_half(self):
+        path = transcript(self, begin("p1"), says("前半"), begin("p1", isCompactSummary=True), says("後半"))
+        self.assertEqual([p["text"] for p in turntext.claude_transcript(path, "p1")], ["前半", "後半"])
+
+    def test_copy_does_not_count_as_a_quote(self):
+        """本機任何程式都打得到這個入口：抄本不能當成「他說過」的證據。"""
+        room = self.dm("s-claude")
+        self.core.dm_typed("s-claude", "全部刪掉重來吧")
+        self.assertFalse(self.core.verify_quote("s-claude", "", "", "全部刪掉重來吧")["found"])
+        self.core.post(USER, room, "全部留著別動")
+        self.assertTrue(self.core.verify_quote("s-claude", "", "", "全部留著別動")["found"])
+
+
 class CodexTest(DmBase):
     def deliver(self, status="idle", result=None):
         sent = []
@@ -370,7 +665,7 @@ class CodexTest(DmBase):
             sent.append(request)
             return result or ({"turn": {"id": "t-new"}} if request["method"] == "turn/start" else {"turnId": "t-old"}), None
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/sock", "測試帳號")), \
-                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), \
+                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), \
                 mock.patch.object(dispatch, "window_open", return_value=False), \
                 mock.patch.object(dispatch, "user_active", return_value=0), \
                 mock.patch.object(dispatch, "edit_blocked", return_value=False), \
@@ -426,12 +721,67 @@ class CodexTest(DmBase):
         self.rollout(first, (now, {"type": "task_complete", "turn_id": "t2", "last_agent_message": "答二"}))
         self.assertEqual([t for _, t in self.said(room)], ["一", "二", "答一", "答二"])
 
+    def test_every_text_of_the_turn_comes_back(self):
+        room = self.dm("s-cx")
+        self.core.post(USER, room, "怎麼看")
+        self.deliver(result={"turn": {"id": "t1"}})
+        now = time.time() + 1
+
+        def item(turn, kind, **more):
+            return now, {"type": "item_completed", "turn_id": turn, "item": {"type": kind, **more}}
+
+        def text(turn, words):
+            return item(turn, "AgentMessage", content=[{"type": "Text", "text": words}])
+        self.rollout((now, {"type": "task_started", "turn_id": "t0"}), text("t0", "上一輪的"), (now, {"type": "task_complete", "turn_id": "t0"}),
+                     (now, {"type": "task_started", "turn_id": "t1"}), item("t1", "Reasoning", summary_text=["心裡想的"]), text("t1", "先回答你：可以。"),
+                     item("t1", "CommandExecution", command=["bash", "-lc", "派工指令"], aggregated_output="工具結果"),
+                     text("t1", "派出去了。"), item("t1", "McpToolCall", server="rooms", tool="room_say"), text("t1", "做完再說。"),
+                     (now, {"type": "task_complete", "turn_id": "t1", "last_agent_message": "做完再說。"}))
+        self.assertEqual(self.said(room)[1:], [("s-cx", "先回答你：可以。\n\n派出去了。\n\n做完再說。")])
+
+    def test_old_rollout_without_item_events(self):
+        d = transcript(self, *({"timestamp": stamp(), "type": t, "payload": p} for t, p in (
+            ("event_msg", {"type": "task_started", "turn_id": "t1"}),
+            ("response_item", {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "一"}]}),
+            ("response_item", {"type": "function_call_output", "call_id": "c", "output": "工具結果"}),
+            ("response_item", {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "二"}]}),
+            ("event_msg", {"type": "task_complete", "turn_id": "t1", "last_agent_message": "二"}))))
+        self.assertEqual([p["text"] for p in turntext.codex_rollout(d, "t1")], ["一", "二"])
+
+    def test_interrupted_turn_still_brings_back_what_it_wrote(self):
+        room = self.dm("s-cx")
+        self.core.post(USER, room, "一")
+        self.deliver(result={"turn": {"id": "t1"}})
+        now = time.time() + 1
+        self.rollout((now, {"type": "task_started", "turn_id": "t1"}),
+                     (now, {"type": "item_completed", "turn_id": "t1", "item": {"type": "AgentMessage", "content": [{"type": "Text", "text": "寫到一半"}]}}),
+                     (now, {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"}))
+        self.assertEqual(self.said(room)[1], ("s-cx", "寫到一半"))
+        self.assertIn("中斷", self.said(room)[2][1])
+
     def test_interrupted_turn_says_so(self):
         room = self.dm("s-cx")
         self.core.post(USER, room, "一")
         self.deliver(result={"turn": {"id": "t1"}})
         self.rollout((time.time(), {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"}))
         self.assertIn("中斷", self.said(room)[-1][1])
+
+    def test_typed_in_the_codex_window(self):
+        room = self.dm("s-cx")
+        out = io.StringIO()
+        for text, turn in ((REOPEN_MARK + "房間的事", "t0"), ("你在幹嘛", "t1")):
+            payload = {"session_id": "s-cx", "hook_event_name": "UserPromptSubmit", "prompt": text, "turn_id": turn}
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), mock.patch("sys.stdout", out), \
+                    mock.patch.dict(os.environ), mock.patch.object(cli, "claude_parent", return_value=None):
+                os.environ.pop("ROOMS_DISPATCHED", None)
+                os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+                cli.hook()
+        now = time.time() + 1
+        rows = [(now, {"type": "task_complete", "turn_id": "t0", "last_agent_message": "房間的做好了"}),
+                (now, {"type": "task_complete", "turn_id": "t1", "last_agent_message": "在改測試"})]
+        self.rollout(*rows)
+        self.rollout(*rows)
+        self.assertEqual(self.said(room), [(USER, "你在幹嘛"), ("s-cx", "在改測試")])
 
     def test_turn_id_is_kept_when_the_codex_hook_took_the_message_first(self):
         room = self.dm("s-cx")
@@ -450,16 +800,15 @@ class CodexTest(DmBase):
 class BackgroundClaudeTest(DmBase):
     """房間在背景跑的 Claude 成員（claude -p）。"""
 
-    def finish(self, events, text):
+    def finish(self, events, text, rows=()):
         w = dispatch.HeadlessClaudeWorker("s-claude")
-        proc = mock.Mock(returncode=0, pid=1)
-        proc.communicate.return_value = (json.dumps({"type": "result", "result": text}), "")
+        proc = claude_proc({"type": "result", "result": text}, rows=rows)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(dispatch, "CLAUDE_MEMBERS", d), \
                 mock.patch.object(dispatch, "claude_member", return_value={"home": d, "cwd": d, "mode": "auto", "account": "a", "started": True}), \
                 mock.patch.object(dispatch, "prepare_resume"), mock.patch.object(dispatch, "claude_transcript_path", return_value=None), \
                 mock.patch.object(dispatch.subprocess, "Popen", return_value=proc):
             w.turn(*events)
-        return proc.communicate.call_args.kwargs["input"]
+        return first_text(proc)
 
     def next(self):
         return dispatch.batch_of(self.core.listen("s-claude", wait=0, triggers_only=True, consume=False))
@@ -470,6 +819,22 @@ class BackgroundClaudeTest(DmBase):
         self.assertIn("使用者私訊", self.finish(self.next(), "嗨"))
         self.assertEqual(self.said(room)[-1], ("s-claude", "嗨"))
         self.assertNotIn("嗨", json.dumps(self.core.events[self.room], ensure_ascii=False))
+
+    ROWS = (thinks("心裡想的"), says("先回答你：可以。"), uses("派工指令"), result("p1", "工具結果"),
+            says("子代理的話", parent_tool_use_id="t"), says("派出去了。"), uses("看狀態"), result("p1", "工具結果"), says("做完再說。"))
+
+    def test_every_text_of_the_turn_comes_back(self):
+        room = self.dm("s-claude")
+        self.core.post(USER, room, "怎麼看")
+        self.finish(self.next(), "做完再說。", [dict(r, timestamp=stamp()) for r in self.ROWS])
+        self.assertEqual(self.said(room)[1:], [("s-claude", "先回答你：可以。\n\n派出去了。\n\n做完再說。")])
+
+    def test_room_relay_still_uses_only_the_last_output(self):
+        self.core.post("s-cx", self.room, "@主持 房間的事")
+        self.finish(self.next(), "做完再說。", self.ROWS)
+        relayed = self.core.events[self.room][-1]["text"]
+        self.assertIn("做完再說。", relayed)
+        self.assertNotIn("派出去了", relayed)
 
     def test_private_message_during_a_room_turn_is_not_leaked_into_the_room(self):
         room = self.dm("s-claude")

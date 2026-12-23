@@ -15,9 +15,10 @@ import os
 import re
 import selectors
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from rooms import i18n, sigauth
 from rooms.i18n import tr
@@ -41,7 +42,13 @@ SigError = sigauth.SigError
 SSE_MAX_CONNECTIONS = 16        # 本機、遠端入口分開算
 SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+# 安卓 App 靠的接口版本，每個回應都帶。App 比對後才知道核心是不是太舊（app/…/CoreInfo.java 的 API 是它要的最低版本）。
+# App 要用到新的入口、或既有入口改了用法時加一，並在 docs/mobile-app.md「版本相容」補一列。
+# 1：/ 的網頁認得 window.roomsAndroid.version；/api/push、/api/push/seen、/api/notifications、/api/download。
+# 2：/api/notifications?clipboard=1 另外送 event: clipboard（剪貼簿同步）；沒帶這個參數的舊 App 收不到。
+API_HEADER, API = "X-Rooms-Api", 2
+
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
@@ -88,6 +95,10 @@ def make_handler(core, remote=False):
         def log_message(self, fmt, *args):  # 安靜；錯誤照樣回給呼叫端
             pass
 
+        def _core_headers(self):
+            self.send_header(i18n.HEADER, core.language())
+            self.send_header(API_HEADER, str(API))
+
         def _send(self, status, payload, content_type="application/json; charset=utf-8", *, conditional=False):
             body = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
             if conditional:
@@ -102,8 +113,10 @@ def make_handler(core, remote=False):
                 self.send_header("ETag", etag)
             if self.close_connection:
                 self.send_header("Connection", "close")
-            self.send_header("Cache-Control", "private, no-cache" if conditional else "no-cache")
-            self.send_header(i18n.HEADER, core.language())
+            # 傳到手機的文字連瀏覽器的快取檔都不能留
+            private = self.path.startswith("/api/handoff")
+            self.send_header("Cache-Control", "no-store" if private else "private, no-cache" if conditional else "no-cache")
+            self._core_headers()
             if status != 304:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
@@ -137,7 +150,7 @@ def make_handler(core, remote=False):
                 raise
 
         def _send_notifications(self, path, query):
-            from rooms.notifications import HEARTBEAT_MINUTES
+            from rooms.notifications import HEARTBEAT_MINUTES, device_name
             token = self._bearer_token()
             actor = self._bearer_actor(path, token, tr("事件串流要帶 Bearer 鑰匙"))
             if actor != USER:
@@ -145,16 +158,24 @@ def make_handler(core, remote=False):
             minutes = int(query.get("heartbeat", HEARTBEAT_MINUTES))
             if not 1 <= minutes <= 15:
                 raise ValueError("heartbeat: 1-15 min")
+            clipboard = query.get("clipboard") == "1"       # 舊 App 看不懂這種事件，要自己說要才送
             feed = core.notifications
-            cursor = feed.start(self.headers.get("Last-Event-ID") or query.get("since", ""))
+            last_id = self.headers.get("Last-Event-ID") or query.get("since", "")
+            cursor = feed.start(last_id)
             if not event_slots.acquire(blocking=False):
                 raise RoomError(tr("事件串流連線已滿，請稍後重試"), 503)
             self.close_connection = True
+            opened = time.monotonic()
+            link = feed.connected(device_name(self.headers.get("User-Agent")), minutes, bool(last_id))
+            reason = "write failed"
+            if clipboard:
+                feed.clip_reader(1)
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-store, no-transform")
                 self.send_header("X-Accel-Buffering", "no")
+                self._core_headers()
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(f": connected\nid: {feed.event_id(cursor)}\n\n".encode())
@@ -165,23 +186,39 @@ def make_handler(core, remote=False):
                     while True:
                         # Check for a closed socket without sending anything to the phone.
                         step = min(10, remaining)
+                        before = cursor
                         cursor, events = feed.wait(cursor, step)
-                        if incoming.select(timeout=0) or core.identity_for_key(token) != USER:
+                        clip = feed.clip_between(before, cursor) if clipboard else None
+                        if incoming.select(timeout=0):
+                            reason = "closed by the phone or proxy"
+                            return
+                        if core.identity_for_key(token) != USER:
+                            reason = "key revoked"
                             return
                         remaining -= step
-                        if not events and remaining > 0:
+                        if not events and not clip and remaining > 0:
                             continue
-                        if not events:
+                        if not events and not clip:
                             self.wfile.write(b": heartbeat\n\n")
-                        for n, message in events:
+                        batch = [(n, "", message) for n, message in events]
+                        if clip:
+                            batch.append((clip[0], "event: clipboard\n", {"text": clip[1]}))
+                        for n, kind, message in sorted(batch, key=lambda row: row[0]):      # 編號只往上，手機的進度不倒退
                             data = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
-                            self.wfile.write(f"id: {feed.event_id(n)}\ndata: {data}\n\n".encode())
+                            self.wfile.write(f"{kind}id: {feed.event_id(n)}\ndata: {data}\n\n".encode("utf-8", "replace"))
                         self.wfile.flush()
+                        if clip:
+                            feed.log(link, "sent clipboard")
+                        if events:
+                            feed.log(link, "sent alert " + ",".join(str(n) for n, _ in events))
                         remaining = minutes * 60
             except OSError:
                 pass
             finally:
                 event_slots.release()
+                if clipboard:
+                    feed.clip_reader(-1)
+                feed.log(link, f"disconnected after {time.monotonic() - opened:.0f}s: {reason}")
 
         def _send_events(self, path):
             token = self._bearer_token() if remote else None
@@ -213,7 +250,7 @@ def make_handler(core, remote=False):
             finally:
                 event_slots.release()
 
-        def _send_file(self, path, kind):
+        def _send_file(self, path, kind, extra=()):
             """一塊一塊送，不整檔進記憶體；收 Range（bytes=a-b、a-、-n），斷了可以從斷的地方接著下載。
             連線的 30 秒逾時是「一次送出要在 30 秒內送完」：對方慢時 1 MB 一塊會超過，大檔送到一半被切斷，
             所以送檔時改成 64 KB 一塊、每塊放寬到 120 秒。"""
@@ -243,6 +280,8 @@ def make_handler(core, remote=False):
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Cache-Control", "private, no-cache")
+            for field, value in extra:
+                self.send_header(field, value)
             self.end_headers()
             self.connection.settimeout(120)
             left = end - start + 1
@@ -255,6 +294,17 @@ def make_handler(core, remote=False):
                     self.wfile.write(chunk)
                     left -= len(chunk)
 
+        def _send_download(self, path):
+            """票就是授權，不看鑰匙也不看 as：瀏覽器自己下載時帶不了 Authorization 標頭。"""
+            token, _, name = path[len("/api/download/"):].partition("/")
+            name = unquote(name)
+            proof = self.headers.get("If-Range") or self.headers.get("If-Match") or ""   # 後者是安卓系統的下載管理
+            file, kind, etag = core.download_open(token, name, proof)
+            plain = re.sub(r"[^A-Za-z0-9._ -]", "_", name)        # 只認舊寫法的下載程式用
+            self._send_file(file, kind, (
+                ("Content-Disposition", f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"),
+                ("ETag", etag), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")))
+
         def _dispatch(self, method):
             url = urlparse(self.path)
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
@@ -266,8 +316,9 @@ def make_handler(core, remote=False):
                     return self._send_notifications(url.path, query)
                 if method == "GET" and url.path == "/api/events":
                     return self._send_events(url.path)
+                if method == "GET" and url.path.startswith("/api/download/"):
+                    return self._send_download(url.path)
                 if method == "GET" and url.path.startswith("/api/files/") and url.path != "/api/files/delete":
-                    from urllib.parse import unquote
                     actor = self._remote_actor(url.path, dict(query)) if remote else query.get("as", "")
                     path, kind = core.file_for(actor, unquote(url.path[len("/api/files/"):]))
                     return self._send_file(path, kind)
@@ -329,6 +380,13 @@ def make_handler(core, remote=False):
             return self.headers.get("X-Rooms-Sent-From") or ""
 
         @staticmethod
+        def _explain_dm(got):
+            """遠端成員自己讀事件、沒有成員規則可附：使用者的私訊在那一則的文字前面寫明是私訊、怎麼回。"""
+            from rooms.cli import dm_head_remote
+            return dict(got, events=[dict(e, text=dm_head_remote(e) + e["text"]) if e.get("dm") and e["type"] == "post" else e
+                                     for e in got["events"]])
+
+        @staticmethod
         def _quotes(given):
             """發言附的使用者原話。HS 的結果只收本機送來的：遠端那邊沒有這台的 HS，它說查到了沒有根據。"""
             if remote and isinstance(given, list):
@@ -339,6 +397,12 @@ def make_handler(core, remote=False):
             """Web Push 與安卓 FCM，只給使用者。"""
             if method == "POST" and path == "/api/push/fcm":
                 return core.fcm_register(actor, self._bearer_token(), a.get("device"), a.get("token"))
+            if method == "POST" and path == "/api/push/seen":       # 手機處理完一則提醒就回報，只留時間和裝置
+                if actor != USER:
+                    raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
+                from rooms.notifications import device_name
+                return {"logged": core.notifications.seen(str(a.get("id") or ""),
+                                                          device_name(self.headers.get("User-Agent")), a)}
             if method == "GET" and path == "/api/push":
                 return core.push_info(actor)
             if method == "POST" and path == "/api/push/subscribe":
@@ -419,6 +483,19 @@ def make_handler(core, remote=False):
                 return core.language()
             if method == "POST" and path == "/api/rewind":
                 return core.rewind(actor, a["session"], a["room_id"], a.get("seq", 0))
+            if path == "/api/clipboard":        # 本機小幫手（rooms/clipwatch.py）；內容只從手機的常駐連線出去，這裡讀不回來
+                if method == "POST":
+                    return core.clipboard_publish(actor, a.get("text"))
+                if method == "GET":
+                    return core.clipboard_wanted(actor)
+            if path in ("/api/handoff", "/api/handoff/drop"):
+                keyed = remote and not self.headers.get("X-Rooms-Signature")      # 用使用者鑰匙登入的頁面才拿得到機密的
+                if path == "/api/handoff/drop" and method == "POST":
+                    return core.handoff_drop(actor, str(a.get("id", "")), keyed)
+                if path == "/api/handoff" and method == "POST":
+                    return core.handoff_send(actor, a.get("text"), a.get("secret") in (True, "1", "true", 1))
+                if path == "/api/handoff" and method == "GET":
+                    return core.handoff_waiting(actor, keyed)
             if path.startswith("/api/push"):
                 return self._push(method, path, a, actor)
             if method == "GET" and path == "/api/hosts":
@@ -479,25 +556,33 @@ def make_handler(core, remote=False):
                 return core.set_wait_turn(actor, a["session"], a.get("on") in (True, "1", "true", 1))
             if method == "GET" and path == "/api/listen":
                 flag = lambda k, d: str(a.get(k, d)).lower() in ("1", "true")
-                return core.listen(a["session"], float(a.get("wait", 50)), int(a.get("limit", 200)),
+                got = core.listen(a["session"], float(a.get("wait", 50)), int(a.get("limit", 200)),
                                    triggers_only=flag("triggers_only", "0"), consume=flag("consume", "1"),
-                                   heartbeat=flag("heartbeat", "1"))
+                                   heartbeat=flag("heartbeat", "1"), now_only=flag("now_only", "0"), dm_alone=remote)
+                return self._explain_dm(got) if remote else got
+            if method == "POST" and path == "/api/send_now":
+                return core.send_now(actor, a["session"])
+            if method == "POST" and path == "/api/not_now":
+                return core.not_now(a["session"], a.get("why"))
             if method == "POST" and path == "/api/ack":
                 return core.ack(a["session"], a["room_id"], a["seq"], a.get("turn", ""))
             if method == "POST" and path == "/api/dm":
                 return core.open_dm(actor, a["session"])
             if method == "POST" and path == "/api/dm/viewing":
-                return core.dm_viewing(actor, a["session"], str(a.get("client", "")),
-                                       a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0))
+                return core.dm_viewing(actor, a["session"], str(a.get("client", ""))[:64],
+                                       a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0),
+                                       n=int(a.get("n") or 0), sent_from=self._sent_from())
             if method == "POST" and path == "/api/dm/answer":
                 return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
-                                      float(a["ended"]) if a.get("ended") else None)
+                                      float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"))
+            if method == "POST" and path == "/api/dm/typed":
+                return core.dm_typed(a["session"], a.get("text", ""), a.get("turn", ""))
             if method == "POST" and path == "/api/accounts":
                 return core.set_accounts(a.get("accounts") or {}, a.get("settings"))
             if method == "POST" and path == "/api/autonames":
                 return core.set_auto_names(a.get("found") or {})
             if method == "POST" and path == "/api/windows":
-                return core.set_windows(a.get("sessions") or (), a.get("windows"))
+                return core.set_windows(a.get("sessions") or (), a.get("windows"), a.get("relayed"), a.get("shells"))
             if method == "POST" and path == "/api/touch":
                 return core.touch(a["session"], a.get("gone") in (True, "1", "true", 1))
             if method == "POST" and path == "/api/delivery":
@@ -524,15 +609,17 @@ def make_handler(core, remote=False):
                     raise RoomError(tr("保管區只能在本機讀"), 403)
                 if path == "/api/vault":
                     return core.vault_list(actor, a.get("session", ""))
-                from urllib.parse import unquote
                 parts = unquote(path[len("/api/vault/"):]).split("/", 1)     # 檔名可以帶資料夾
                 if len(parts) != 2:
                     raise RoomError(tr("用 /api/vault/<session>/<檔名>"), 404)
                 return core.vault_read(actor, parts[0], parts[1], a.get("version", "")), "application/octet-stream"
             if method == "POST" and path == "/api/files/delete":
                 return core.delete_file(actor, a.get("rel", ""))
+            if method == "POST" and path == "/api/files/ticket":
+                if remote and self.headers.get("X-Rooms-Signature"):
+                    raise RoomError(tr("請用遠端入口和使用者的 Bearer 鑰匙"), 403)
+                return core.download_ticket(actor, str(a.get("rel", "")), self._bearer_token() if remote else "")
             if method == "GET" and path.startswith("/api/files/"):
-                from urllib.parse import unquote
                 return core.read_file(actor, unquote(path[len("/api/files/"):]))
             if method == "POST" and path == "/api/tools/ticket":
                 if not remote or self.headers.get("X-Rooms-Signature"):
@@ -611,7 +698,7 @@ def make_handler(core, remote=False):
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
                                      in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a),
                                      quotes=self._quotes(a.get("quotes")), sent_from=self._sent_from(),
-                                     stand_in=not remote and a.get("stand_in") is True)   # 代貼只有本機的轉送程式會做
+                                     reply_to=a.get("reply_to"), stand_in=not remote and a.get("stand_in") is True)   # 代貼只有本機的轉送程式會做
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":

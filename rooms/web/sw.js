@@ -18,6 +18,8 @@ self.addEventListener("activate", e => {
 });
 
 // 殼：先走網路（核心更新了畫面就拿新的），連不上才用快取。index.html 帶查詢字串（?room=）也算同一份。
+// 中間的轉送回 502／503／504（tailscale serve 在核心重啟時回 502）也算連不上：拿快取的畫面出來，頁面自己出斷線提示、重連。
+const GATEWAY_ERRORS = [502, 503, 504];
 self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
@@ -27,7 +29,8 @@ self.addEventListener("fetch", e => {
   const isPage = req.mode === "navigate" && (bare === INDEX || bare === INDEX + "index.html");
   if (!isPage && !SHELL_URLS.has(bare)) return;          // /api/ 和其他一切：瀏覽器自己處理
   const key = isPage ? INDEX : bare;
-  e.respondWith(fetch(req).then(resp => {
+  e.respondWith(fetch(req).then(async resp => {
+    if (GATEWAY_ERRORS.includes(resp.status)) return (await caches.match(key)) || resp;    // 沒快取過就照給轉送的錯誤頁
     if (resp.ok && resp.type === "basic") {
       const copy = resp.clone();
       caches.open(SHELL).then(c => c.put(key, copy));

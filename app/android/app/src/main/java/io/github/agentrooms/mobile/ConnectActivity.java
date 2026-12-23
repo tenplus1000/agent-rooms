@@ -1,6 +1,7 @@
 package io.github.agentrooms.mobile;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
@@ -16,6 +17,10 @@ public final class ConnectActivity extends Activity {
     private EditText address, key;
     private TextView status;
     private Button connect, forget;
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Lang.wrap(base));
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -76,7 +81,7 @@ public final class ConnectActivity extends Activity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     busy(false);
-                    status.setText(error instanceof SecurityException ? R.string.denied : R.string.offline);
+                    status.setText(CoreInfo.problem(error).text);
                     key.selectAll();
                 });
                 return;
@@ -89,7 +94,7 @@ public final class ConnectActivity extends Activity {
                     if (changed) Alerts.disconnect(this);
                     else stopService(new Intent(this, NotificationService.class));
                     store.save(current == null || changed ? null : current.id(), origin, token);
-                    getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean(origin, info.english()).apply();
+                    Lang.save(this, origin, info.english());
                     Alerts.prefs(this).edit().putBoolean("fcm", info.fcm()).apply();
                     key.setText("");
                     restart();

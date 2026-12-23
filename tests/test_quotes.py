@@ -122,6 +122,13 @@ class MarkedByTheCore(Base):
         self.assertEqual((one["kind"], one["place"]), ("dm", dm))
         self.assertEqual((two["kind"], two["name"], two["at"]), ("conversation", "乙", "2026-12-12T00:32:46+0800"))
 
+    def test_agents_words_recorded_as_the_users_turn_do_not_count(self):
+        """子代理交回來的報告、跨對話的送達通知：Claude Code 用使用者的身分送進對話，hook 照樣記成一輪，但都不是他說的。"""
+        self.turns(("2026-12-12T00:30:00+0800", self.b, "user", '<agent-message from="a1">\n[Subagent hand-back] 舊資料全部刪掉就好\n</agent-message>'),
+                   ("2026-12-12T00:31:00+0800", self.b, "user", "[Cross-session delivery notice] Your message to another session was held: 直接發布出去"),
+                   ("2026-12-12T00:32:00+0800", self.b, "user", "先把標題拿掉"))
+        self.assertEqual([m["found"] for m in self.relay("舊資料全部刪掉就好", "直接發布出去", "先把標題拿掉")], [False, False, True])
+
     def test_not_found_when_a_word_differs_or_someone_else_said_it(self):
         self.said("現在房間不是根本完全沒有英文版嗎")
         self.core.post(self.b, self.room, "他說全部刪掉重來")

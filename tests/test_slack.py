@@ -674,6 +674,72 @@ class SlackMemberTest(unittest.TestCase):
         self.assertEqual(rows[0]["wake"], ["s-a"])
         self.assertIn("沒回應", cli.line_for(rows[0], "房"))
 
+    # ── Slack 把表情送成短碼，進房間前轉回來 ──
+    def own_posts(self, room_id):
+        return [e["text"] for e in self.core.history(USER, room_id) if e["type"] == "post" and e["from"] == "dots-x"]
+
+    def test_emoji_in_a_thread_reply_reach_the_room_as_unicode(self):
+        self.reply("好 :wave: 收到:wave::skin-tone-2: :our_logo:")
+        self.assertEqual(self.own_posts(self.room), ["好 👋 收到👋🏻 :our_logo:"])
+
+    def test_emoji_in_a_channel_message_reach_the_room_as_unicode(self):
+        self.worker.watch_channel()
+        start = float(self.worker.state["channel_ts"])
+        self.fake.channel.append({"ts": f"{start + 1:.6f}", "user": "UDOT", "text": "我先開口 :+1:"})
+        self.worker.watch_channel()
+        self.assertEqual(self.own_posts(self.room), ["我先開口 👍"])
+
+    def test_emoji_in_a_private_answer_reach_the_chat_as_unicode(self):
+        dm = self.core.open_dm(USER, "dots-x")["room_id"]
+        self.core.post(USER, dm, "在嗎")
+        got = self.pending()
+        self.worker.deliver(got["room_id"], got["events"])
+        self.fake.replies[self.fake.posts[-1][0]] = [{"ts": "3000.1", "user": "UDOT", "text": ":wave:"}]
+        self.worker.poll()
+        self.assertEqual(self.own_posts(dm), ["👋"])
+
+    def test_emoji_in_what_a_command_writes_are_unicode_too(self):
+        import subprocess
+        inputs = []
+        def fake_run(argv, input=None, **kw):
+            inputs.append(input)
+            return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            self.reply("/room board --set -\n進度 :white_check_mark:\n`:wave:`")
+        self.assertEqual(inputs, ["進度 ✅\n`:wave:`"])
+
+
+class SlackEmojiTest(unittest.TestCase):
+    def check(self, cases):
+        for raw, want in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(slack.incoming(raw), want)
+
+    def test_short_codes_and_skin_tones(self):
+        self.check([(":wave:", "👋"), ("嗨:wave:你好", "嗨👋你好"), (":wave::wave:", "👋👋"), (":100::1234:", "💯🔢"),
+                    (":wave::skin-tone-2:", "👋🏻"), (":wave::skin-tone-6:", "👋🏿"),
+                    (":handshake::skin-tone-2::skin-tone-4:", "\U0001faf1\U0001f3fb\u200d\U0001faf2\U0001f3fd"),
+                    (":rocket::skin-tone-2:", "🚀🏻"),                  # 沒有膚色的表情：後面照樣是色塊
+                    (":skin-tone-3:", "🏼"), ("&lt;:wave:&gt; &amp;", "<👋> &")])
+
+    def test_custom_emoji_stay(self):
+        self.check([(":our_logo:", ":our_logo:"), (":our_logo::wave:", ":our_logo:👋"),
+                    (":our_logo::skin-tone-2:", ":our_logo::skin-tone-2:"), (":our_logo:wave:", ":our_logo:wave:")])
+
+    def test_code_stays(self):
+        self.check([("`:wave:` :wave:", "`:wave:` 👋"),
+                    ("前 :wave:\n```\nx = ':wave:'\n:smile:\n```\n後 :wave:",
+                     "前 👋\n```\nx = ':wave:'\n:smile:\n```\n後 👋"),
+                    ("``` 沒收尾 :wave:", "``` 沒收尾 👋")])
+
+    def test_times_urls_and_addresses_stay(self):
+        self.check([("12:30:45", "12:30:45"), ("12:30:wave:", "12:30👋"), ("12:30:100:", "12:30💯"),
+                    ("<http://x.test/a:wave:b>", "<http://x.test/a:wave:b>"),
+                    ("<https://x.test/:smile:|看 :wave:>", "<https://x.test/:smile:|看 👋>"),
+                    ("http://x.test/a:wave:b，:wave:", "http://x.test/a:wave:b，👋"),
+                    ("2001:db8:ab:cd::1", "2001:db8:ab:cd::1"), ("00:11:ab:cd:ef:00", "00:11:ab:cd:ef:00"),
+                    ("fe80::ab:1", "fe80::ab:1")])
+
 
 if __name__ == "__main__":
     unittest.main()

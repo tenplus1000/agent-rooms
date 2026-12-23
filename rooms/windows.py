@@ -19,6 +19,29 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROLLOUT = re.compile(r"rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
 
 
+def _alive(info):
+    """sessions/<pid>.json 說的那個程式還在不在。"""
+    pid = info.get("pid")
+    if not procs.alive(pid):
+        return False
+    # Linux 上 procStart 跟啟動時間對得上才算（pid 可能被重用）；macOS 只看 pid 還在
+    started = procs.start_time(pid) if procs.LINUX else None
+    return not info.get("procStart") or started is None or str(info["procStart"]) == started
+
+
+def claude_status(homes, session):
+    """開著這個對話的 claude 程式現在的狀態（busy、idle、shell…；舊版沒寫就是空字串），視窗和背景跑的 claude -p 都算；沒有程式開著回 None。"""
+    for path in [p for home in homes for p in glob.glob(os.path.join(home, "sessions", "*.json"))]:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                info = json.load(fh)
+            if info.get("sessionId") == session and _alive(info):
+                return info.get("status") or ""
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def claude_open(homes, background=()):
     """有 claude 程式開著的對話 id。background：房間在背景跑的 claude -p 的 pid，不算視窗。"""
     found = set()
@@ -26,12 +49,7 @@ def claude_open(homes, background=()):
         try:
             with open(path, encoding="utf-8") as fh:
                 info = json.load(fh)
-            pid = info.get("pid")
-            if not info.get("sessionId") or pid in background or not procs.alive(pid):
-                continue
-            # Linux 上 procStart 跟啟動時間對得上才算（pid 可能被重用）；macOS 只看 pid 還在
-            started = procs.start_time(pid) if procs.LINUX else None
-            if not info.get("procStart") or started is None or str(info["procStart"]) == started:
+            if info.get("sessionId") and info.get("pid") not in background and _alive(info):
                 found.add(info["sessionId"])
         except (OSError, ValueError, KeyError, TypeError):
             continue

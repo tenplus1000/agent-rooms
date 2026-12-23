@@ -23,6 +23,7 @@ import time
 import uuid
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import quote
 
 from rooms import i18n, judge, perms
 from rooms.i18n import tr
@@ -54,7 +55,7 @@ GLOBAL_KINDS = {
 }
 # 兩個職位在畫面上的預設叫法；使用者可以改（role_titles），程式不認任何特定的名字
 ROLE_TITLES = {"maintainer": "維修", "resident": "常駐"}
-DM_VIEW_SECONDS = 75      # 成員對話框：頁面每 20 秒報一次「開著」，這麼久沒報就算關了（手機收起、斷線、分頁被關）
+DM_VIEW_SECONDS = 25      # 成員對話框：看得到的頁面每 10 秒報一次「開著」，掉一次還撐得住；這麼久沒報就算關了（斷線、當掉、沒電）
 ONLINE_SECONDS = 75          # 監聽一輪最長 50 秒，再寬一點才算離線
 MAX_HOPS = int(os.environ.get("ROOMS_MAX_HOPS", "60"))   # agent 之間連續互相 @ 幾次就暫停（agentchattr 的 loop guard）；每間房可另設，0＝不限
 JUDGE_CONTEXT = 4             # 判官看這則之前最近幾則發言（看得出誰派的工作）
@@ -141,14 +142,18 @@ class Core:
         self.data = Path(data_dir)
         (self.data / "rooms").mkdir(parents=True, exist_ok=True)
         self.cond = threading.Condition()
-        self._dm_viewers = {}   # session -> {開著它對話框的那一頁: (到期時間, 到期計時器)}；只在記憶體
+        self._dm_viewers = {}   # session -> {開著它對話框的那一頁: (到期時間, 計時器, 第幾次回報, 哪種裝置)}；剛關的到期時間是 0，只在記憶體
+        self._dm_given = {}     # 私訊頻道 -> 遠端成員 listen 時給到第幾則：它先回、後確認收到時，知道回到哪一則
+        self._dm_relays = None  # {session: "slack"／"fire"}：本機轉送程式替誰收訊息、叫醒誰（見 set_windows）；None 是還沒回報過
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
+        self._downloads = {}    # 附件的下載票，同樣只在記憶體（見 download_ticket）
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
-        from rooms import fcm, notifications
-        self.notifications = notifications.Notifications()
+        from rooms import fcm, handoff, notifications
+        self.notifications = notifications.Notifications(self.data / "notifications.log")
         self._fcm = fcm.configured(self.data / "push")
         self._overview_condition = threading.Condition()
         self._overview_revision = 0
+        self._handoffs = handoff.Handoffs(self._overview_changed)   # 傳到手機的文字，只在記憶體
         fresh = not (self.data / "state.json").exists()
         self.state = self._load()
         self._start_language(fresh)
@@ -282,6 +287,46 @@ class Core:
         with self._overview_condition:
             self._overview_condition.wait_for(lambda: self._overview_revision != revision, timeout)
             return self._overview_revision
+
+    # ── 傳一段文字到使用者的裝置（rooms/handoff.py）──────────
+
+    def handoff_send(self, actor, text, secret=False):
+        with self.cond:
+            if not self._admin(actor):
+                raise RoomError(tr("只有{0}和全域角色能傳文字到他的裝置", USER_NAME), 403)
+        try:
+            return self._handoffs.send(text, secret)
+        except ValueError as error:
+            raise RoomError(str(error))
+
+    # ── 剪貼簿同步，電腦 → 手機：小幫手送來，常駐連線送走，只留最新一段在記憶體（rooms/notifications.py）──
+
+    def clipboard_publish(self, actor, text):
+        from rooms.handoff import check
+        if actor != USER:
+            raise RoomError(tr("只有{0}的電腦能同步剪貼簿", USER_NAME), 403)
+        try:
+            check(text)
+        except ValueError as error:
+            raise RoomError(str(error))
+        self.notifications.publish_clip(text)
+        return {"sent": True}
+
+    def clipboard_wanted(self, actor):
+        if actor != USER:
+            raise RoomError(tr("只有{0}的電腦能同步剪貼簿", USER_NAME), 403)
+        return {"wanted": self.notifications.clip_wanted()}
+
+    def handoff_waiting(self, actor, keyed):
+        """keyed：這個請求帶的是使用者的鑰匙。沒帶的（本機入口）看不到機密的那幾段。"""
+        if actor != USER:
+            raise RoomError(tr("只有{0}的裝置能收", USER_NAME), 403)
+        return self._handoffs.waiting(keyed)
+
+    def handoff_drop(self, actor, key, keyed):
+        if actor != USER:
+            raise RoomError(tr("只有{0}的裝置能收", USER_NAME), 403)
+        return self._handoffs.drop(key, keyed)
 
     # ── 查詢小工具 ───────────────────────────────────────
 
@@ -440,6 +485,11 @@ class Core:
     def _has_window(self, agent):
         """真的有視窗開著（背景跑的那一輪不算）。"""
         seen = agent.get("open_at")
+        return bool(seen) and time.time() - seen < ONLINE_SECONDS
+
+    def _has_shell(self, agent):
+        """視窗包在輸入外殼裡：轉送程式能替使用者把字打進去。"""
+        seen = agent.get("shell_at")
         return bool(seen) and time.time() - seen < ONLINE_SECONDS
 
     # ── agent 登記 ──────────────────────────────────────
@@ -992,12 +1042,13 @@ class Core:
         """
         if not self._admin(actor) and actor != session:
             raise RoomError(tr("只有使用者、維修或本人能移動這個 agent"), 403)
+        room_id = room_id or None                    # 空字串也是「不在任何房」
         with self.cond:
             agent = self._agent(session)
             if room_id is not None:
                 self._plain_room(room_id)
-            before = agent.get("room_id")
-            if before == room_id:
+            before = agent.get("room_id") or None
+            if before == room_id:                    # 沒換地方（包括本來就在房外）：不寫紀錄、不發事件
                 return dict(agent)
             if before:
                 self._answered(before, session, tr("離開房間"))
@@ -1084,8 +1135,10 @@ class Core:
 
     def expects_reply(self, actor, room_id, seq):
         """送到它那邊的這則，是不是在等它回話（轉送程式用：沒回才提醒找它的人）。
-        只有 @ 了它的發言才可能是；系統通知（換主持之類）不是。@ 了它的再問判官，叫不到就當作是（照舊提醒）。"""
+        使用者的私訊一定是（內容不送判官）。只有 @ 了它的發言才可能是；系統通知（換主持之類）不是。@ 了它的再問判官，叫不到就當作是（照舊提醒）。"""
         hit = next((e for e in self.history(actor, room_id, since=int(seq) - 1, limit=5) if e.get("seq") == int(seq)), None)
+        if hit and hit.get("dm") and hit.get("from") == USER:
+            return {"expects": True, "why": "dm"}
         if not hit or hit.get("type") != "post" or actor not in (hit.get("mentions") or ()):
             return {"expects": False, "why": "not_asked"}
         if not judge.enabled():
@@ -1639,6 +1692,70 @@ class Core:
             kind += "; charset=utf-8"
         return path, kind
 
+    # ── 下載票：瀏覽器自己下載一個真網址，檔名由回應標頭帶（頁面抓成 blob 再存，安卓會丟掉檔名）──
+
+    DOWNLOAD_START_SECONDS = 120              # 領到票之後多久內要開始下載
+    DOWNLOAD_RESUME_SECONDS = 6 * 3600        # 開始之後，斷線多久內還能接著下載
+    DOWNLOAD_MAX = 2048
+
+    def _original_name(self, rel):
+        """放上來時的原檔名（存檔時換掉了空白和符號）。拿掉不能當檔名的字；太長的截短、留副檔名。"""
+        name, log = "", self.data / "files_log.jsonl"
+        if log.exists():
+            for row in read_jsonl(log):
+                if row.get("op") == "put" and row.get("rel") == rel:
+                    name = str(row.get("name") or "")
+        name = name or rel.rsplit("/", 1)[-1].split("-", 3)[-1]
+        # 控制字元、路徑分隔、Windows 不收的符號，以及會讓副檔名看起來像別種的文字方向控制字元
+        name = re.sub(r'[\x00-\x1f\x7f-\x9f/\\\\:*?"<>|\u200e\u200f\u202a-\u202e\u2066-\u2069]+', "_", name).strip()
+        name = name.encode("utf-8", "replace").decode("utf-8")
+        stem, dot, ext = name.rpartition(".")
+        if len(name.encode()) > 200:
+            tail = dot + ext if stem and len(ext.encode()) <= 20 else ""
+            name = name.encode()[:200 - len(tail.encode())].decode("utf-8", "ignore") + tail
+        return name if name.strip(".") else "file"
+
+    @staticmethod
+    def _file_stamp(path):
+        st = path.stat()
+        return st.st_ino, st.st_size, st.st_mtime_ns
+
+    def download_ticket(self, actor, rel, key=""):
+        """發一張只給這個檔、只能開始一次的下載票。key 是遠端入口用的鑰匙，之後每次都再驗它還在。"""
+        if actor != USER:
+            raise RoomError(tr("只有使用者能領下載票"), 403)
+        path, _ = self.file_for(actor, rel)
+        name = self._original_name(rel)
+        with self.cond:
+            now = time.monotonic()
+            self._downloads = {k: v for k, v in self._downloads.items() if v["expires"] > now}
+            while len(self._downloads) >= self.DOWNLOAD_MAX:
+                del self._downloads[next(iter(self._downloads))]        # 滿了丟最舊的
+            token = secrets.token_urlsafe(32)
+            self._downloads[token] = {
+                "expires": now + self.DOWNLOAD_START_SECONDS, "actor": actor, "rel": rel, "name": name,
+                "stamp": self._file_stamp(path), "etag": f'"{secrets.token_urlsafe(24)}"', "used": False,
+                "key_hash": hashlib.sha256(key.encode()).hexdigest() if key else ""}
+        return {"url": f"/api/download/{token}/{quote(name, safe='')}", "name": name}
+
+    def download_open(self, token, name, proof=""):
+        """用票開檔。第一次用掉票；之後只有帶著第一次回應給的 ETag（If-Range／If-Match）才算接續同一個下載。"""
+        gone = RoomError(tr("下載連結失效，請回房間再按一次下載"), 403)
+        with self.cond:
+            grant = self._downloads.get(token)
+            if not grant or grant["expires"] <= time.monotonic() or grant["name"] != name:
+                raise gone
+            if grant["key_hash"] and self.state.get("keys", {}).get(grant["key_hash"], {}).get("identity") != grant["actor"]:
+                raise gone
+            if grant["used"] and not secrets.compare_digest(proof.strip().encode(), grant["etag"].encode()):
+                raise gone
+            path, kind = self.file_for(grant["actor"], grant["rel"])
+            if self._file_stamp(path) != grant["stamp"]:
+                raise gone
+            if not grant["used"]:
+                grant.update(used=True, expires=time.monotonic() + self.DOWNLOAD_RESUME_SECONDS)
+            return path, kind, grant["etag"]
+
     def screen_rights(self, actor, room_id, text):
         """成員的訊息裡有權利合規提醒（授權、同意範圍、補助規定、要先查證權利……）就不收，退回給他。
         使用者自己講的不擋；判官叫不到就放行。擋下的另外記在 rights_blocked.jsonl。"""
@@ -1666,11 +1783,12 @@ class Core:
         return {"sent_from": given} if actor == USER and given in self.SENT_FROM else {}
 
     def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None, sent_from="",
-             stand_in=False):
+             stand_in=False, reply_to=None):
         """quotes：轉述的使用者原話，逐句比對後標在這則上（見 mark_quotes）。
         via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
         也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
         sent_from：使用者人在哪送的（phone／desktop），成員看了知道他在不在電腦前。跟 via 是兩回事：via 是哪個程式發的。
+        reply_to：成員對話裡，這則在回使用者的第幾則（Slack 一則一串，分得出來）；沒給就是前面送到的都回了。
         stand_in：轉送程式替沒回話的成員代貼的（見 dispatch.relay_if_silent）。記在事件上：這則是回答，收到的人不欠它回話。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
@@ -1685,7 +1803,9 @@ class Core:
             room = self.state["rooms"][room_id]
             if room.get("dm"):
                 if actor != USER:
-                    self._require_dm_start(actor)          # 回答使用者走 dm_answer；自己開口的才經過這裡
+                    if not self._dm_replying(room):
+                        self._require_dm_start(actor)      # 本機成員的回答走 dm_answer；自己開口的才經過這裡
+                    self._dm_replied(room, reply_to)
                 return self._post_dm(room, actor, text, files, via, quotes, sent_from)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
@@ -1827,22 +1947,62 @@ class Core:
     # ── 成員對話：使用者跟一個成員一對一講話 ──────────────
     # 每個成員最多一個頻道，用房間的機制存（編號 D1、D2…，不佔房號），所以送達、附件、推播、未讀都照房間那一套。
     # 主人（owner）記成那個成員：他的「所在房間」不變，負責的房在別處時訊息照樣送得到（見 pending）。
-    # 使用者的話送進去之後記在 dm_wait（哪一則、什麼時候、哪一輪）；那一輪結束時 hook 或轉送程式把最後的回答交給
+    # 使用者的話送進去之後記在 dm_wait（哪一則、什麼時候、哪一輪）；那一輪結束時 hook 或轉送程式把這一輪寫的文字交給
     # dm_answer，有在等的才貼。要不要貼由核心看這份紀錄決定，不靠各處自己記「這一輪是不是私訊」。
+    # 使用者直接打在它視窗裡的（dm_typed）走同一份紀錄：那句記進頻道、排進 dm_wait 並標 typed，回答照樣由 dm_answer 貼。
 
     def _dm_room(self, session):
         return next((r for r in self.state["rooms"].values() if r.get("dm") == session), None)
 
     def _require_dm_start(self, actor):
         """誰能主動私訊使用者（拿著鎖時呼叫）：負責某間房的、全域角色。每一則都會推播，一般成員開放的話通知會太多。
-        只限 Claude、Codex：使用者的回覆靠它們的視窗或背景那一輪送達、貼回，別家的成員收了也回不到對話框。"""
+        只限 Claude、Codex；雲端的成員只能回使用者的私訊（見 _dm_replying）。"""
         agent = self._agent(actor)
         if actor not in self._globals() and not any(
                 r.get("owner") == actor and not r.get("dm") for r in self.state["rooms"].values()):
             raise RoomError(tr("主動私訊{0}只開放給房間的{1}和全域角色。要找他，請房間的{2}轉達，"
                             "或在房間發言寫 @{3}。", USER_NAME, owner_label(), owner_label(), USER), 403)
         if agent["kind"] not in ("claude", "codex", ""):      # 沒登記種類的是本機的（從 MCP 進房可以不填），頁面也這樣認
-            raise RoomError(tr("主動私訊只支援 Claude 和 Codex 的對話（他在對話框的回覆送不到別家的成員）。要找他，在房間發言寫 @{0}。", USER), 403)
+            raise RoomError(tr("主動私訊只支援 Claude 和 Codex 的對話；別家的成員可以回他的私訊（他最後一則之後一天內）。要找他，在房間發言寫 @{0}。", USER), 403)
+
+    # ── 雲端成員的私訊 ──
+    # 它們沒有這台看得到的視窗，也沒有「一輪結束」可以抓：使用者的話照它平常收房間訊息的路送過去，回答由它（或替它收發的
+    # 轉送程式）發進這個頻道。設計理由在規格「雲端成員的私訊」。
+    DM_REPLY_SECONDS = 86400       # 使用者最後一則之後這麼久內，它的發言都算回答（可能分幾則回）；跟 Slack 討論串看多久一樣
+
+    def _dm_reach(self, session, remote=None):
+        """使用者的私訊怎麼送到這個成員：window 本機的視窗或背景那一輪、slack 轉送程式代收發、fire 用網址叫醒它自己來拿、
+        self 它用鑰匙或簽章自己來讀、空字串是沒有接上任何一種。remote：登記過鑰匙或公鑰的身分（總覽一次算好傳進來）。"""
+        agent = self.state["agents"][session]
+        route = (self._dm_relays or {}).get(session)
+        if route:
+            return route
+        keyed = session in remote if remote is not None else self._is_remote(session)
+        if agent["kind"] in ("claude", "codex", "") and (not keyed or agent.get("settings") or self._has_window(agent)):
+            return "window"
+        return "self" if keyed else ""
+
+    def _dm_blocked(self, reach):
+        """私訊送不到的原因（按鈕上寫的那句）；送得到、或轉送程式還沒回報過它替誰收訊息時是空的。"""
+        return "" if reach or self._dm_relays is None else tr(
+            "它沒有接上收訊息的方式（沒有登記鑰匙或公鑰、沒設叫醒網址、也沒有走 Slack），私訊送不到它")
+
+    def _dm_replying(self, room):
+        """雲端成員在這個頻道發言算不算回答（拿著鎖時呼叫）：有還沒回的，或使用者最後一則還在一天內。其他時候是自己開口。"""
+        if self._dm_reach(room["dm"]) == "window":
+            return False
+        asked = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post" and e["from"] == USER and not e.get("typed")]
+        return bool(asked) and (bool(room.get("dm_wait")) or asked[-1]["seq"] > room.get("dm_seen", 0) or
+                                time.time() - datetime.datetime.fromisoformat(asked[-1]["at"]).timestamp() < self.DM_REPLY_SECONDS)
+
+    def _dm_replied(self, room, reply_to):
+        """它回了：那幾則不用再等。自己來讀的成員常常先回、再確認收到（ack），所以記下回到第幾則，之後的 ack 不再當成在等。"""
+        if self._dm_reach(room["dm"]) == "window":
+            return
+        room["dm_wait"] = [w for w in room.get("dm_wait") or [] if reply_to is not None and w["seq"] != int(reply_to)]
+        if reply_to is None:
+            asked = max((e["seq"] for e in self.events.get(room["room_id"], ()) if e["type"] == "post" and e["from"] == USER and not e.get("typed")), default=0)
+            room["dm_replied"] = max(room.get("dm_seen", 0), self._dm_given.get(room["room_id"], asked))
 
     def open_dm(self, actor, session):
         """使用者按「對話」：沒有頻道就開一個；下線的人標回線上（視窗由頁面請本機小幫手開）。
@@ -1853,42 +2013,67 @@ class Core:
             agent = self._agent(session)
             if actor != USER:
                 self._require_dm_start(actor)
-            room = self._dm_room(session)
-            if not room:
-                self.state["seq"].setdefault("dm", 0)
-                room_id = self._next("dm", "D")
-                room = {"room_id": room_id, "name": tr("{0} 的對話", agent['name']), "owner": session, "dm": session,
-                        "created_at": _now(), "whiteboard": ""}
-                self.state["rooms"][room_id] = room
-                self.events[room_id] = []
+            room = self._dm_room(session) or self._new_dm(session)
             if agent.get("off") and actor == USER:
                 self.set_off(actor, session, False)
             self._commit()
             return {"room_id": room["room_id"], "session": session, "name": agent["name"], **self._dm_view(room)}
 
+    def _new_dm(self, session):
+        self.state["seq"].setdefault("dm", 0)
+        room_id = self._next("dm", "D")
+        self.state["rooms"][room_id] = {"room_id": room_id, "name": tr("{0} 的對話", self._agent(session)['name']), "owner": session,
+                                        "dm": session, "created_at": _now(), "whiteboard": ""}
+        self.events[room_id] = []
+        return self.state["rooms"][room_id]
+
+    def dm_typed(self, session, text, turn=""):
+        """使用者直接在它的視窗（或用 Remote Control）打了一句：記進對話頻道，這一輪的回答也會貼回來。
+        只有全域角色（沒有頻道就開一個）和已經有頻道的成員才記。它早就看到這句了，所以不叫醒、不送達、不算「還沒收到」。
+        turn：這一輪的編號（Claude 的 prompt_id、Codex 的 turn_id），回答照它對。"""
+        text = str(text or "").strip()
+        with self.cond:
+            self._agent(session)
+            room = self._dm_room(session) or (self._new_dm(session) if session in self._globals() else None)
+            if not room or not text:
+                return {"posted": False}
+            if len(text) > self.TURN_MAX:
+                text = text[:self.TURN_MAX] + tr("…（後面還有 {0} 個字，全文在它的視窗裡）", len(text) - self.TURN_MAX)
+            event = self._emit(room["room_id"], "post", USER, text=text, mentions=[], held=False, wake=[], dm=True,
+                               typed=True, sent_from="window")
+            room.setdefault("dm_wait", []).append({"seq": event["seq"], "at": time.time(), "turn": str(turn or ""), "typed": True,
+                                                   "asked": datetime.datetime.fromisoformat(event["at"]).timestamp()})
+            room.pop("dm_unread", None)
+            self._commit()
+            return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
+
     def _dm_open(self, session):
         """使用者此刻有沒有開著跟這個成員的對話框（任何一台裝置）。"""
-        now = time.time()
-        return any(until > now for until, _ in self._dm_viewers.get(session, {}).values())
+        now = time.monotonic()                     # 跟計時器同一個時鐘：系統時間被校正時不會提早或晚到期
+        return any(row[0] > now for row in self._dm_viewers.get(session, {}).values())
 
-    def dm_viewing(self, actor, session, client, on=True, seen=0):
-        """頁面回報：這一頁（client）開著或剛關掉跟 session 的對話框。seen：畫面上看到第幾則，看到了就不算未讀。"""
+    def dm_viewing(self, actor, session, client, on=True, seen=0, n=0, sent_from=""):
+        """頁面回報：這一頁（client）看得到或剛離開跟 session 的對話框。seen：畫面上看到第幾則，看到了就不算未讀。
+        n：這一頁的第幾次回報。幾個請求同時在路上會亂序，晚到的舊「開著」不能蓋掉「關了」，所以剛關的也留到過期才忘。"""
         if actor != USER:
             raise RoomError(tr("成員對話只有{0}能開", USER_NAME), 403)
         with self.cond:
             room = self._dm_room(session)
             if not room:
                 return {"open": False}
-            was = self._dm_open(session)
+            was, now = self._dm_open(session), time.monotonic()
             viewers = self._dm_viewers.setdefault(session, {})
-            old = viewers.pop(client, None)
-            if old:
-                old[1].cancel()
-            if on:
+            until, timer, last, _ = viewers.get(client, (0, None, 0, ""))
+            if not n or n > last:
+                if timer:
+                    timer.cancel()
+                device = sent_from if sent_from in self.SENT_FROM else ""
                 timer = threading.Timer(DM_VIEW_SECONDS, self._dm_view_expire, (session, client))
                 timer.daemon = True
-                viewers[client] = (time.time() + DM_VIEW_SECONDS, timer)
+                viewers[client] = (now + DM_VIEW_SECONDS if on else 0, timer, n, device)
                 timer.start()
+                if on != (until > now):
+                    self._dm_view_log("open" if on else "close", session, client, device)
             if room.get("dm_unread") and seen >= room["dm_unread"]:
                 del room["dm_unread"]
                 self._commit()
@@ -1900,24 +2085,36 @@ class Core:
         """心跳停了：拿掉那一頁；沒有別頁開著就叫各裝置重抓總覽。"""
         with self.cond:
             viewers = self._dm_viewers.get(session, {})
-            if client in viewers and viewers[client][0] <= time.time():
-                del viewers[client]
+            if client in viewers and viewers[client][0] <= time.monotonic():
+                until, _, _, device = viewers.pop(client)
+                if not until:
+                    return                         # 早就關了，只是忘掉它的回報次數
                 if not self._dm_open(session):
                     self._overview_changed()
+                self._dm_view_log("expire", session, client, device)
+
+    def _dm_view_log(self, op, session, client, device):
+        """私訊標記的開關紀錄（<data>/dm_view_log.jsonl），查「這個泡泡是哪台裝置」用：只在開、關、過期時記，不記心跳和內容。"""
+        with open(self.data / "dm_view_log.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": _now(), "op": op, "session": session, "client": client, "sent_from": device},
+                                ensure_ascii=False) + "\n")
 
     def _dm_view(self, room):
-        """成員身上掛的對話狀態（沒有內容）。state：sent＝還沒送進去、answering＝送進去了在等回答、空字串＝沒有在等的。"""
+        """成員身上掛的對話狀態（沒有內容）。state：sent＝還沒送進去、answering＝送進去了在等回答、空字串＝沒有在等的。
+        他打在視窗裡的不算在等：那一輪跑著的時候頁面照「正在做…」顯示，被他按掉的也不會一直掛著「正在回答」。"""
         rows = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post"]
-        asked = max((e["seq"] for e in rows if e["from"] == USER), default=0)
+        asked = max((e["seq"] for e in rows if e["from"] == USER and not e.get("typed")), default=0)
         last = rows[-1] if rows else None
         return {"room_id": room["room_id"], "last_at": last["at"] if last else None, "last_seq": last["seq"] if last else 0,
                 "last_from": last["from"] if last else "",
                 "open": self._dm_open(room["dm"]), "unread": bool(room.get("dm_unread")),
-                "state": "sent" if asked > room.get("dm_seen", 0) else "answering" if room.get("dm_wait") else "",
+                "state": "sent" if asked > max(room.get("dm_seen", 0), room.get("dm_replied", 0)) else "answering"
+                if any(not w.get("typed") for w in room.get("dm_wait") or ()) else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from=""):
-        """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。"""
+    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False):
+        """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。
+        seen：他在視窗裡看得到的回答，不算未讀。"""
         extra = {"dm": True, **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
@@ -1928,13 +2125,14 @@ class Core:
                            wake=[room["dm"]] if actor == USER else [], **extra)
         if actor == USER:
             room.pop("dm_unread", None)
-        else:
+        elif not seen:
             room["dm_unread"] = event["seq"]       # 開著對話框的頁面回報看到了才清掉
         if actor == USER and via == "page":
             self.user_here(room["dm"])            # 等於在它的視窗裡講話：它那間房的暫停解除、次數歸零
         self._commit()
         if actor != USER:
-            self._push_user("dm", room["room_id"], actor)
+            if push:                               # 一次貼好幾則時只通知一次
+                self._push_user("dm", room["room_id"], actor)
         elif self.state["agents"][room["dm"]].get("off"):
             return dict(event, notice=tr("{0} 已下線，訊息留著；按「對話」把它叫回來。", self.name_of(room['dm'])))
         return event
@@ -1944,24 +2142,46 @@ class Core:
         room = self.state["rooms"].get(room_id)
         if not room or not room.get("dm"):
             return False
-        last = max((e["seq"] for e in self.events.get(room_id, ()) if e["type"] == "post" and e["from"] == USER
-                    and e["seq"] <= seq), default=0)
+        asks = [e for e in self.events.get(room_id, ()) if e["type"] == "post" and e["from"] == USER and not e.get("typed")]
+        last = max((e["seq"] for e in asks if e["seq"] <= seq), default=0)
         if last <= room.get("dm_seen", 0):
             for w in room.get("dm_wait") or []:     # Codex 的 hook 可能先收過同一則：補上轉送程式知道的 turn id
                 if turn and w["seq"] == last and not w["turn"]:
                     w["turn"] = str(turn)
             return False
+        asked = next(e["at"] for e in asks if e["seq"] > room.get("dm_seen", 0))
         room["dm_seen"] = last
-        room.setdefault("dm_wait", []).append({"seq": last, "at": time.time(), "turn": str(turn or "")})
+        if last <= room.get("dm_replied", 0):
+            return True                              # 先回了才確認收到：不用等
+        room.setdefault("dm_wait", []).append({"seq": last, "at": time.time(), "turn": str(turn or ""),
+                                               "asked": datetime.datetime.fromisoformat(asked).timestamp()})
         return True
 
-    def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None):
-        """那一輪結束了：這個成員有私訊在等回答，就把最後的回答整段貼進對話頻道；沒有在等的不貼。
+    DM_SPLIT = 8000             # 貼回的文字超過這麼多字就分成幾則，只在段落之間切（一輪通常不到 2,000 字）
 
+    def _dm_texts(self, text, parts, since):
+        """要貼的那幾則：parts 裡使用者開口（since）之後寫的每一段，照順序接起來；一段都沒有就是最後一段（text）。
+        太長的分成幾則，不剪掉任何一段：答案常寫在前面，後面只剩一句收尾。"""
+        texts = [str(p.get("text") or "").strip() for p in parts or () if isinstance(p, dict)
+                 and (since is None or p.get("at") is None or float(p["at"]) >= since)]
+        out = []
+        for one in [t for t in texts if t] or ([text] if text else []):
+            if out and len(out[-1]) + len(one) + 2 <= self.DM_SPLIT:
+                out[-1] += "\n\n" + one
+            else:
+                out.append(one)
+        return out
+
+    def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None, parts=None, typed=None):
+        """那一輪結束了：這個成員有私訊在等回答，就把這一輪寫的文字原文貼進對話頻道；沒有在等的不貼。
+
+        text：最後一段。parts：這一輪的每一段 [{"at", "text"}]（見 turntext），使用者開口之後寫的都貼；讀不到就只貼 text。
         turn：這一輪的編號。別的 Stop hook 擋下、要它重講時，同一輪會再結束一次，改寫後的回答也貼。
         seqs：只回答這幾則（Codex 的兩輪可能前後腳送，照 turn 對出來的）；沒給就是全部。
+        typed：他打在視窗裡的那幾則，哪幾則屬於這一輪（Claude 的 hook 對過紀錄檔）；沒給就只認編號相同、或沒有編號的。
+            他打的那一輪被中斷後，下一輪可能是房間叫醒的，不能把那一輪的字當成在回答他。
         ended：這一輪什麼時候結束的，那之後才送進去的不算這一輪回答的。
-        why：這一輪沒有回答的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等。"""
+        why：這一輪沒做完的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等；停下來之前寫的照樣貼。"""
         text, turn = str(text or "").strip(), str(turn or "")
         with self.cond:
             self._agent(session)
@@ -1969,20 +2189,28 @@ class Core:
             if not room:
                 return {"posted": False}
             wait = room.get("dm_wait") or []
-            done = [w for w in wait if (seqs is None or w["seq"] in seqs) and (ended is None or w["at"] <= ended)]
+            mine = lambda w: not w.get("typed") or (w["seq"] in typed if typed is not None else w["turn"] in ("", turn))
+            done = [w for w in wait if (w["seq"] in seqs if seqs is not None else mine(w)) and (ended is None or w["at"] <= ended)]
             last = room.get("dm_last") or {}
             again = not done and bool(turn) and last.get("turn") == turn and text and last.get("text") != self._digest(text)
             if not done and not again:
                 return {"posted": False}
             room["dm_wait"] = [w for w in wait if w not in done]
-            if text:
-                room["dm_last"] = {"turn": turn, "text": self._digest(text)}
-                event = self._post_dm(room, session, text, [], "")
-            else:
+            # 重講的那次只貼上次貼完之後寫的，前面那些已經在頻道裡了
+            since = last.get("at") if again else min((w.get("asked", 0) for w in done), default=None)
+            texts = self._dm_texts(text, parts, since)
+            # 只回答他在視窗裡打的：他人就在那個視窗，回答也在那裡，不推播、不掛紅點
+            seen = bool(last.get("seen")) if again else all(w.get("typed") for w in done)
+            if texts:
+                room["dm_last"] = {"turn": turn, "text": self._digest(text), "at": ended or time.time(), "seen": seen}
+                for one in texts:
+                    event = self._post_dm(room, session, one, [], "", push=one is texts[-1] and not seen, seen=seen)
+            if why or not texts:
                 event = self._emit(room["room_id"], "notice", "", from_name=tr("房間"), dm=True, wake=[],
                                    text=why or tr("{0} 這一輪結束了，沒有文字回答。", self.name_of(session)))
                 self._commit()
-                self._push_user("dm", room["room_id"], session)
+                if not texts and not seen:
+                    self._push_user("dm", room["room_id"], session)
             return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
 
     @staticmethod
@@ -2234,7 +2462,8 @@ class Core:
                     continue
                 for e in events:
                     # 記事本轉給看板管理者的是草稿，不是對誰說的話；從別間房傳來的那份跟原本那則重複
-                    if e["type"] != "post" or e["from"] != USER or e.get("notebook") or e.get("via") in self.state["rooms"]:
+                    # typed 是 hook 從視窗抄進私訊的一份：原話以對話紀錄（turns）為準，不讓這個入口變成另一個來源
+                    if e["type"] != "post" or e["from"] != USER or e.get("notebook") or e.get("typed") or e.get("via") in self.state["rooms"]:
                         continue
                     rows.append({"_t": datetime.datetime.fromisoformat(e["at"]), "at": e["at"], "text": e["text"],
                                  "kind": "dm" if dm else "room", "place": room_id, "seq": e["seq"],
@@ -2706,6 +2935,82 @@ class Core:
             self._commit()
             return dict(agent)
 
+    # ── 立刻送 ──────────────────────────────────────────
+    # 訊息平常等成員手上的指令跑完才進得去。使用者按「立刻送」：在成員身上記 now（要送到每間的第幾則），轉送程式在它
+    # 做事途中聽到就當場送；送進去（游標推過）就清掉。送不了的由轉送程式寫回原因，畫面照實顯示，不讓人空等。
+
+    def _now_block(self, session, agent):
+        """這個成員為什麼不能立刻送；能的回空字串。只看它是怎麼開的，跟現在有沒有在忙無關。"""
+        if agent["kind"] == "claude" and self._has_window(agent) and not self._has_shell(agent):
+            return tr("它開著 Claude Code 視窗。視窗只有在你直接打字時，才會把跑到一半的指令移到背景；"
+                      "房間送進去的訊息要等那個指令跑完。急的話，到它的視窗（或 Claude 的遠端操控）直接打字。") + \
+                tr("關掉它、用房間的「開視窗」重開之後，就能立刻送。")
+        if agent["kind"] == "codex":
+            g = self._globals().get(session)
+            allowed = perms.merged(self.state.get("role_perms"), g["kind"]) if g else None
+            if allowed is not None and not allowed.get("edit"):
+                return tr("它的職位不能改檔：插進正在跑的那一輪會沿用那一輪的權限，所以等那一輪跑完，用唯讀的新一輪送。")
+        return ""
+
+    def _now_view(self, session, agent):
+        """畫面用：{can, why, asked}；不歸轉送程式送的（別家的雲端成員、關著視窗的 Claude、下線或勿擾的）回 None，不顯示。"""
+        if agent.get("off") or agent["dnd"] or not (agent["kind"] == "codex" or agent["kind"] == "claude" and (
+                self._has_window(agent) or agent.get("settings") or (agent.get("headless") or {}).get("spawned"))):
+            return None
+        block, now = self._now_block(session, agent), agent.get("now") or {}
+        return {"can": not block, "why": block or now.get("why", ""), "asked": bool(now) and not now.get("why")}
+
+    def send_now(self, actor, session):
+        """使用者按「立刻送」：還沒送到這個成員手上的訊息，不等它手上的指令跑完，現在就送。"""
+        if actor != USER:
+            raise RoomError(tr("只有{0}能按立刻送", USER_NAME), 403)
+        with self.cond:
+            agent = self._agent(session)
+            view = self._now_view(session, agent)
+            if not view:
+                raise RoomError(tr("{0} 現在不能立刻送", agent["name"]))
+            if not view["can"]:
+                raise RoomError(view["why"])
+            upto = {}
+            for e in self.pending(session)[1]:
+                if session in e.get("wake", ()):
+                    upto[e["room_id"]] = max(upto.get(e["room_id"], 0), e["seq"])
+            if not upto:
+                return {"asked": False}             # 按下去之前剛好收到了
+            agent["now"] = {"at": time.time(), "upto": upto}
+            self._commit()
+            return {"asked": True}
+
+    def not_now(self, session, why):
+        """轉送程式：這次立刻送不了（例如額度用完）。留下原因給畫面看，訊息照平常的時機送；使用者再按就再試。"""
+        with self.cond:
+            now = self._agent(session).get("now")
+            if now:
+                now["why"] = str(why or "")[:300]
+                self._commit()
+
+    def _received(self, agent, room_id, seq):
+        """游標推到 seq 之後（拿著鎖時呼叫）：立刻送的那幾則到了就清掉。"""
+        now = agent.get("now")
+        if now and now["upto"].get(room_id, seq + 1) <= seq:
+            del now["upto"][room_id]
+            if not now["upto"]:
+                del agent["now"]
+
+    QUEUED_LOOK = 60        # 每間房只看最近這麼多則有沒有人還沒收到
+
+    def _queued(self, room_id):
+        """最近的發言裡，叫醒了誰、但還沒送到他手上：[{seq, at, to: [session…]}]。只算會送到的人：在這間房、負責這間、或全域角色。"""
+        rows, owner, agents, globals_ = [], self.state["rooms"][room_id].get("owner"), self.state["agents"], self._globals()
+        for e in self.events.get(room_id, ())[-self.QUEUED_LOOK:]:
+            if e["type"] != "post":
+                continue
+            to = [s for s in e.get("wake", ()) if s in agents and agents[s]["cursor"].get(room_id, 0) < e["seq"]
+                  and (agents[s].get("room_id") == room_id or s == owner or s in globals_) and self._now_view(s, agents[s])]
+            if to:
+                rows.append({"seq": e["seq"], "at": e["at"], "to": to})
+        return rows
+
     def shelve(self, actor, session, shelved):
         """收起來：使用者或維修整理下線的人，畫面上不再列在狀態列與 @ 名單；紀錄都留著。
         要收先得下線、也不能在房裡；他回到線上（自己回來或被叫回來）就自動拿出來。"""
@@ -2804,8 +3109,10 @@ class Core:
         for e in rows:
             agent["cursor"][e["room_id"]] = max(agent["cursor"].get(e["room_id"], 0), e["seq"])
             self._dm_delivered(e["room_id"], e["seq"])
+            self._received(agent, e["room_id"], e["seq"])
 
-    def listen(self, session, wait=50.0, limit=200, triggers_only=False, consume=True, heartbeat=True):
+    def listen(self, session, wait=50.0, limit=200, triggers_only=False, consume=True, heartbeat=True, now_only=False,
+               dm_alone=False):
         """長輪詢：有新事件就回，沒有就等到 wait 秒。
 
         triggers_only：只有出現「該叫醒他」的事件（event["wake"] 有他）才回，
@@ -2813,6 +3120,8 @@ class Core:
         consume：回傳後游標前進（送出即算已讀）。轉送程式用 False，送成功再 ack。
         heartbeat：監聽本身就是心跳，畫面上的「在不在」看最後一次監聽的時間。
           轉送程式替 Codex 監聽時用 False，在不在由它另外回報。
+        dm_alone：有使用者的私訊就先單獨回私訊，room_id 也寫私訊那間（遠端入口用）；房間的下一次再給。
+        now_only：只等使用者按「立刻送」（成員正在跑一輪時，轉送程式用這個等）。回傳的 now 是有沒有按。
         """
         deadline = time.time() + max(0.0, min(wait, 55.0))
         with self.cond:
@@ -2825,18 +3134,25 @@ class Core:
                     if not was_online:
                         self._overview_changed()
                 room_id, rows = self.pending(session)
+                private = [e for e in rows if e.get("dm")] if dm_alone else []
+                if private:
+                    room_id, rows = private[0]["room_id"], private
                 # 下線的人不叫醒：叫醒的事件留著，回到線上時才算數
                 ready = rows and (not triggers_only or (not agent.get("off")
                                                         and any(session in e.get("wake", ()) for e in rows)))
+                now = bool(agent.get("now")) and not agent["now"].get("why")
+                ready = ready and (now or not now_only)
                 if ready:
                     if consume:
                         self._advance(agent, rows[:limit] if len(rows) <= limit else rows)
                         if any(session in e.get("wake", ()) for e in rows):
                             self._close_delivery_notes(session, tr("自己來拿到了"))     # 視窗的 hook、遠端成員自己收
                     rows = self._fit(session, rows, limit)
+                    if private:
+                        self._dm_given[room_id] = rows[-1]["seq"]
                     self._save_listen(consume, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "events": rows}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": now, "events": rows}
                 left = deadline - time.time()
                 if left <= 0:
                     # 只剩他自己的事件時推進游標，不然下次還會掃到它們
@@ -2846,25 +3162,29 @@ class Core:
                         agent["cursor"][room_id] = self.events[room_id][-1]["seq"]
                     self._save_listen(moved, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "events": []}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": False, "events": []}
                 self.cond.wait(left)
 
-    def set_windows(self, sessions, windows=None):
-        """windows：真的有視窗開著的那些（sessions 另外含房間在背景替它跑著一輪的）；沒給（舊版轉送程式）就當成都是。
+    def set_windows(self, sessions, windows=None, relayed=None, shells=None):
+        """relayed：{session: "slack"／"fire"}，轉送程式替哪些雲端成員收訊息或叫醒它（設定只有它讀得到）；沒給就不改。
+        shells：視窗包在輸入外殼裡的那些；沒給（舊版轉送程式）就當成都沒有。
+        windows：真的有視窗開著的那些（sessions 另外含房間在背景替它跑著一輪的）；沒給（舊版轉送程式）就當成都是。
         轉送程式回報此刻有視窗開著的對話（本機才收）。不在名單上的就是沒開；轉送程式停了，記號過期也就不算。
         只記在記憶體：重啟核心後等下一次回報（最多 15 秒）。"""
         now, open_ = time.time(), set(sessions)
         real = open_ if windows is None else set(windows)
         with self.cond:
-            changed = False
+            changed = relayed is not None and relayed != self._dm_relays
+            if changed:
+                self._dm_relays = dict(relayed)
             for sid, agent in self.state["agents"].items():
-                was = self._online(agent), self._has_window(agent)
-                for key, on in (("window_at", sid in open_), ("open_at", sid in real)):
+                was = self._online(agent), self._has_window(agent), self._has_shell(agent)
+                for key, on in (("window_at", sid in open_), ("open_at", sid in real), ("shell_at", sid in (shells or ()))):
                     if on:
                         agent[key] = now
                     else:
                         agent.pop(key, None)
-                changed |= was != (self._online(agent), self._has_window(agent))
+                changed |= was != (self._online(agent), self._has_window(agent), self._has_shell(agent))
             if changed:
                 self._overview_changed()
         return {"open": len(open_ & set(self.state["agents"]))}
@@ -2886,7 +3206,10 @@ class Core:
             agent = self._agent(session)
             current = agent["cursor"].get(room_id, 0)
             agent["cursor"][room_id] = max(current, int(seq))
-            if self._dm_delivered(room_id, int(seq), turn):
+            self._received(agent, room_id, int(seq))
+            woken = any(session in e.get("wake", ()) for e in self.events.get(room_id, ())[-self.QUEUED_LOOK:]
+                        if current < e["seq"] <= int(seq))          # 畫面上「還沒收到」要跟著消
+            if self._dm_delivered(room_id, int(seq), turn) or woken:
                 self._overview_changed()
             self._save()
             return agent["cursor"][room_id]
@@ -2901,7 +3224,7 @@ class Core:
             room = self.state["rooms"].get(room_id) or {}
             if room.get("dm"):                        # 那幾則要重送：不算送到了，也不等那一輪的回答
                 room["dm_seen"] = min(room.get("dm_seen", 0), int(seq))
-                room["dm_wait"] = [w for w in room.get("dm_wait") or [] if w["seq"] <= int(seq)]
+                room["dm_wait"] = [w for w in room.get("dm_wait") or [] if w["seq"] <= int(seq) or w.get("typed")]
             self._commit()
             return agent["cursor"][room_id]
 
@@ -3013,7 +3336,7 @@ class Core:
 
     # 轉送程式記這幾種＝這一批真的送進那個成員了（Codex turn/start、steer，背景 claude -p，Slack 發出或回了，
     # 網址成員處理完，使用者回到那個對話）。之前替它開的「送不到」提醒就算處理完了。
-    DELIVERED = ("start", "steer", "turn", "slack_sent", "slack_replied", "fired_done", "online")
+    DELIVERED = ("start", "steer", "typed", "turn", "slack_sent", "slack_replied", "fired_done", "online")
 
     def _close_delivery_notes(self, session, note, room_id=None):
         """「送不到」提醒沒有人會回話，要靠事情本身結束才關：之後送到了、他下線了（不用再送）、他離開那間房。"""
@@ -3946,8 +4269,11 @@ class Core:
             members = defaultdict(list)
             dms = {r["dm"]: r for r in self.state["rooms"].values() if r.get("dm")}
             dm_rooms = {r["room_id"] for r in dms.values()}
+            mine = actor in (None, "", USER)          # 怎麼送到、送不送得到只給使用者的畫面看
+            keyed = set(self.state.get("pubkeys", {})) | {k.get("identity") for k in self.state.get("keys", {}).values() if isinstance(k, dict)}
             for sid, a in self.state["agents"].items():
                 members[a.get("room_id")].append(sid)
+                reach = self._dm_reach(sid, keyed) if mine else ""
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
                                "platform": a.get("platform", ""), "account": a.get("account", ""),
                                "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
@@ -3956,7 +4282,8 @@ class Core:
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
-                               "shelve_hint": a.get("shelve_hint"), "window": self._has_window(a),
+                               "shelve_hint": a.get("shelve_hint"), "window": self._has_window(a), "now": self._now_view(sid, a),
+                               "dm_reach": reach, "dm_blocked": self._dm_blocked(reach) if mine else "",
                                "dm": self._dm_view(dms[sid]) if sid in dms and actor in (None, "", USER, sid) else None})
             rooms = []
             for rid in self.state["rooms"]:
@@ -3975,12 +4302,14 @@ class Core:
                 if actor and not self._can_see(actor, rid):
                     # 知識邊界：一般成員（包括從遠端入口來的）只拿得到別房的名字、成員、位置這類畫面要的資訊，看不到裡面講了什麼
                     view["recent"], view["whiteboard"] = [], ""
+                view["queued"] = self._queued(rid)
                 view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": self._shown_globals(), "role_titles": self.role_titles(),
                     "role_perms": self.role_perms(),
                     "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": {k: tr(v) for k, v in TOOL_KINDS.items()},
+                    "handoff": self._handoffs.ids() if actor == USER else [],     # 只有代號，內容另外拿
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": owner_label()},
                     "settings": {"context": self.context_settings(), "language": self.language(), "languages": dict(i18n.LANGS)},
                     "gate_enforce_ready": gate_enforce_ready()}

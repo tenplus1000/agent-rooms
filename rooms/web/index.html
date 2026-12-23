@@ -26,7 +26,7 @@ button { font: inherit; color: var(--text); background: var(--panel2); border: 1
   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.danger:hover { border-color: var(--bad); color: var(--bad); }
-#top { position: fixed; top: 0; left: 0; right: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
+#top { position: fixed; top: var(--visible-top, 0px); left: 0; right: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 0 14px; background: rgba(14, 17, 22, 0.9); border-bottom: 1px solid var(--line); z-index: 20; }
 #top .title { font-weight: 600; letter-spacing: 1px; }
 #top #deskSettings { margin-left: auto; }
@@ -35,15 +35,17 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
   border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; }
 #outfix { display: flex; align-items: center; gap: 8px; flex: none; min-height: 28px; }
 #loose { align-items: center; align-content: flex-start; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
-/* 電腦：清單橫跨「房間」到說明鈕之前，固定鈕疊在第一行留給它們的空間。 */
-#top:has(#loose.wrap) { display: grid; grid-template-columns: repeat(4, max-content) minmax(0, 1fr) 22px; align-items: start; }
+/* 電腦：清單橫跨「房間」到右上角之前，固定鈕疊在第一行留給它們的空間；右上角「設定」在上、「?」在下。 */
+#top:has(#loose.wrap) { display: grid; grid-template-columns: repeat(4, max-content) minmax(0, 1fr) max-content; align-items: start; }
 #top:has(#loose.wrap) > :is(.title, button) { grid-row: 1; z-index: 1; margin-top: 6px; }
 #top:has(#loose.wrap) > :is(.title, #help) { margin-top: 10px; }
 #top:has(#loose.wrap) > .title { grid-column: 1; }
 #top:has(#loose.wrap) > #newRoom { grid-column: 2; }
 #top:has(#loose.wrap) > #hiddenRooms { grid-column: 3; }
 #top:has(#loose.wrap) > #fit { grid-column: 4; }
-#top:has(#loose.wrap) > #help { grid-column: -2; }
+#top:has(#loose.wrap) > :is(#deskSettings, #help) { grid-column: -2; justify-self: end; height: 20px; }
+#top:has(#loose.wrap) > #deskSettings { margin-top: 1px; padding: 0 8px; font-size: 12px; }
+#top:has(#loose.wrap) > #help { width: 20px; margin-top: 23px; }
 #outside:has(#loose.wrap) { display: grid; grid-template-columns: subgrid; grid-area: 1 / 1 / 2 / -2; padding: 7px 0 3px; }
 #outside:has(#loose.wrap) #outfix { grid-area: 1 / 5; place-self: start; z-index: 1; }
 #loose.wrap { z-index: 0; grid-area: 1 / 1 / 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 8px; max-height: 96px;
@@ -61,6 +63,15 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
   padding: 2px 12px; cursor: pointer; white-space: nowrap; font-weight: 600; position: relative; user-select: none; touch-action: none; }
 /* 有人當的職位鈕也是那個全域角色本人：按住拖進房間就是移房，跟一般成員的小球一樣 */
 .gchip[data-drag] { cursor: grab; }
+/* 跟著游標的名字；.held 是手指長按拿起來的：放大、彈一下，看得出已經在手上 */
+#memberDrag { position: fixed; z-index: 70; pointer-events: none; padding: 2px 8px; border-radius: 10px; white-space: nowrap;
+  background: var(--accent); color: #0b1220; font-size: 12px; font-weight: 700; }
+#memberDrag.held { padding: 7px 16px; border-radius: 18px; font-size: 16px; box-shadow: 0 6px 20px rgba(0,0,0,.6), 0 0 0 3px rgba(108,182,255,.35); }
+#memberDrag.held, .tool-ball.held, #deskFloat.held { animation: pickup .2s ease-out; }
+.tool-ball.held { scale: 1.25; z-index: 70; }
+#deskFloat.held { filter: drop-shadow(0 6px 14px rgba(0,0,0,.7)) brightness(1.35); }
+.plan-card.held { outline: 2px solid var(--accent); outline-offset: 2px; }
+@keyframes pickup { from { scale: .7; } 70% { scale: 1.3; } }
 /* 拖成員時整頁不選字：拖過的泡泡、視窗文字不會反白，按在已反白的字上也不會變成瀏覽器自己的拖放 */
 body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select: none !important; cursor: grabbing !important; }
 .gchip.on { background: rgba(240,183,47,0.28); }
@@ -127,6 +138,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .hid-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 4px 8px 36px; }
 .menu-pop { width: min(300px, calc(100vw - 16px)); }
 .menu-pop button { display: block; width: 100%; text-align: left; margin: 0 0 4px; }
+.menu-pop button svg { vertical-align: -4px; margin-right: 10px; pointer-events: none; }
 .menu-pop button.on { border-color: var(--accent); }
 .menu-pop button small { display: block; color: var(--dim); font-size: 11px; font-weight: 400; }
 #fit.iconbtn { padding: 2px 8px; font-size: 15px; }
@@ -140,7 +152,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .tidy-row button { font-size: 11px; padding: 1px 8px; }
 .tidy-row .who small.why { color: var(--warn); }
 .tidy-judge { color: var(--text); }
-#stage { position: fixed; top: var(--top-h, 44px); left: 0; right: 0; bottom: 96px; overflow: hidden; touch-action: none; cursor: grab; }
+#stage { position: fixed; top: calc(var(--visible-top, 0px) + var(--top-h, 44px)); left: 0; right: 0; bottom: 96px; overflow: hidden; touch-action: none; cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; width: 2600px; height: 1700px; transform-origin: 0 0; }
 #world svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
@@ -177,7 +189,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .tool-ball .nm { font-size: 10px; color: var(--dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tool-ball.on .orb { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tool-group { position: fixed; z-index: 16; font-size: 10px; color: var(--dim); width: 96px; text-align: right; white-space: nowrap; pointer-events: none; }
-#toolpane { position: fixed; top: var(--top-h, 44px); bottom: 96px; right: 70px; width: min(460px, 42vw); z-index: 18; display: none;
+#toolpane { position: fixed; top: calc(var(--visible-top, 0px) + var(--top-h, 44px)); bottom: 96px; right: 70px; width: min(460px, 42vw); z-index: 18; display: none;
   flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(0,0,0,.45); }
 #toolpane header { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
 #toolpane header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -185,7 +197,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #toolpane .body { flex: 1; overflow: auto; padding: 10px 12px; }
 #toolpane pre { white-space: pre-wrap; font-size: 12px; margin: 0; }
 .seg { display: flex; gap: 6px; margin-bottom: 10px; }
-#quota { position: fixed; left: 8px; top: calc(var(--top-h, 44px) + 10px); width: 150px; max-height: calc(100vh - var(--top-h, 44px) - 96px - 20px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; pointer-events: auto; z-index: 16; display: none; flex-direction: column; gap: 6px; }
+#quota { position: fixed; left: 8px; top: calc(var(--visible-top, 0px) + var(--top-h, 44px) + 10px); width: 150px; max-height: calc(100vh - var(--top-h, 44px) - 96px - 20px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; pointer-events: auto; z-index: 16; display: none; flex-direction: column; gap: 6px; }
 #quota > * { flex-shrink: 0; }   /* 卡片多到超出畫面時整欄捲動，不壓扁卡片 */
 #quota .qh { pointer-events: auto; font-size: 10px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
 #quota .qh b { cursor: pointer; font-weight: 400; }
@@ -358,7 +370,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .bar { flex: 1; height: 5px; background: var(--bg); border-radius: 3px; overflow: hidden; }
 .qcard .bar i { display: block; height: 100%; border-radius: 3px; }
 .qcard .pct { width: 30px; text-align: right; color: var(--text); }
-.qcard .err { color: var(--warn); margin-top: 2px; }
+.qcard .err { color: var(--warn); margin-top: 2px; overflow-wrap: anywhere; }   /* 登入指令沒有空格可以斷 */
 .mebtn { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 100%; text-align: center; padding: 7px 10px;
   background: rgba(20,24,31,0.88); border-radius: 8px; font-size: 12px; }
 .mebtn:hover { border-color: var(--accent); background: rgba(108,182,255,.08); }
@@ -370,16 +382,20 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .run { color: var(--dim); margin-top: 3px; }
 .qcard.hot { border-color: #f47067; }
 #attach { position: fixed; left: 190px; right: 100px; bottom: 98px; display: none; gap: 6px; flex-wrap: wrap; z-index: 21; }
-#attach .chip { display: flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+:is(#attach, .tray) .chip { display: flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
   padding: 3px 6px; font-size: 12px; max-width: 260px; }
-#attach .chip img { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; }
-#attach .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#attach .chip b { cursor: pointer; color: var(--dim); }
+:is(#attach, .tray) .chip img { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; }
+:is(#attach, .tray) .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#attach, .tray) .chip b { cursor: pointer; color: var(--dim); }
+.tray { flex: 0 0 100%; display: none; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow: auto; }
+.wform .wclip { order: -1; }       /* 畫在輸入框左邊；程式裡放在送出後面，Tab 先到送出 */
+.wform .tray { order: -2; }
 #clip { min-width: 52px; }
-#bar.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
+:is(#bar, .win).drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .msg .att { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .msg .att img { max-width: 220px; max-height: 160px; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; display: block; }
 .msg .att a { color: var(--accent); font-size: 12px; }
+.msg .att .savefile { margin-left: 6px; padding: 1px 8px; font-size: 12px; }
 .msg .quoted { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line); font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 .msg .quoted b { color: var(--bad); font-weight: 600; }
 .msg .quoted.found b { color: var(--ok); }
@@ -417,6 +433,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #input { flex: 1; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px; font: inherit; }
 #input:focus { outline: none; border-color: var(--accent); }
+#input[role=textbox] { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; cursor: text; }   /* 安卓 Chrome 換上的輸入框，見 richInput */
+#input[role=textbox]:empty::before { content: attr(placeholder); color: var(--dim); }
+#input[role=textbox][aria-disabled=true] { opacity: .6; }
 #send { min-width: 72px; }
 .bubble { position: absolute; max-width: 240px; padding: 6px 26px 6px 10px; border-radius: 12px; background: var(--panel2);
   border: 1px solid var(--accent); font-size: 12px; cursor: pointer; z-index: 5; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
@@ -448,13 +467,21 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 }
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
-.win .wform { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
+.win .wform { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
 /* 成員對話：輸入框上面那條狀態（正在開視窗、正在回答…），沒事就不佔位 */
 .win .dmbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
 .win .dmbar:empty { display: none; }
 :is(#send, #clip, .wform button):disabled { opacity: .45; cursor: not-allowed; }
 .win .dmbar.bad { color: var(--warn); }
 .win .dmbar button { margin-left: auto; flex: none; }
+/* 還沒收到時的「立刻送」：私訊在狀態列，房間在那則訊息下面；做不到的說明換到下一行 */
+.win .dmbar:has(.nowbtn) { flex-wrap: wrap; }
+.win .dmbar .nowbtn, .queued .nowbtn { min-height: 30px; min-width: 72px; margin: -2px 0; padding: 3px 12px; border-color: var(--accent); color: var(--accent); font-size: 12px; }
+.win .dmbar .nowbtn { margin-left: auto; }
+.win .dmbar .nowbtn.cannot, .queued .nowbtn.cannot { border-color: var(--line); color: var(--dim); }
+.nowwhy { flex-basis: 100%; color: var(--warn); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.queued { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; color: var(--dim); font-size: 12px; }
+.msg.mine .queued { justify-content: flex-end; order: 3; margin-top: 12px; }
 /* 「正在回答…」點開：它這一輪在做什麼，一步一行。有高度上限、自己捲，不會佔滿畫面 */
 .win .dmbar button.dotoggle { margin: -3px 0 -3px -6px; padding: 3px 6px; border-color: transparent; background: transparent; color: inherit; font-size: inherit; }
 .win .dmdo { flex: none; max-height: min(40%, 32vh, 230px); overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
@@ -473,7 +500,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .gchip :is(.dmtalk, .dmred) { position: absolute; left: -4px; pointer-events: none; }
 .gchip .dmred { top: -4px; width: 9px; height: 9px; border-radius: 50%; background: #f47067; border: 1px solid var(--bg); }
 .gchip .dmtalk { bottom: -4px; width: 11px; height: 8px; border-radius: 4px 4px 4px 1px; background: var(--accent); border: 1px solid var(--bg); }
-.win .wform textarea { flex: 1; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
+.win .wform textarea { flex: 1; min-width: 0; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
 .msg { margin: 0 0 8px; word-break: break-word; }
 .msg.sys { white-space: pre-wrap; }
 /* 訊息內文轉過的排版（頁面內的小型 Markdown 轉換器）：行距 1.6、段落與清單項目之間留間距、清單換行懸掛在符號後面 */
@@ -532,11 +559,14 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .pick { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
 .pick div { padding: 6px 9px; cursor: pointer; }
 .pick div:hover, .pick div.on { background: var(--panel2); color: var(--accent); }
-.pop { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; z-index: 40;
+.pop, .typing-pop { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; z-index: 40;
   min-width: 220px; box-shadow: 0 8px 28px rgba(0,0,0,.5); }
 .pop .name { font-weight: 600; }
+.menu-pop.typing-pop { width: auto; min-width: 170px; padding: 6px; overflow: auto; }
+.typing-pop button:last-child { margin: 0; }
 .pop .sub { color: var(--dim); font-size: 12px; margin: 2px 0 8px; }
 .pop .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.pop button.blocked, #roombar button.blocked { color: var(--dim); border-style: dashed; }
 .openacct { display: inline-flex; }
 .openacct > button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .openacct > button.acctarrow { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding: 0 6px; }
@@ -558,9 +588,11 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #suggest div.on, #suggest div:hover { background: var(--panel2); color: var(--accent); }
 #toast { pointer-events: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 108px; background: var(--panel2); border: 1px solid var(--line);
   padding: 6px 12px; border-radius: 8px; z-index: 60; display: none; }
-#linkbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 104px; width: max-content; max-width: min(640px, calc(100vw - 16px));
-  box-sizing: border-box; background: #4a2a12; color: #ffd8a8; border: 1px solid #c77a2e; border-radius: 8px; padding: 6px 12px;
-  z-index: 55; display: none; font-size: 13px; line-height: 1.4; pointer-events: none; }
+/* 斷線提示：最上面一條細的。斷線時 --visible-top 多讓出它的高度，頂列、地圖和對話往下移，不蓋住按鈕 */
+body.linkdown { --visible-top: var(--link-h, 0px); }
+#linkbar { position: fixed; left: 0; right: 0; top: calc(var(--visible-top, 0px) - var(--link-h, 0px)); box-sizing: border-box;
+  background: #4a2a12; color: #ffd8a8; border-bottom: 1px solid #c77a2e; padding: 2px 8px; text-align: center;
+  z-index: 1001; display: none; font-size: 12px; line-height: 1.4; pointer-events: none; }
 #linkbar.on { display: block; }
 #pullhint { position: fixed; left: 50%; top: 0; z-index: 60; transform: translate(-50%, -60px); opacity: 0; pointer-events: none;
   padding: 6px 14px; border-radius: 16px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; }
@@ -569,6 +601,19 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #updatebar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--visible-top, 0px) + var(--top-h, 44px) + 8px); z-index: 61; display: none;
   max-width: calc(100vw - 16px); border-color: var(--accent); color: var(--accent); background: var(--panel); box-shadow: 0 2px 10px rgba(0,0,0,0.5); }
 #updatebar.on { display: block; }
+/* 電腦傳來的文字：浮在對話和面板上面，停在輸入區上方，不搶焦點、不蓋輸入框 */
+#handoff { position: fixed; left: 50%; transform: translateX(-50%); bottom: 150px; z-index: 58; width: min(420px, calc(100vw - 16px)); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; }
+#handoff:empty { display: none; }
+.handcard { background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; box-shadow: 0 8px 28px rgba(0,0,0,.5); }
+.handcard b { font-size: 14px; }
+.handcard small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
+.handcard .txt { margin: 8px 0; padding: 7px 9px; max-height: 96px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: 13px; }
+.handcard .txt.masked { color: var(--dim); letter-spacing: 2px; user-select: none; }
+.handcard .acts { display: flex; gap: 6px; }
+.handcard .acts button { min-height: 40px; flex: 1; }
+.handcard .acts button[data-handcopy] { flex: 2; background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
 #roomSettings { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
 :is(.mobilePanel, #mobileRooms) .line { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 :is(.mobilePanel, #mobileRooms) .line > span { flex: 1; min-width: 0; }
@@ -584,19 +629,22 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .mobile { display: none; }
 @media (max-width: 700px), (max-height: 32rem) and (pointer: coarse) {
   :root {
-    --visible-h: var(--mobile-viewport-height, 100dvh);
-    --visible-top: max(0px, 100dvh - var(--mobile-keyboard-inset, 0px) - var(--visible-h));
+    --vv-h: var(--mobile-viewport-height, 100dvh);
+    --visible-h: var(--vv-h);
+    --visible-top: max(0px, 100dvh - var(--mobile-keyboard-inset, 0px) - var(--vv-h));
     /* 選好的附件排在輸入列上面，也算輸入區：對話、狀態列、地圖、浮出來的東西都停在附件上面，不會被蓋住 */
     --above-dock: calc(var(--mobile-keyboard-inset, 0px) + var(--mobile-dock-height, 96px));
     --above-bar: calc(var(--above-dock) + var(--mobile-attach-height, 0px));
   }
+  body.linkdown { --visible-h: calc(var(--vv-h) - var(--link-h, 0px));
+    --visible-top: calc(max(0px, 100dvh - var(--mobile-keyboard-inset, 0px) - var(--vv-h)) + var(--link-h, 0px)); }
   .mobile { display: block; }
   .deskonly { display: none !important; }
   #stage, #help, #top .title, .win .rz, .win .wform { display: none !important; }
-  #stage, #deskFloat, .gchip, .tool-ball { -webkit-touch-callout: none; }
+  #stage, #deskFloat, [data-grab] { -webkit-touch-callout: none; }
   #stage .dot-label, #deskFloat .dot-label { pointer-events: auto; }
   #stage[data-holding=room] [data-room].moving polygon { stroke: var(--accent); stroke-width: 3; }
-  #memberDrag { transform: translateY(-48px); }
+  #memberDrag { translate: 0 -48px; }
   .bubble.fixed { max-width: calc(50vw - 22px); }
   body:has(#stage[data-holding]) .bubble.fixed { visibility: hidden; }
   #roombar { left: 8px !important; right: 8px; top: auto !important; bottom: calc(var(--above-bar) + 6px);
@@ -615,7 +663,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .tool-col .tool-ball { width: 72px; touch-action: pan-y; }
   .tool-col .orb { touch-action: none; }
   .tool-col .tool-ball .nm { font-size: 12px; }
-  #roombar button, .pop button, .acctmenu button, .split-arrow, .acctarrow { min-height: 40px; min-width: 40px; }
+  #roombar button, .pop button, .typing-pop button, .acctmenu button, .split-arrow, .acctarrow { min-height: 40px; min-width: 40px; }
   /* 看板卡片上的小按鈕（房間標籤、開始做、狀態、截止日）照電腦的大小畫，不撐成 40px；
      手指好按靠一圈看不見的感應區（::after 往外擴到約 40px），按鈕本身不變胖 */
   :is(.pop, .dialog) .plan-card button { min-height: 0; min-width: 0; position: relative; }
@@ -637,7 +685,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win header .wtools:not(:empty) { display: flex; order: 2; width: 100%; overflow-x: auto; gap: 6px; }
   .win header .wtools button { flex: none; }
   .win header .wtools button .nm { display: inline; }
-  .plan-cols .ptitle { touch-action: none; cursor: grab; }
+  .plan-cols .ptitle { touch-action: pan-y; cursor: grab; }   /* 長按才拿起來，直接滑過標題照樣捲動 */
   .plan-cols .ptitle::before { content: "⠿ "; color: var(--dim); }
   #top { top: var(--visible-top); display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr .8fr;
     gap: 5px; padding: 6px 8px; background: var(--panel); }
@@ -697,6 +745,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
     left: 0; right: 0; overflow: auto; overscroll-behavior: contain; }
   #mobileRooms { padding: 0 12px; }
   #mobileRooms > p { color: var(--dim); line-height: 1.7; }
+  #mobileRooms > h4 { margin: 20px 0 0; font-size: 15px; }
   .chatRow { display: block; width: 100%; padding: 13px 4px; background: none; border: none; border-bottom: 1px solid var(--line);
     border-radius: 0; text-align: left; }
   .chatRow:active { background: var(--panel2); }
@@ -728,11 +777,20 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .msg { margin-bottom: 14px; }
   .win .msg .meta { margin-bottom: 3px; font-size: 12px; }
   /* 名字要讓手指點得到：行距拉開（上下用負邊距收回），外圍加看不見的感應區；只接 click，捲動和長按照舊 */
-  .win .msg .meta:has(.mname) { line-height: 32px; margin: -7px 0 -4px; }
-  .win .msg .meta .mname { position: relative; }
+  .win .msg .meta:has(.mname, .copymsg) { line-height: 32px; margin: -7px 0 -4px; }
+  .win .msg .meta .mname { position: relative; z-index: 1; }   /* 標題列換行時，感應區重疊的地方算名字的，不算複製鈕的 */
   .win .msg .meta .mname::after { content: ""; position: absolute; inset: -8px -5px; }
   .win .msg .meta b.mname::after { inset: -14px -8px -8px; }
+  /* 複製鈕跟在標題列最後，只看得到小圖示，感應區 44px 高；左邊留寬，不跟名字的感應區重疊 */
+  .win .msg .copymsg { display: inline-block; position: relative; margin-left: 14px; padding: 0 6px; border: 0; background: none; color: var(--dim);
+    line-height: 0; vertical-align: middle; touch-action: manipulation; }
+  .win .msg .copymsg svg { width: 18px; height: 18px; }
+  .win .msg .copymsg::after { content: ""; position: absolute; inset: -14px -8px; }
   .win .msg .body { overflow-wrap: anywhere; }
+  button { user-select: none; -webkit-user-select: none; }   /* 長按按鈕不會選到上面的字 */
+  /* 選字：一開始選在哪一則，其他地方就都不能選，拉把手不會帶到標題列、別則或頁面別處（picking、picked 由 selectionchange 掛上） */
+  body.picking, body.picking * { user-select: none; -webkit-user-select: none; }
+  body.picking .picked, body.picking .picked *, body.picking :is(input, textarea) { user-select: text; -webkit-user-select: text; }
   .win .msg .body.md { font-size: 16.5px; }
   .win .dmbar { font-size: 14px; min-height: 38px; }
   .win .dmbar button.dotoggle { min-height: 38px; }
@@ -741,6 +799,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
   .win .notes button { min-height: 30px; }
+  .win .dmbar .nowbtn, .queued .nowbtn { min-height: 44px; min-width: 88px; font-size: 14px; }
   /* 收件人置中，兩側按鈕共用尺寸。輸入多行時兩顆都對齊底邊。 */
   #bar { height: auto; bottom: var(--mobile-keyboard-inset, 0px); display: grid; grid-template-columns: 46px minmax(0, 1fr) 46px;
     grid-template-areas: "target target target" "clip input send"; gap: 5px 6px; padding: 5px 8px 8px; align-items: end; }
@@ -771,7 +830,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
     max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 8px)); }
   #attach .chip { flex: none; }
   #suggest div { padding: 9px 10px; overflow-wrap: anywhere; }
-  #linkbar { bottom: calc(var(--above-bar) + 6px); font-size: 12px; padding: 5px 10px; }
+  #handoff { bottom: calc(var(--above-bar) + 8px); max-height: calc(var(--visible-h) * .5); }
+  body:has(.layer, .pop) #handoff { bottom: calc(var(--mobile-keyboard-inset, 0px) + 8px); }   /* 開著面板時沒有輸入區 */
+  body:has(#toComputerText) #handoff { display: none; }   /* 正要傳去電腦：鍵盤升起時會疊在傳送鈕上，關掉面板再出現 */
   #toast { top: calc(var(--visible-top) + 6px); bottom: auto; max-width: calc(100vw - 16px); overflow: hidden;
     max-height: max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 12px); }
   /* 有自己編輯欄的面板獨佔可見區，避免兩個輸入框同時出現。 */
@@ -863,10 +924,12 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   <textarea id="input" placeholder="輸入訊息（@名字 可以找任何房間的人；Enter 送出，Shift+Enter 換行；截圖直接貼上）"></textarea>
   <button id="send">送出</button>
   <input type="file" id="filepick" multiple style="display:none">
+  <input type="file" id="photopick" accept="image/*" multiple style="display:none">
 </div>
 <div id="suggest"></div>
 <div id="attach"></div>
 <div id="linkbar" role="alert"></div>
+<div id="handoff" aria-live="polite"></div>
 <div id="toast"></div>
 <div id="pullhint" aria-hidden="true"></div>
 <button id="updatebar" type="button">有新版本，點這裡更新</button>
@@ -881,6 +944,14 @@ const W = 150, D = 150, H = 100, COS = 0.866, SIN = 0.5;          // 立方體�
 const SIDES = [[W * COS, W * SIN], [-W * COS, -W * SIN], [-D * COS, D * SIN], [D * COS, -D * SIN], [0, -H], [0, H]];
 const SNAP = 60;
 const apk = window.roomsAndroid;          // 安卓 App 殼放進來的介面（沒有就是瀏覽器）
+// 網頁一律是核心最新的，手機裡的 App 可能比較舊：原生功能從介面第幾版開始有，記在這裡。
+// 舊 App 沒有的就不顯示那個入口。App 那邊的版本在 RoomsPlugin.VERSION，加新功能時兩邊一起加。
+const APK_SINCE = { settings: 1, copy: 1, language: 1, clipboard: 2 };
+const apkCan = name => !!apk && (apk.version || 1) >= APK_SINCE[name];
+const apkCall = async (name, args) => {
+  if (!apkCan(name)) throw new Error("這一版 App 沒有這個功能");
+  return Capacitor.Plugins.Rooms[name](args);
+};
 const appAsleep = () => apk && document.hidden;
 const store = {
   get(k, d) {
@@ -1002,9 +1073,9 @@ function holdMap(p, e) {
   const { room, member } = mapItem(n);
   if ((!room && n.closest("[data-room]")) || (!member && n.closest(".dot"))) return;
   p.held = true;
+  pickUp(p.id, member ? "拖到別房移動，拖到 ★ 換主持，空白處出房" : room ? "拖動搬房，靠近另一間可接在一起" : "拖動框選房間");
   const stage = $("stage");
   stage.dataset.holding = member ? "member" : room ? "room" : "select";
-  toast(member ? "拖到別房移動，拖到 ★ 換主持，空白處出房" : room ? "拖動搬房，靠近另一間可接在一起" : "拖動框選房間");
   p.cancel = member ? startDotDrag(e, member, room) : room ? startRoomDrag(e, room) : startMarquee(e);
 }
 let blankTyping = false;   // 手機：這一下點空白要叫出鍵盤（focus 要在沒被取消的 click 裡做才叫得出來）
@@ -1055,9 +1126,9 @@ function setupView() {
     if (!bg || (e.button !== 0 && e.button !== 1)) return;
     if (e.button === 0 && (e.ctrlKey || e.metaKey)) return startMarquee(e);          // Ctrl＋拖：框選房間
     e.preventDefault();              // 不然瀏覽器把這一拖當成選字，經過的泡泡、視窗文字會被反白（搬房間、拖點、框選本來就有擋）
-    pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, target: touch && mapTarget(e) };
+    pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, id: e.pointerId, target: touch && mapTarget(e) };
     const p = pts[e.pointerId];
-    if (touch) p.timer = setTimeout(() => holdMap(p, e), 450);
+    if (touch) p.timer = setTimeout(() => holdMap(p, e), HOLD.ms);
     if (touch && ids().length > 1) {
       stage.classList.add("panning");
       for (const p of Object.values(pts)) { endHold(p, true); p.held = true; }
@@ -1068,7 +1139,7 @@ function setupView() {
     const p = pts[e.pointerId]; if (!p) return;
     if (p.cancel) return;   // 長按之後由原本的搬房、搬人或框選處理
     p.x = e.clientX; p.y = e.clientY;
-    if (!p.held) { if (Math.hypot(p.x - p.sx, p.y - p.sy) < (p.target ? 9 : 5)) return; p.held = true; stage.classList.add("panning"); }  // 還算是點一下
+    if (!p.held) { if (Math.hypot(p.x - p.sx, p.y - p.sy) < (p.target ? HOLD.slop : 5)) return; p.held = true; stage.classList.add("panning"); }  // 還算是點一下
     const k = ids();
     if (k.length >= 2) {
       const a = pts[k[0]], b = pts[k[1]];
@@ -1096,29 +1167,59 @@ function setupView() {
 // ── 跟核心講話 ───────────────────────────────────
 // 只沿用同一個入口、身分和總覽。舊核心沒有 ETag 時比對完整本文。
 let overviewCache, paintedOverview, paintedKey;
-// 連不到核心（網路錯誤或逾時；收到任何 HTTP 回應都算連得到）：顯示固定提示，連上後自動消失並重抓。
-const link = { down: false, probe: null };
-const LINK_TIMEOUT = 10000, LINK_RETRY = 5000;
-function linkText(host = location.hostname) {
-  return ["127.0.0.1", "localhost", "[::1]"].includes(host)
+// 跟核心斷線（網路錯誤或逾時、中間的轉送回 502/503/504、事件串流斷掉）：最上面出現一條細提示，重試的間隔逐次拉長。
+// 連上後提示消失、重抓總覽和開著的對話。不重新載入頁面，打到一半的字不會動到。
+const link = { down: false, since: 0, tries: 0, stuck: false, gateway: false, probing: false, probe: null, long: null, restream: () => {} };
+const LINK_TIMEOUT = 10000, LINK_LONG = 20000, LINK_RETRY = [1000, 2000, 3000, 5000, 8000, 15000];
+const retryIn = n => LINK_RETRY[Math.min(n, LINK_RETRY.length - 1)];
+const LINK_LOST = "連線中斷，重新連線中…";
+// 轉送自己回的錯誤頁：電腦連得到、核心沒回（tailscale serve 在核心重啟時回 502）。核心自己的錯誤都是 JSON
+const gatewayDown = resp => [502, 503, 504].includes(resp.status) && !resp.headers.get("Content-Type")?.includes("json");
+// 一直連不回來時的可能原因
+function linkText(host = location.hostname, gateway = false) {
+  return gateway || ["127.0.0.1", "localhost", "[::1]"].includes(host)
     ? "連不到房間核心：核心可能沒在跑"
     : "連不到房間的電腦：手機的 Tailscale 可能沒開，或電腦關機、斷網";
 }
-function setLink(up) {
-  if (up === !link.down) return;
-  link.down = !up;
-  const bar = $("linkbar");
-  if (bar) { bar.textContent = up ? "" : linkText(); bar.classList.toggle("on", !up); }
-  clearInterval(link.probe); link.probe = null;
-  if (up) { overviewCache = undefined; refresh(); return; }   // 總覽與開著的對話紀錄由 refresh 補抓
-  link.probe = setInterval(probeLink, LINK_RETRY);
+function paintLink() {
+  const bar = $("linkbar"); if (!bar) return;
+  const text = !link.down ? "" : link.stuck ? linkText(location.hostname, link.gateway) : LINK_LOST;
+  if (bar.textContent !== text) bar.textContent = text;           // role=alert：字沒變就不重寫，報讀器才不會一直唸
+  bar.classList.toggle("on", link.down);
+  document.body.classList.toggle("linkdown", link.down);
+}
+function setLink(up, gateway = false) {
+  if (!up) {
+    link.gateway = gateway;
+    if (!link.down) {
+      Object.assign(link, { down: true, since: Date.now(), tries: 0, stuck: false });
+      link.probe = setTimeout(probeLink, retryIn(0));
+      link.long = setTimeout(() => { link.stuck = true; paintLink(); }, LINK_LONG);
+    }
+    return paintLink();
+  }
+  if (!link.down) return;
+  link.down = false;
+  clearTimeout(link.probe); clearTimeout(link.long);
+  paintLink();
+  // 不到一秒就回來的不補做任何事：只有某一支請求一直失敗時，「連回來→補抓→又失敗」會接成停不下來的迴圈
+  if (Date.now() - link.since < retryIn(0)) return;
+  link.restream();                                                 // 事件串流可能是死的還沒發現，重接
+  overviewCache = undefined; refresh();                            // 總覽、開著的對話和私訊由 refresh 補抓
+  dmPresence(true);                                                // 核心重啟會忘掉誰開著對話框，馬上重報
 }
 async function probeLink() {
-  if (!link.down || appAsleep()) return;
+  if (!link.down || link.probing || appAsleep()) return;          // App 在背景：回到前景時再試
+  link.probing = true;
+  clearTimeout(link.probe);
   try {
-    await fetch("/api/overview", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
-    setLink(true);
-  } catch { /* 還連不到，下一輪再試 */ }
+    const resp = await fetch("/api/overview", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
+    if (gatewayDown(resp)) link.gateway = true; else setLink(true);
+  } catch { link.gateway = false; }
+  link.probing = false;
+  if (!link.down) return;
+  paintLink();
+  link.probe = setTimeout(probeLink, retryIn(++link.tries));
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && link.down) probeLink(); });
 addEventListener("online", () => { if (link.down) probeLink(); });
@@ -1126,7 +1227,7 @@ addEventListener("online", () => { if (link.down) probeLink(); });
 // 每個請求都帶，新加的發文入口不用各自記得；記在使用者的訊息上，成員看了知道他在不在電腦前。
 const sentFrom = () => mobileLayout() || apk || (standalone() && matchMedia("(pointer: coarse)").matches) ? "phone" : "desktop";
 const bearerHeaders = (key = store.get("key", "")) => key ? { Authorization: "Bearer " + key } : {};
-async function api(method, path, params = {}) {
+async function api(method, path, params = {}, opts = {}) {
   const key = store.get("key", "");
   const headers = { "Content-Type": "application/json", "X-Rooms-Sent-From": sentFrom(), ...bearerHeaders(key) };
   let url = path, body;
@@ -1138,13 +1239,14 @@ async function api(method, path, params = {}) {
   const cached = overview && overviewCache?.url === url && overviewCache.key === key && overviewCache.value === S.ov ? overviewCache : null;
   if (cached?.tag) headers["If-None-Match"] = cached.tag;
   let resp;
-  try { resp = await fetch(url, { method, headers, body, cache: overview ? "no-store" : "default",
+  try { resp = await fetch(url, { ...opts, method, headers, body, cache: overview ? "no-store" : "default",
     signal: method === "GET" ? AbortSignal.timeout(LINK_TIMEOUT) : undefined }); }
   catch (e) { setLink(false); throw new Error("連不到核心"); }
+  if (gatewayDown(resp)) { setLink(false, true); throw new Error("連不到核心"); }
   setLink(true);
   if (resp.status === 401) {
     if (!(await askKey(!!key))) throw new Error("沒有鑰匙，連不進這個入口");
-    return api(method, path, params);
+    return api(method, path, params, opts);
   }
   if (resp.status === 304 && cached) return S.ov;
   const tag = overview && resp.headers.get("ETag");
@@ -1161,7 +1263,7 @@ async function api(method, path, params = {}) {
 // 新的那層搶走焦點、蓋住剛貼好鑰匙的那層，按「記住」按到的是空的那層。
 let keyAsking = null;
 function askKey(wrong) {
-  if (apk) { Capacitor.Plugins.Rooms.settings({ connection: true, denied: true }); return false; }
+  if (apk) { apkCall("settings", { connection: true, denied: true }); return false; }
   if (keyAsking) return keyAsking;
   keyAsking = dialog({ title: "這個入口要鑰匙", input: "鑰匙", ok: "記住",
     text: (wrong ? "這把鑰匙不對，再貼一次。" : "") + "從網路連進來要帶鑰匙（room key 發的那一串）。" })
@@ -1172,6 +1274,7 @@ function askKey(wrong) {
 // ── 小工具 ───────────────────────────────────────
 const $ = id => document.getElementById(id);
 const topH = () => $("top").offsetHeight;
+const underTop = () => topH() + $("linkbar").offsetHeight;      // 頂列的下緣：斷線提示出現時整條往下推
 const GATE = { off: "關", observe: "觀察", enforce: "開" };   // 授權判官的房間模式
 const el = (tag, attrs = {}, ...kids) => {
   const svg = ["svg", "g", "path", "circle", "text", "rect", "polygon", "line", "ellipse", "title", "defs", "radialGradient",
@@ -1189,6 +1292,28 @@ const iso = (x, y, z) => [(x - y) * COS + D * COS, (x + y) * SIN - z + H];
 const pts = list => list.map(p => iso(...p).join(",")).join(" ");
 function toast(text) { const t = $("toast"); t.textContent = text; t.style.display = "block"; clearTimeout(t._h);
   t._h = setTimeout(() => t.style.display = "none", 2600); }
+// 寫進剪貼簿，回有沒有成功。要在點按的當下呼叫：瀏覽器只准使用者剛按過的時候寫。
+// 安卓 App 走原生（WebView 不給網頁的剪貼簿權限，原生還能標成機密，系統的複製預覽就不顯示內容）；
+// 瀏覽器用 navigator.clipboard，http 入口沒有它、或它不准時，退回選取文字再複製的老方法。
+async function copyText(text, secret) {
+  if (apkCan("copy")) {
+    try { await apkCall("copy", { text, secret: !!secret }); return true; } catch (e) { /* 往下試 */ }
+  }
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 往下試 */ }
+  }
+  const focused = document.activeElement;
+  const box = el("textarea", { readonly: "", "aria-hidden": "true", style: "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;font-size:16px" });
+  box.value = text;
+  document.body.append(box);
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { /* 當成沒成功 */ }
+  box.remove();
+  focused?.focus?.({ preventScroll: true });
+  return ok;
+}
 const agents = () => S.ov ? S.ov.agents : [];
 let indexedAgents, sessionIndex;
 function agentBy(sid) {
@@ -1209,6 +1334,8 @@ function roomOf(id) {
   const a = dmAgent(id);
   return a && { room_id: id, name: `跟 ${a.name} 對話`, dm: a.session, members: [], recent: [], lit_kinds: {} };
 }
+const dmGone = {};                          // 這一頁剛離開、核心還沒反映的對話：session -> { seen, told（核心收到了沒） }
+const dmTalking = a => !!a?.dm?.open && !dmGone[a.session];      // 私訊標記畫不畫：照核心的狀態，剛離開的這一頁先不畫
 const dmUnread = a => !!a?.dm?.unread;      // 核心記的：任何一台裝置看過就算看過
 const globals = () => S.ov ? Object.entries(S.ov.globals || {}).map(([sid, g]) => ({ sid, ...g, name: nameOf(sid) })) : [];
 const callOf = g => g.alias || g.name;
@@ -1351,6 +1478,52 @@ function togglePage(page) {
   $("mobileRooms").scrollTop = 0;
 }
 for (const id of ["mobileNotes", "mobileHelp"]) $(id).onclick = () => togglePage(id);
+// 手機「？」那一頁：一段一個主題，短句寫怎麼操作。電腦版的同一批內容在 TOUR_TOPICS。
+function mobileHelp() {
+  return [
+    ["rooms", "房間", [
+      "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
+      "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
+      "地圖上有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。",
+      "拖人、職位鈕、房間、看板卡片，要按住 0.6 秒拿起來再拖；直接滑是捲動或平移。",
+      "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
+      "@ 名單先列這間房的人，再來是維修、常駐，分隔線下面是其他房的人。",
+      "點個人，再到待辦裡看記事本和看板。"]],
+    ["dm", "私訊", [
+      "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
+      "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「對話」。背景成員和遠端成員不用開視窗。",
+      "開著對話框時，地圖上它的左上角有小泡泡。它回了你還沒看，是小紅點。",
+      "{0}和維修、常駐也會主動私訊你。".replace("{0}", OWNER()),
+      "上面顯示「正在回答…」或「正在做…」時，點一下看它這一輪的每一步（要本機小幫手開著）。",
+      "它還沒收到時按「立刻送」。房間訊息在那則下面也有這顆。顯示「不能立刻送」的，點開看原因。",
+      "你在成員自己的視窗打的話和它的回答，也會出現在對話框。"]],
+    ["message", "訊息", [
+      "你發的訊息會標「手機」或「電腦」，成員看得到。你在手機上時，電腦上的事它會先自己做。",
+      "成員轉述你的話時，下面標「✓ 原話查到」或「✗ 查無」。",
+      "附件按「下載」，存下來是原本的檔名。圖片點開後兩指放大、拖曳移動，點兩下切換放大。",
+      "待處理提醒超過三條會收成一行，點開看清單。"]],
+    ["pass", "傳東西", [
+      "安卓 App 開著「常駐連線」時，電腦上複製的文字會直接進手機的剪貼簿，長按就能貼上。不要的話到「設定」關「剪貼簿同步」，電腦和手機各有一個開關。",
+      "安卓 App 反過來：手機複製後，拉下通知，按狀態通知上的「傳到電腦」；或在別的 App 選「分享」→「傳到電腦」。",
+      "傳到手機：請維修或常駐傳給你，畫面跳出卡片，按「複製」。複製一次或 10 分鐘後消失。",
+      "傳到電腦：點左上「個人」→「傳到電腦」，貼上文字按「傳送」，到電腦直接貼上。電腦要開著本機小幫手。",
+      "在瀏覽器裡按「設定」→「這台的鑰匙」→「複製」，貼到另一個 App 就能登入。"]],
+    ["notify", "通知與 App", [
+      "瀏覽器：點左上「個人」→「App」，可以加到主畫面、開通知。",
+      "安卓 App：「設定」→「連線與通知」，開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」。",
+      "通知要快就開「螢幕關掉時保持喚醒」（比較耗電），並按「電池設定」改成「不受限制」。改網址或鑰匙按「修改連線」。",
+      "有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時會通知。主人在裡面 @ 別人的那則不通知。"]],
+    ["member", "成員", [
+      "點成員開「等這一輪做完再收」，房間訊息就不在它做事途中插進去。",
+      "請{0}把成員開在獨立副本，它改的檔案不跟別人混，做完由{0}合回來。".replaceAll("{0}", OWNER())]],
+    ["settings", "設定", [
+      "「語言 Language」切換中文、English，所有裝置一起換。",
+      "「成員上下文」設定怎麼算、用到幾 % 提醒換人。",
+      "「長按拿起時震動」預設關，只存在這支手機，iPhone 不支援。",
+      "要更新畫面：在頁面最上面往下拉，或按「設定」裡的「重新載入」。出現「有新版本」就點它。",
+      "連不上電腦時，最上面出現「連線中斷，重新連線中…」，連上後自己補上，打到一半的字還在。一直連不上就看 Tailscale 和電腦有沒有開。"]],
+  ];
+}
 function drawChats() {
   if (!S.ov) return;
   toggleLayer("page", !!mobilePage, () => togglePage(mobilePage));
@@ -1360,13 +1533,8 @@ function drawChats() {
   $("mobileNotes").textContent = "提醒" + (count ? " " + count : "");
   for (const id of ["mobileNotes", "mobileHelp"]) $(id).setAttribute("aria-pressed", String(mobilePage === id));
   if (mobilePage === "mobileHelp") {
-    box.replaceChildren(el("h3", { text: "手機操作" }), ...[
-      "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
-      "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
-      "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
-      "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
-      "點個人，再到待辦裡看記事本和看板。"
-    ].map(text => el("p", { text })));
+    box.replaceChildren(el("h3", { text: "手機操作" }), ...mobileHelp().flatMap(([id, title, lines]) =>
+      [el("h4", { "data-help": id, text: title }), ...lines.map(text => el("p", { text }))]));
     return;
   }
   const notes = mobilePage === "mobileNotes";
@@ -1422,18 +1590,7 @@ async function mobileFolder(roomId) {
     for (const f of files.reverse()) {
       const a = el("a", { href: fileUrl(f), download: f.name, text: f.name },
         el("small", { text: [f.by_name, when(f.at), Math.ceil(f.size / 1024) + " KB"].filter(Boolean).join("　") }));
-      if (store.get("key", "")) a.onclick = async e => {
-        e.preventDefault();
-        status.textContent = "下載中…" + f.name;
-        try {
-          const resp = await fetch(fileUrl(f), { headers: bearerHeaders() });
-          if (!resp.ok) throw new Error("HTTP " + resp.status);
-          const url = URL.createObjectURL(await resp.blob());
-          el("a", { href: url, download: f.name }).click();
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-          status.textContent = files.length + " 個檔案";
-        } catch (err) { status.textContent = "下載失敗：" + err.message; }
-      };
+      a.onclick = e => { e.preventDefault(); saveFile(f, text => { status.textContent = text; }); };
       box.append(a);
     }
   } catch (e) { status.textContent = e.message; }
@@ -1531,7 +1688,8 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   // 頂面：點它選房間
   const top = el("polygon", { "data-roof": r.room_id, points: pts([[0,0,H],[W,0,H],[W,D,H],[0,D,H]]), fill: look ? look.color : sel ? "rgba(108,182,255,0.16)" : "rgba(108,182,255,0.06)",
     "fill-opacity": look ? 0.1 : null, stroke: line, "stroke-width": sel || look ? 2 : 1, "stroke-dasharray": dash, style: look ? "cursor:move" : "cursor:pointer" });
-  top.addEventListener("pointerdown", grab);
+  const tapRoom = look ? null : () => selectRoom(r.room_id);
+  grabbable(top, grab, tapRoom);
   g.append(top);
   // 成員的點
   const others = r.members.filter(m => m.session !== r.owner && !m.off);
@@ -1560,7 +1718,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   const [lx, ly] = iso(0, 0, H);
   const flags = [r.paused ? "暫停中" : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
   const label = el("text", { x: lx, y: ly - 26, class: "room-label", "text-anchor": "middle", text: `${r.name}` });
-  label.addEventListener("pointerdown", grab);
+  grabbable(label, grab, tapRoom);
   g.append(label);
   g.append(el("text", { x: lx, y: ly - 11, class: "room-sub", "text-anchor": "middle",
     text: `${r.room_id}・${OWNER()} ${r.owner_name}${flags ? "・" + flags : ""}`, fill: r.paused ? "var(--warn)" : null }));
@@ -1599,7 +1757,7 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
   dot.append(el("text", { x, y: y + (isOwner ? 22 : 18), class: "dot-label", "text-anchor": "middle", text: m.name }));
   const chat = agentBy(m.session);
-  if (chat?.dm?.open) {                        // 使用者正開著跟它的對話框：左上角一個小泡泡，只表示在聊，不露內容
+  if (dmTalking(chat)) {                       // 使用者正開著跟它的對話框：左上角一個小泡泡，只表示在聊，不露內容
     const bx = x - r - 12, by = y - lift - r - 9;
     dot.append(el("g", { class: "dmark", "data-dm-mark": m.session, transform: `translate(${bx},${by})` },
       el("path", { d: "M3 0h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8l-4 3.5V10H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3z",
@@ -1618,7 +1776,7 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
     b.addEventListener("pointerdown", e => { e.stopPropagation(); accPanel(m); });
     dot.append(b);
   }
-  dot.addEventListener("pointerdown", e => startDotDrag(e, m, room));
+  grabbable(dot, e => startDotDrag(e, m, room), (x, y) => dotMenu(m, room, x, y));
   g.append(dot);
 }
 // 全域職位的專屬管道不畫在地圖上；點職位鈕（進入跟它講話的模式）時浮出一間虛線框的房，顏色跟那顆鈕一樣，
@@ -1787,7 +1945,10 @@ function floatSpot(near, size = 1) {
 function dragFloat(e, box, kind) {
   e.preventDefault(); e.stopPropagation();
   const sx = e.clientX, sy = e.clientY, x0 = S.floatAt.x, y0 = S.floatAt.y;
+  if (!box.isConnected) box = $("deskFloat");          // 按住的時候重畫過
+  if (!box) return;
   S.dragging = true;
+  if (inHand(e)) box.classList.add("held");
   const move = ev => {
     if (ev.pointerId !== e.pointerId) return;
     S.floatAt.x = Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80));
@@ -1798,7 +1959,7 @@ function dragFloat(e, box, kind) {
   const up = ev => {
     if (ev.pointerId !== e.pointerId) return;
     removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
-    S.dragging = false;
+    S.dragging = false; box.classList.remove("held");
     const moved = S.floatAt.x !== x0 || S.floatAt.y !== y0;
     if (S.dirty) render();
     if (!S.floatAt || !moved) return;
@@ -1843,7 +2004,7 @@ function drawOutside() {
       document.createTextNode(gl ? nameOf(gl.sid) : "未指定"), el("small", { text: title }),     // 大字是誰、小字是職位
       n ? el("span", { class: "n", text: String(n) }) : null, gl ? accBadge({ session: gl.sid, name: callOf(gl) }) : null,
       // 地圖上沒有它的點，私訊標記掛在職位鈕上：意思跟成員點上的一樣
-      gl && agentBy(gl.sid)?.dm?.open ? el("span", { class: "dmtalk", "data-dm-mark": gl.sid }) : null,
+      gl && dmTalking(agentBy(gl.sid)) ? el("span", { class: "dmtalk", "data-dm-mark": gl.sid }) : null,
       gl && dmUnread(agentBy(gl.sid)) ? el("span", { class: "dmred", "data-dm-unread": gl.sid }) : null);
     chip.addEventListener("click", () => {
       if (mobileLayout()) {
@@ -1855,23 +2016,19 @@ function drawOutside() {
       // 第一次用這個職位時，先建立專屬管道讓虛線房也能浮出。
       if (S.mode && gl && !desk) deskRoom(gl.sid).then(refresh).catch(e => toast(e.message));
     });
-    if (mobileLayout()) chip.addEventListener("contextmenu", e => e.preventDefault());
     if (gl) {
       const me = agentBy(gl.sid) || { session: gl.sid, name: nameOf(gl.sid) };
       chip.dataset.drag = "1";
-      chip.addEventListener("pointerdown", e => {
-        if (e.button !== 0) return;
-        startDotDrag(e, { ...me, name: nameOf(gl.sid) }, S.ov.rooms.find(r => r.room_id === me.room_id) || null,
-          { tap: () => {}, dragged: () => { S.draggedRole = key; } });
-      });
+      grabbable(chip, e => e.button === 0 && startDotDrag(e, { ...me, name: nameOf(gl.sid) }, S.ov.rooms.find(r => r.room_id === me.room_id) || null,
+        { home: "#top", tap: () => {}, dragged: () => { S.draggedRole = key; } }), null, "拖到別房移動，空白處出房，放回上面就取消");
     }
     box.append(chip);
     // 泡泡放在職位鈕底下；點開這顆鈕時那裡是職位選單那排按鈕，泡泡改放到按鈕底下，不壓在一起
     if (desk && (!mobileLayout() || document.body.classList.contains("mobileMap"))) requestAnimationFrame(() => { const b = chip.getBoundingClientRect(), bar = $("roombar");
       const below = S.mode === key && bar.style.display !== "none" ? Math.max(b.bottom, bar.getBoundingClientRect().bottom) : b.bottom;
       if (!chip.isConnected) return;
-      if (mobileLayout()) drawBubble(document.body, desk, 74 + ROLE_KINDS.indexOf(kind) * innerWidth / 2, topH() + 56, true);
-      else drawBubble(document.body, desk, b.left + 60, Math.max(topH(), below) + 62, true); });   // 泡泡的數字徽章往上凸，跟按鈕再隔開一點
+      if (mobileLayout()) drawBubble(document.body, desk, 74 + ROLE_KINDS.indexOf(kind) * innerWidth / 2, underTop() + 56, true);
+      else drawBubble(document.body, desk, b.left + 60, Math.max(underTop(), below) + 62, true); });   // 泡泡的數字徽章往上凸，跟按鈕再隔開一點
   }
   const loose = agents().filter(a => !a.room_id && !(S.ov.globals || {})[a.session] && !a.off && !a.shelved);
   const offN = offline().length;
@@ -1894,7 +2051,7 @@ function drawOutside() {
     const [state, color] = stateOf({ ...a, members: [] });
     const chip = el("span", { class: "lchip", "data-session": a.session, title: `${a.name}・${who(a)}・${state}・拖進房間` },
       el("i", { style: `background:${color}` }), document.createTextNode(full ? a.name : shortName(a.name)), accBadge(a));
-    chip.addEventListener("pointerdown", e => startDotDrag(e, a, null));
+    grabbable(chip, e => startDotDrag(e, a, null), (x, y) => dotMenu(a, null, x, y), "拖到房間上放開就進房");
     lz.append(chip);
   }
   if (!mobileLayout()) wrapChips();
@@ -2019,13 +2176,14 @@ function openBtn(m, before) {
 
 // ── 成員對話：一對一私訊。按「對話」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
 const DM_SLOW = 60000, DM_LOST = 20000;    // 開視窗超過這麼久就給重試；視窗回報偶爾會漏一次，不見這麼久才當成關了
-const canChat = a => canOpen(a) || !!a.dm;
-// always：職位鈕用。小幫手沒回應時鈕也要在，按了由對話框說明開不了的原因
-function chatBtn(m, before, always) {
-  const a = agentBy(m.session) || m;
-  if (!canChat(a) && !(always && isLocalKind(a))) return null;
-  return el("button", { "data-dm": m.session, text: "對話" + (dmUnread(a) ? "（新）" : ""), title: "只有你和它的對話，房間裡的人看不到",
-    on: { click: () => { before?.(); openDm(m); } } });
+// 雲端成員（Slack、叫醒網址、自己用鑰匙來讀）：沒有這台的視窗可開，訊息照它平常收房間訊息的路送，回答貼回這裡
+const dmRemote = a => !!a && a.dm_reach !== "window";
+// 每個成員都有這顆鈕：開不了視窗的由對話框說明原因；沒有路送得到的，按了講原因（以前談過的照樣開得起來看）
+function chatBtn(m, before) {
+  const a = agentBy(m.session) || m, blocked = a.dm_blocked;
+  return el("button", { "data-dm": m.session, class: blocked ? "blocked" : "", text: "對話" + (dmUnread(a) ? "（新）" : ""),
+    title: blocked || "只有你和它的對話，房間裡的人看不到",
+    on: { click: () => { if (blocked && !a.dm) return toast(`${a.name}：${blocked}`); before?.(); openDm(m); } } });
 }
 async function openDm(m) {
   try {
@@ -2038,13 +2196,14 @@ async function openDm(m) {
 // 請小幫手開視窗；開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
 // 背景成員例外：它本來就沒有視窗，訊息由轉送程式在背景送進去、回答貼回來，不請小幫手開視窗。
 const inBackground = a => !!(a?.background && a.headless);
+const noWindow = a => inBackground(a) || dmRemote(a);
 async function dmStart(roomId) {
   const d = S.wins[roomId]?.dm; if (!d || d.asking) return;
   Object.assign(d, { asking: true, phase: "opening", why: "", at: Date.now() });
   dmSync();
   try {
     if (agentBy(d.session)?.off) { await api("POST", "/api/dm", { session: d.session }); await refresh(); }
-    const r = inBackground(agentBy(d.session)) ? { state: "" } : await local("POST", "/local/chat", { session: d.session });
+    const r = noWindow(agentBy(d.session)) ? { state: "" } : await local("POST", "/local/chat", { session: d.session });
     Object.assign(d, { phase: r.state, why: r.why || "", at: Date.now() });
   } catch (e) { Object.assign(d, { phase: "failed", why: e.message }); }
   d.asking = false;
@@ -2055,9 +2214,71 @@ async function dmStart(roomId) {
 // 送出之後上面那條寫什麼。doing：可以點開看步驟的那顆鈕寫的字。
 // 它還在回答前一則（waiting 有東西）時又傳一則，核心的 state 會變回 sent；它在做的事沒變，那顆鈕要留著。
 // 還沒送進去、也沒有在等的回答時，它可能正忙別的事，一樣點得開，看得到為什麼還沒收到。
-function dmProgress({ state, waiting } = {}) {
-  if (state === "answering" || waiting?.length) return { doing: DOING.answering, text: state === "sent" ? "新的那則等它收到…" : "" };
-  return state === "sent" ? { doing: "等它收到…" } : { text: "" };
+// 雲端成員：它在做什麼這台看不到，只寫送到哪一步
+function dmProgress(a) {
+  const { state, waiting } = a.dm || {};
+  if (dmRemote(a)) return { text: state === "sent" ? (a.online ? "等它收到…" : a.dm_reach === "fire" ? "正在叫醒它…" : "它現在不在線上，下次來收訊息時就會看到")
+    : state === "answering" ? "它收到了，等它回…" : "" };
+  const wait = state === "sent";
+  // 他打在視窗裡的（typed）不算在等這裡的回答：那一輪在跑就寫「正在做…」，被他按掉也不會一直掛著
+  if (state === "answering" || waiting?.some(w => !w.typed)) return { doing: DOING.answering, text: wait ? "新的那則等它收到…" : "", wait };
+  return wait ? { doing: "等它收到…", wait } : { text: "" };
+}
+// 它正在跑一輪，但不是在回答這裡的私訊（使用者在視窗裡跟它講、房間叫醒、成員交件）：一樣有那顆鈕，看得到它在忙什麼
+function dmBusy(s, d) {
+  if (!d.busy || s.doing === DOING.answering) return s;
+  return { ...s, doing: DOING.busy, text: s.wait ? "新的那則等它收到…" : s.text };
+}
+// ── 「立刻送」：訊息平常等成員手上的指令跑完才進得去，按了就當場送（那個指令移到背景接著跑）──
+// 能不能送由核心說（成員身上的 now：can、why、asked）。做不到的也放一顆，點開寫原因，不讓人以為按了沒反應。
+const NOW = { send: "立刻送", sending: "正在送…", again: "再送一次", cannot: "不能立刻送", slow: "轉送程式沒有回應，訊息還留著，等它這一輪做完會送",
+  title: "不等它手上的指令跑完，現在就讓它看到（那個指令會移到背景接著跑）", wait: names => `${names} 還沒收到` };
+const NOW_LOST = 20000, QUEUE_SHOW = 5000;    // 按了這麼久沒下文就說；房間訊息過這麼久還沒收到才標，平常一兩秒就到，不閃
+const nowOf = sid => agentBy(sid)?.now || null;
+const nowLost = sid => nowOf(sid)?.asked && Date.now() - ((S.nowAt ||= {})[sid] || Infinity) > NOW_LOST;
+function nowSync() { dmSync(); for (const id of Object.keys(S.wins)) queueSync(id); }
+async function pressNow(sids) {
+  for (const sid of sids) (S.nowAt ||= {})[sid] = Date.now();
+  await Promise.all(sids.map(sid => api("POST", "/api/send_now", { session: sid }).catch(e => toast(e.message))));
+  await refresh();
+  nowSync();
+  setTimeout(nowSync, NOW_LOST + 500);
+}
+// key：說明展開著沒（同一處重畫時留著）
+function nowParts(sids, key) {
+  const all = sids.filter(nowOf), can = all.filter(s => nowOf(s).can), cannot = all.filter(s => !nowOf(s).can);
+  const idle = can.filter(s => !nowOf(s).asked || nowLost(s)), again = idle.some(s => nowOf(s).why || nowLost(s));
+  const open = (S.nowWhy ||= new Set()), label = (s, why) => sids.length > 1 ? `${nameOf(s)}：${why}` : why;
+  const button = (cls, props, press) => el("button", { ...props, class: "nowbtn" + cls, on: { click: e => { e.stopPropagation(); press(); } } });
+  return [
+    idle.length ? button("", { text: again ? NOW.again : NOW.send, title: NOW.title, "data-act": "sendnow" }, () => pressNow(idle))
+      : can.length ? button("", { text: NOW.sending, disabled: "", "data-act": "sendnow" }, () => {}) : null,
+    cannot.length ? button(" cannot", { text: NOW.cannot, "data-act": "nowwhy", "aria-expanded": String(open.has(key)) },
+      () => { open.has(key) ? open.delete(key) : open.add(key); nowSync(); }) : null,
+    ...idle.filter(s => nowOf(s).why || nowLost(s)).map(s => el("span", { class: "nowwhy", text: label(s, nowOf(s).why || NOW.slow) })),
+    ...(open.has(key) ? cannot.map(s => el("span", { class: "nowwhy", text: label(s, nowOf(s).why) })) : []),
+  ].filter(Boolean);
+}
+const nowKey = (sids, key) => JSON.stringify([sids.map(s => [s, nameOf(s), nowOf(s), nowLost(s)]), !!S.nowWhy?.has(key)]);
+// 房間視窗：叫醒了誰、但還沒送到他手上，標在那則訊息下面（總覽的 queued），收到就拿掉
+function queueSync(roomId) {
+  const w = S.wins[roomId], r = S.ov && roomOf(roomId); if (!w || w.dm || !r) return;
+  const seen = w.queueSeen ||= {}, rows = {};
+  for (const q of r.queued || []) {
+    seen[q.seq] ||= Date.now();
+    const left = QUEUE_SHOW - (Date.now() - seen[q.seq]);
+    if (left > 0) { clearTimeout(w.queueTimer); w.queueTimer = setTimeout(() => queueSync(roomId), left + 50); } else rows[q.seq] = q.to;
+  }
+  const bottom = w.log.scrollHeight - w.log.scrollTop - w.log.clientHeight < 30;
+  for (const n of w.log.querySelectorAll(".queued")) if (!rows[n.parentElement.dataset.seq]) n.remove();
+  for (const [seq, to] of Object.entries(rows)) {
+    const msg = w.log.querySelector(`.msg[data-seq="${seq}"]`); if (!msg) continue;
+    const id = roomId + "#" + seq, key = nowKey(to, id), old = msg.querySelector(".queued");
+    if (old?.dataset.key === key) continue;
+    old?.remove();
+    msg.append(el("div", { class: "queued", "data-key": key }, el("span", { text: NOW.wait(to.map(nameOf).join("、")) }), ...nowParts(to, id)));
+  }
+  if (bottom) w.log.scrollTop = w.log.scrollHeight;
 }
 // 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad, doing }
 function dmState(d) {
@@ -2065,11 +2286,13 @@ function dmState(d) {
   if (!a) return { lock: true, text: "找不到這個成員" };
   if (a.window && !a.off) {
     Object.assign(d, { phase: "ready", lost: 0 });
-    return dmProgress(a.dm || {});
+    return dmProgress(a);
   }
-  if (a.off) return d.asking ? { lock: true, text: a.background ? "正在叫回來…" : "正在開視窗…" }
-    : { lock: true, bad: true, text: "它下線了", retry: a.background ? "叫回來" : "叫回來並開視窗" };
-  if (inBackground(a)) return dmProgress(a.dm || {});
+  if (a.dm_blocked) return { lock: true, bad: true, text: a.dm_blocked };
+  const quiet = a.background || dmRemote(a);
+  if (a.off) return d.asking ? { lock: true, text: quiet ? "正在叫回來…" : "正在開視窗…" }
+    : { lock: true, bad: true, text: "它下線了", retry: quiet ? "叫回來" : "叫回來並開視窗" };
+  if (noWindow(a)) return dmProgress(a);
   if (d.phase === "ready") {
     d.lost ||= Date.now();
     if (Date.now() - d.lost < DM_LOST) { setTimeout(dmSync, DM_LOST + 500); return { text: "" }; }
@@ -2087,20 +2310,25 @@ function dmSync() {
   let bar = null;                              // 手機共用底下那欄：正在看的是私訊才鎖
   for (const [id, w] of Object.entries(S.wins)) {
     if (!w.dm) continue;
-    const s = dmState(w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
+    const s = dmBusy(dmState(w.dm), w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
     if (!s.doing) doingOpen(id, false);        // 這一輪結束就收起來，只留最後的回答；下一輪從收著開始
-    const key = JSON.stringify([s, !!w.dm.doing]);
+    const key = JSON.stringify([s, !!w.dm.doing]) + (s.wait ? nowKey([w.dm.session], id) : "");
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
+      const bottom = w.log.scrollHeight - w.log.scrollTop - w.log.clientHeight < 30;     // 狀態列變高會把對話擠矮：本來在最底下就留在最底下
       strip.classList.toggle("bad", !!s.bad);
       strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm, s.doing)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
+        ...(s.wait ? nowParts([w.dm.session], id) : []),
         ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
+      if (bottom) w.log.scrollTop = w.log.scrollHeight;
     }
     const box = form.querySelector("textarea"), was = box.disabled;
-    if (!w.dm.sending) for (const n of [box, form.querySelector("button")]) n.disabled = !!s.lock;
+    if (!w.dm.sending) for (const n of [box, ...form.querySelectorAll("button")]) n.disabled = !!s.lock;
     box.placeholder = s.lock ? s.text : "跟它說話（Enter 送出，Shift＋Enter 換行）";
     if (was && !box.disabled && !mobileLayout() && (document.activeElement === document.body || !document.activeElement)) box.focus();
     if (id === chatId) bar = s;
+    const seq = agentBy(w.dm.session)?.dm?.last_seq;
+    if (w.dm.busySeq !== seq) { w.dm.busySeq = seq; busyLoad(id); }      // 有新的一則：可能剛開始或剛做完，不等下一次輪詢
   }
   const lock = !!bar?.lock;
   for (const n of ["input", "send", "clip"]) $(n).disabled = lock;
@@ -2108,11 +2336,24 @@ function dmSync() {
   dmPresence();
 }
 // ── 「正在回答…」點開看它這一輪在做什麼：本機小幫手讀它的對話紀錄（rooms/doing.py），一步一行。只看，不能從這裡操作 ──
-const DOING = { answering: "正在回答…", open: "看它這一輪在做什麼", close: "收起來", loading: "讀取中…", empty: "還沒有動作",
+const DOING = { answering: "正在回答…", busy: "正在做…", open: "看它這一輪在做什麼", close: "收起來", loading: "讀取中…", empty: "還沒有動作",
   helper: "看不到它在做什麼：這台電腦的本機小幫手要開著", old: "看不到它在做什麼：本機小幫手是舊版，重啟它就好",
   missing: "這台電腦上找不到它的對話紀錄", failed: why => "看不到它在做什麼：" + why,
   more: n => `前面還有 ${n} 步`, partial: "這一輪很長，更早的沒有列出來", state: { run: "還在跑", bad: "出錯" } };
-const DOING_EVERY = 2000;
+const DOING_EVERY = 2000, BUSY_EVERY = 3000;
+// 開著的私訊框問本機小幫手「它在跑嗎」；只問眼前看得到的，問不到（小幫手沒開、舊版）就當成沒在跑
+async function busyLoad(id) {
+  const d = S.wins[id]?.dm; if (!d || document.hidden || (mobileLayout() && id !== chatId)) return;
+  const n = d.busyAsk = (d.busyAsk || 0) + 1;
+  let on = false;
+  try { on = !!S.local && (await local("GET", "/local/busy", { session: d.session })).running === true; } catch {}
+  if (S.wins[id]?.dm !== d || n < (d.busyGot || 0)) return;      // 晚到的舊回應不算
+  d.busyGot = n;
+  if (on === !!d.busy) return;
+  d.busy = on;
+  dmSync();
+}
+setInterval(() => { for (const id of Object.keys(S.wins)) if (S.wins[id].dm) busyLoad(id); }, BUSY_EVERY);
 function doingBtn(id, d, label) {
   return el("button", { class: "dotoggle", "data-act": "doing", "aria-expanded": String(!!d.doing), title: d.doing ? DOING.close : DOING.open,
     text: (d.doing ? "▾ " : "▸ ") + label, on: { click: () => { doingOpen(id, !d.doing); dmSync(); } } });
@@ -2156,22 +2397,44 @@ async function doingLoad(id, d) {
   clearTimeout(d.doingTimer);
   d.doingTimer = setTimeout(() => doingLoad(id, d), DOING_EVERY);
 }
-// 跟核心說「我正開著誰的對話框」（地圖上的私訊標記照它畫）：開、關、看到新訊息時馬上報，開著的每 20 秒報一次；
-// 關閉事件在手機上不一定送得出去，核心靠心跳過期判斷。手機只算最上面那個對話，疊在底下的不算開著。
-const VIEWER = Math.random().toString(36).slice(2), DM_BEAT = 20000;
-let dmOpen = {};                               // session -> 上次報的「看到第幾則」
-function dmPresence(beat) {
-  const now = {};
-  if (!appAsleep()) for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
-  const reports = Object.entries(now).filter(([s, last]) => beat || dmOpen[s] !== last).map(([s, last]) => [s, last, true]);
-  for (const [s, last] of Object.entries(dmOpen)) if (!(s in now)) reports.push([s, last, false]);
-  const changed = reports.some(([s, last]) => dmOpen[s] !== last || !(s in now));
+// 跟核心說「我正看著誰的對話框」（地圖上的私訊標記照它畫）：開、關、看到新訊息時馬上報，看著的每 10 秒報一次。
+// 只有真的在眼前的才算：分頁在背景、切到別的 App 或視窗、螢幕關掉都算離開，回來再報。手機只算最上面那個對話。
+// 離開時這一頁馬上拿掉標記；「關了」沒送到就在下一次心跳補送，整頁不見了才靠核心過期。
+const DEVICE = store.get("device", "") || Math.random().toString(36).slice(2, 8);      // 核心的開關紀錄用它認出同一個瀏覽器
+store.set("device", DEVICE);
+const VIEWER = DEVICE + "-" + Math.random().toString(36).slice(2), DM_BEAT = 10000;
+let dmOpen = {}, dmReports = 0;                // session -> 上次報的「看到第幾則」；這一頁報了幾次
+const dmInFront = () => document.visibilityState === "visible" && document.hasFocus();
+function dmReport(session, seen, on) {         // keepalive：離開頁面的那一刻也送得出去
+  return api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen, n: ++dmReports }, { keepalive: true });
+}
+function dmPresence(beat, leaving) {
+  const now = {}, sent = [];
+  let changed = false;
+  if (!leaving && dmInFront()) for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
+  for (const [s, last] of Object.entries(now)) {
+    delete dmGone[s];
+    if (dmOpen[s] !== last) changed = true;
+    else if (!beat) continue;
+    sent.push(dmReport(s, last, true).catch(() => {}));
+  }
+  for (const [s, seen] of Object.entries(dmOpen)) {
+    if (s in now) continue;
+    changed = true;
+    dmGone[s] = { seen };
+    document.querySelectorAll(`[data-dm-mark="${CSS.escape(s)}"]`).forEach(n => n.remove());
+  }
+  for (const [s, g] of Object.entries(dmGone)) if (!g.told && (beat || !g.sent)) {
+    g.sent = true;
+    sent.push(dmReport(s, g.seen, false).then(() => { g.told = changed = true; }, () => {}));
+  }
   dmOpen = now;
-  if (!reports.length) return;
-  Promise.all(reports.map(([session, seen, on]) => api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen }).catch(() => {})))
-    .then(() => changed && !appAsleep() && refresh());
+  if (sent.length) Promise.all(sent).then(() => changed && !appAsleep() && refresh());
 }
 setInterval(() => dmPresence(true), DM_BEAT);
+document.addEventListener("visibilitychange", () => dmPresence());
+for (const name of ["focus", "blur", "pageshow"]) addEventListener(name, () => dmPresence());
+addEventListener("pagehide", () => dmPresence(false, true));
 
 // ── 房間資料夾：用這台電腦的檔案管理員（Finder／檔案總管／xdg-open）打開，本機小幫手做 ──
 async function openFolder(roomId) {
@@ -2302,7 +2565,8 @@ function tidyPanel() {
         const r = row(a, canOpen(a) ? openBtn(a) : null,
           btn("叫回來", () => call(api("POST", "/api/off", { session: a.session, on: 0 }), `${a.name} 回到線上`)),
           btn("收起來", () => call(api("POST", "/api/shelve", { session: a.session, shelved: 1 }), `${a.name} 收起來了`)));
-        r.querySelector(".who").addEventListener("pointerdown", e => { closeTop(); startDotDrag(e, a, null); });
+        grabbable(r.querySelector(".who"), e => { closeTop(); startDotDrag(e, a, null); },
+          (x, y) => { closeTop(); dotMenu(a, null, x, y); }, "拖到房間上放開就進房");
         return r;
       });
     }
@@ -2368,24 +2632,30 @@ function drawBubble(overlay, r, x, y, fixed) {
 // 對話視窗底下的輸入框：直接在這間說話（底下那欄照樣能用）
 function winForm(roomId) {
   const box = el("textarea", { rows: "1", placeholder: mobileLayout() ? "在這間說話（按送出鈕送出）" : "在這間說話（Enter 送出，Shift＋Enter 換行）" });
-  const go = async () => {
+  const files = [];                                                     // 這個視窗自己的附件，跟底下那欄的分開
+  files.box = el("div", { class: "tray" });
+  const send = async () => {
     const text = box.value.trim();
-    if (!text) return;
+    if (!text && !files.length) return;
     const dm = S.wins[roomId]?.dm;
     if (dm) dm.sending = true;
-    box.disabled = true;
-    try { const sent = await deliver(roomId, text, false); box.value = ""; if (!dm) toast("送到 " + sent.join("、")); refresh(); }
+    box.disabled = go.disabled = clip.disabled = true;           // 傳大檔要一陣子，途中不能再按一次
+    try { const sent = await deliver(roomId, text, files); box.value = ""; if (!dm) toast("送到 " + sent.join("、")); refresh(); }
     catch (e) { toast(e.message); }
     if (dm) dm.sending = false;
-    box.disabled = false; dmSync(); if (!mobileLayout()) box.focus();
+    box.disabled = go.disabled = clip.disabled = false; dmSync(); if (!mobileLayout()) box.focus();
   };
   box.addEventListener("input", onInput);                               // 打 @ 跳出跟底下那欄一樣的名單
   box.addEventListener("keydown", e => {
     if (suggestKey(e)) return;
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !mobileLayout()) { e.preventDefault(); go(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !mobileLayout()) { e.preventDefault(); send(); }
   });
   box.addEventListener("pointerdown", e => e.stopPropagation());        // 視窗本身可以拖，點輸入框不要變成拖
-  return el("div", { class: "wform" }, box, el("button", { text: "送出", on: { click: go } }));
+  const go = el("button", { text: "送出", on: { click: send } });
+  const clip = el("button", { class: "wclip", text: "附檔", title: "附檔案（也可以直接貼上截圖、或把檔案拖進這個視窗）", on: { click: () => pickFiles("filepick", files) } });
+  const form = el("div", { class: "wform" }, files.box, box, go, clip);
+  form.files = files;
+  return form;
 }
 const NOTES_FOLD = 3;   // 待處理超過這個數就先收成一行
 const NOTE_KIND = { delivery: "送不到", mention: "@你", paused: "暫停"/*狀態*/, review: "待驗收" };
@@ -2449,6 +2719,7 @@ async function openWin(roomId) {
     notes, log, r.dm ? el("div", { class: "dmdo", tabindex: "0", hidden: "" }) : null, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
   document.body.append(win);
   dragWin(win, roomId);
+  dropFiles(win, () => formFiles(win));
   const g0 = winGeo(roomId); if (g0) placeWin(win, g0);
   const w = S.wins[roomId] = { el: win, log, notes, last: 0, first: 1, lit: noteText(r), dm: r.dm ? { session: r.dm } : null };
   // 鍵盤或多行輸入讓對話變矮：原本就在最底下才跟著往下，不搶正在翻舊訊息的捲動位置。
@@ -2474,7 +2745,7 @@ async function openWin(roomId) {
     markRead(roomId, w.last);
     log.scrollTop = log.scrollHeight;
   }
-  dmSync();
+  nowSync();
   render();
 }
 function olderBar(roomId) {
@@ -2546,6 +2817,7 @@ const ICONS = {
   find: [["circle", { cx: 10.5, cy: 10.5, r: 6 }], ["path", { d: "M15 15l5 5" }]],
   board: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 1.5 }], ["path", { d: "M7 9h7M7 12h4M9 20l2-4M15 20l-2-4" }]],
   person: [["circle", { cx: 12, cy: 8, r: 3.6 }], ["path", { d: "M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" }]],
+  copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M5.5 15A1.5 1.5 0 0 1 4 13.5v-8A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5" }]],
   folder: [["path", { d: "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" }]],
 };
 function icon(name) {
@@ -2573,7 +2845,8 @@ async function refreshWin(roomId) {
   if (w.initial) await w.initial;
   if (w !== S.wins[roomId]) return;
   const rows = await api("GET", `/api/rooms/${roomId}/history`, { since: w.last, limit: 200 }).catch(() => []);
-  if (w !== S.wins[roomId] || !rows.length) return;
+  if (w !== S.wins[roomId]) return;
+  if (!rows.length) return queueSync(roomId);
   const atBottom = w.log.scrollTop + w.log.clientHeight >= w.log.scrollHeight - 30;
   if (!w.last) { w.first = rows[0].seq; olderBar(roomId); }   // 第一頁失敗或起初空房，補到的最新一頁前面還可能有紀錄
   for (const e of rows) {
@@ -2586,8 +2859,28 @@ async function refreshWin(roomId) {
   markRead(roomId, w.last);
   dmPresence();
   if (atBottom || rows.length === w.log.children.length) w.log.scrollTop = w.log.scrollHeight;
+  queueSync(roomId);
 }
 function fileUrl(f) { return `/api/files/${f.rel.split("/").map(encodeURIComponent).join("/")}?as=${encodeURIComponent(S.ov.user.id)}`; }
+// 下載一律向核心領一張短效票、讓瀏覽器自己下載那個真網址，檔名由回應標頭帶。
+// 不能抓成 blob 再存：安卓的 Chrome 和裝成 App 的網頁不看 blob 網址的 download，檔名會變成一串編號。
+// say：失敗時寫在哪。手機開著面板或圖片檢視器時 toast 是藏起來的，要寫在面板自己身上。
+async function saveFile(f, say = toast) {
+  try {
+    const { url } = await api("POST", "/api/files/ticket", { rel: f.rel });
+    if (apk) location.href = url;                       // App 殼攔下這個網址，交給系統的下載管理
+    else el("a", { href: url, download: f.name }).click();
+  } catch (e) { say("下載失敗：" + e.message); }
+}
+// 瀏覽器會直接顯示的才另開分頁看，其他的按了就是下載。App 殼裡沒有分頁，一律下載。
+function canView(f) {
+  const type = f.type || "";
+  if (apk) return false;
+  if (/^(video|audio)\//.test(type)) return !!document.createElement("video").canPlayType(type);
+  if (type === "application/pdf") return navigator.pdfViewerEnabled !== false;
+  return type === "application/json" || /\.(md|markdown)$/i.test(f.name)
+    || (type.startsWith("text/") && !/csv|tab-separated|calendar|vcard|rtf|richtext/.test(type));
+}
 function openGallery(start) {
   const images = [...start.parentElement.querySelectorAll("img")];
   let index = images.indexOf(start), finger;
@@ -2596,7 +2889,7 @@ function openGallery(start) {
   let grip = null, tapAt = null, pinched = false, downOn = null;
   const photo = el("img", { draggable: "false" }), name = el("span"), count = el("output");
   const original = el("a", { text: "原圖 ↗", target: "_blank", rel: "noopener", title: "另開原圖" });
-  const save = el("a", { text: "下載" });
+  const save = el("a", { text: "下載", on: { click: e => { e.preventDefault(); saveFile(images[index].file, text => { name.textContent = text; }); } } });
   const close = el("button", { text: "✕", "aria-label": "關閉", on: { click: () => closeLayer(id) } });
   const step = (dir, label, cls) => el("button", { class: "step " + cls, "aria-label": label, title: label,
     on: { click: () => show(index + dir) } });
@@ -2734,6 +3027,7 @@ function fileEl(f) {
   const key = store.get("key", "");
   if ((f.type || "").startsWith("image/")) {
     const img = el("img", { alt: f.name, title: f.name });
+    img.file = f;                                        // 檢視器的「下載」要知道是哪個檔
     if (key) fetch(fileUrl(f), { headers: { Authorization: "Bearer " + key } }).then(r => r.blob()).then(b => { img.src = URL.createObjectURL(b); });
     else img.src = fileUrl(f);
     img.addEventListener("click", () => openGallery(img));
@@ -2741,9 +3035,13 @@ function fileEl(f) {
     return img;
   }
   const a = el("a", { href: fileUrl(f), target: "_blank", text: `📄 ${f.name}（${Math.max(1, Math.round((f.size || 0) / 1024))} KB）` });
+  if (!canView(f)) {
+    a.addEventListener("click", ev => { ev.preventDefault(); saveFile(f); });
+    return a;
+  }
   if (key) a.addEventListener("click", ev => { ev.preventDefault();
     fetch(fileUrl(f), { headers: { Authorization: "Bearer " + key } }).then(r => r.blob()).then(b => window.open(URL.createObjectURL(b), "_blank")); });
-  return a;
+  return el("span", { class: "viewable" }, a, el("button", { class: "savefile", text: "下載", on: { click: () => saveFile(f) } }));
 }
 // ── 訊息內文轉排版 ──
 // 只轉基本 Markdown（粗體、斜體、行內程式碼、程式碼區塊、清單含巢狀、標題、連結、網址）。
@@ -2858,6 +3156,32 @@ function mdRender(root, src) {
   flush();
   return root;
 }
+// 手機選字只留在一則裡：從哪一則的內文選起，就只有那一則能選
+function pickIn(body) {
+  document.querySelector(".picked")?.classList.remove("picked");
+  body?.classList.add("picked");
+  document.body.classList.toggle("picking", !!body);
+}
+const pickSync = () => {
+  const sel = getSelection(), from = !mobileLayout() || sel.isCollapsed ? null : sel.anchorNode;
+  pickIn(from && (from.nodeType === 1 ? from : from.parentElement).closest(".win .msg .body, .win .msg .quoted"));
+};
+document.addEventListener("selectionchange", pickSync);
+// 手指按到別處：先放開，才能直接長按另一則重選；滑完再鎖回來。拉把手不會有這兩個事件
+let pickTouch = null;
+addEventListener("touchstart", e => {
+  pickTouch = document.querySelector(".picked") && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  if (!e.target.closest?.(".picked")) pickIn(null);
+}, { passive: true });
+// 有字選著時，上下滑得太短會被瀏覽器當成點一下、把選取清掉。手指有移動就不算點；真的點一下照舊取消
+addEventListener("touchend", e => {
+  const t = e.changedTouches[0], from = pickTouch;
+  pickTouch = null;
+  if (!from || Math.hypot(t.clientX - from.x, t.clientY - from.y) < 4) return;
+  if (e.cancelable) e.preventDefault();
+  pickSync();
+}, { passive: false });
+addEventListener("touchcancel", pickSync);
 // 複製：整則訊息都選到時，貼出來的是原文（有 ** 和 - 的那份），不是轉過的排版文字
 document.addEventListener("copy", e => {
   const sel = getSelection();
@@ -2912,23 +3236,31 @@ function nameEl(tag, sid, text) {
 function tapName(sid, ev) {
   const a = agentBy(sid);
   if (!a || String(getSelection())) return;      // 拖著選字、放開在名字上不算點
-  if ((S.ov.globals || {})[sid] && (canChat(a) || isLocalKind(a))) return openDm({ session: sid, name: nameOf(sid) });
+  if ((S.ov.globals || {})[sid]) return openDm({ session: sid, name: nameOf(sid) });
   const room = S.ov.rooms.find(r => r.room_id === a.room_id);
   dotMenu(room?.members.find(m => m.session === sid) || a, room, ev.clientX, ev.clientY);
   const pop = $("memberMenu");                   // 名字常在畫面底部：電腦上選單超出下緣就往上收
   if (!mobileLayout() && pop.getBoundingClientRect().bottom > innerHeight - 8) pop.style.top = Math.max(8, innerHeight - pop.offsetHeight - 8) + "px";
 }
+// 手機：點一下複製這一則的原文（只有內文，沒有名字和時間）。長按留給系統選字，這顆不佔用它。電腦照舊用滑鼠選
+function copyBtn(text) {
+  const b = el("button", { class: "mobile copymsg", title: "複製這則訊息", "aria-label": "複製這則訊息" }, icon("copy"));
+  bindTypingControl(b, async () => toast(await copyText(text) ? "已複製這則訊息" : "複製不了：長按文字自己選"));
+  return b;
+}
+const SENT_FROM = { phone: "手機", desktop: "電腦", window: "電腦視窗" };
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
     const woke = e.dm ? [] : e.wake || [];      // 私訊只有一個對象，不用寫叫醒誰
     const content = [msgBody(e.text), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
-    return el("div", { class: "msg" + (mine ? " mine" : "") },
+    return el("div", { class: "msg" + (mine ? " mine" : ""), "data-seq": e.seq },
       el("div", { class: "meta" }, nameEl("b", e.from, e.from_name), document.createTextNode(`　${at}　#${e.seq}`),
-        e.sent_from ? el("span", { class: "sentFrom", text: `　${e.sent_from === "phone" ? "手機" : "電腦"}` }) : null,
+        e.sent_from ? el("span", { class: "sentFrom", text: `　${SENT_FROM[e.sent_from] || "電腦"}` }) : null,
         woke.length ? el("span", { class: "wake" }, document.createTextNode("　叫醒 "),
-          ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid, nameOf(sid))])) : null),
+          ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid, nameOf(sid))])) : null,
+        e.text ? copyBtn(e.text) : null),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
@@ -3121,13 +3453,13 @@ function placeRoombar() {
     if (!hexEl) { bar.style.display = "none"; return; }
     const b = hexEl.getBoundingClientRect();
     bar.style.left = b.left + "px";
-    bar.style.top = (mobileLayout() ? b.bottom + 8 : topH() + 4) + "px";
+    bar.style.top = (mobileLayout() ? b.bottom + 8 : underTop() + 4) + "px";
     bar.style.display = "flex";
     if (!S.mode.startsWith("role:")) bar.append(el("button", { text: "看對話", on: { click: async () => {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
     // 「看對話」是它的專屬管道（一間房，成員和主持都在裡面）；「對話」是只有使用者和它的私訊
-    const chat = g && chatBtn({ session: g.sid, name: g.name }, null, true);
+    const chat = g && chatBtn({ session: g.sid, name: g.name });
     if (chat) bar.append(chat);
     if (desk) roomActions(bar, desk);
     roleActions(bar, g, g ? g.kind : S.mode.slice(5), desk);
@@ -3244,18 +3576,26 @@ function placeDropdown(menu, b) {
   menu.style.left = Math.max(left, Math.min(b.left, right - m.width)) + "px";
   menu.style.top = Math.max(top, up ? b.top - gap - m.height : b.bottom + gap) + "px";
 }
-// 小選單：點按鈕跳出，選一個就關掉
-function popMenu(anchor, title, items) {
-  const pop = el("div", { class: "pop menu-pop" }, el("div", { class: "name", text: title }));
+// 小選單：點按鈕跳出，選一個就關掉。typing：打字時也會開的選單，點選項不搶走輸入框的焦點（鍵盤不收）
+function popMenu(anchor, title, items, typing) {
+  const pop = el("div", { class: typing ? "menu-pop typing-pop" : "pop menu-pop", "aria-label": title }, typing ? null : el("div", { class: "name", text: title }));   // .pop 開著時手機會收掉輸入區
   const layer = el("div", { style: "position:fixed;inset:0;z-index:39" });
-  layer.addEventListener("pointerdown", () => closeTop());
-  for (const it of items)
-    pop.append(el("button", { class: it.on ? "on" : null, disabled: it.disabled ? "" : null,
-      on: { click: () => { closeTop(); it.click(); } } }, document.createTextNode((it.on ? "● " : "") + it.text), it.sub ? el("small", { text: it.sub }) : null));
+  if (typing) bindTypingControl(layer, closeTop); else layer.addEventListener("pointerdown", () => closeTop());
+  for (const it of items) {
+    const pick = () => { closeTop(); it.click(); };
+    const item = el("button", { class: it.on ? "on" : null, disabled: it.disabled ? "" : null, "data-item": it.id,
+      on: typing ? {} : { click: pick } }, it.icon ? el("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, el("path", { d: it.icon })) : null,
+      document.createTextNode((it.on ? "● " : "") + it.text), it.sub ? el("small", { text: it.sub }) : null);
+    if (typing) bindTypingControl(item, pick);
+    pop.append(item);
+  }
   const b = anchor.menuRect || anchor.getBoundingClientRect();
   document.body.append(layer, pop);
   placeDropdown(pop, b);
-  pushLayer(() => { pop.remove(); layer.remove(); });
+  const follow = () => placeDropdown(pop, anchor.getBoundingClientRect());      // 選單開著時鍵盤升起或收掉，跟著按鈕走
+  if (typing) window.visualViewport?.addEventListener("resize", follow);
+  pushLayer(() => { window.visualViewport?.removeEventListener("resize", follow); pop.remove(); layer.remove(); });
 }
 // 主按鈕＋小箭頭：箭頭打開只有一項的小選單（另一個做法）
 function splitBtn(text, title, fn, alt, altSub, altFn) {
@@ -3409,6 +3749,47 @@ async function offerCleanup(only, manual = false) {
 async function act(promise, ok) { try { await promise; toast(ok); } catch (e) { toast(e.message); } refresh(); }
 
 // ── 拖拉：搬房間、換房、換負責人 ───────────────────
+// 手指的拖拉全部走同一道長按：按住 ms 沒離開 slop 才拿起來；先滑動就當成滑動，短按就是點一下。滑鼠照舊按下就能拖。
+// 拿起來之後也要移動超過 slop 才算拖，手指微抖或原地放開不會變成搬走。數字的理由見 docs/mobile-app.md「手指拖拉」。
+const HOLD = { ms: 600, slop: 12 };
+let handId = null;                                     // 正拿著東西的那根手指（pointerId）
+const inHand = e => handId !== null && handId === e.pointerId;
+function pickUp(id, hint) {                            // 長按成功：畫面提示，設定有開才震動
+  handId = id;
+  if (store.get("holdBuzz", false)) navigator.vibrate?.(30);
+  if (hint) toast(hint);
+  const drop = ev => {
+    if (ev.pointerId !== id) return;
+    removeEventListener("pointerup", drop, true); removeEventListener("pointercancel", drop, true);
+    handId = null;
+    if (hint && $("toast").textContent === hint) $("toast").style.display = "none";
+  };
+  addEventListener("pointerup", drop, true); addEventListener("pointercancel", drop, true);
+}
+// 可以拖的東西一律用這個登記。data-grab 同時讓下拉重新載入認得：從這上面往下拉是拖，不是重新載入。
+// start(e)：開始拖；tap(x, y)：手指點一下；slide()：還沒拿起來就滑走了
+function grabbable(node, start, tap, hint, slide) {
+  node.dataset.grab = "1";
+  node.addEventListener("pointerdown", e => {
+    if (e.pointerType !== "touch") return start(e);
+    e.preventDefault(); e.stopPropagation();
+    const id = e.pointerId, sx = e.clientX, sy = e.clientY;
+    const stop = () => {
+      clearTimeout(timer);
+      removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+      removeEventListener("pointerdown", second, true);
+    };
+    const move = ev => { if (ev.pointerId === id && Math.hypot(ev.clientX - sx, ev.clientY - sy) > HOLD.slop) { stop(); slide?.(); } };
+    const end = ev => { if (ev.pointerId !== id) return; stop(); if (ev.type === "pointerup") tap?.(ev.clientX, ev.clientY); };
+    const second = () => stop();                       // 第二指落下：是縮放，不是長按
+    const timer = setTimeout(() => { stop(); pickUp(id, hint); start(e); }, HOLD.ms);
+    addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+    addEventListener("pointerdown", second, true);
+  });
+  // 拿起來之後瀏覽器不能再把這根手指當成捲動，不然橫著拖會被搶走
+  node.addEventListener("touchmove", e => { if (handId !== null && e.cancelable) e.preventDefault(); }, { passive: false });
+  node.addEventListener("contextmenu", e => { if (mobileLayout() || e.pointerType === "touch") e.preventDefault(); });
+}
 function startMarquee(e) {
   e.preventDefault();
   const box = $("marquee"), sx = e.clientX, sy = e.clientY;
@@ -3485,6 +3866,7 @@ function startRoomDrag(e, r) {
   const addKey = e.shiftKey || e.ctrlKey || e.metaKey;                  // Ctrl（或 Shift）點：加選／取消
   if (addKey && !had) toggleMulti(r.room_id);                           // 點到沒選的：先加進來，可以直接拖整組
   const sx = e.clientX, sy = e.clientY, shift = addKey; let moved = false, dx = 0, dy = 0, frame = 0;
+  const far = inHand(e) ? HOLD.slop : 4;
   const list = rooms();
   const ids = S.multi.has(r.room_id) ? [...S.multi] : [r.room_id];
   const group = ids.map(id => list.find(x => x.room_id === id)).filter(Boolean).map(x => {
@@ -3519,7 +3901,7 @@ function startRoomDrag(e, r) {
     }
   };
   const move = ev => { aim(ev);
-    if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 4) moved = true;
+    if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) moved = true;
     if (moved && !frame) frame = requestAnimationFrame(paint); };        // 一格畫面只更新一次
   const stop = () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
@@ -3542,20 +3924,24 @@ function startRoomDrag(e, r) {
   addEventListener("pointermove", move); addEventListener("pointerup", up);
   return () => { stop(); render(); };
 }
-// opts.tap：沒拖動、只是點一下時做什麼（預設是成員選單）；opts.dragged：真的拖了（放下前）通知呼叫的人
+// opts.tap：沒拖動、只是點一下時做什麼（預設是成員選單）；opts.dragged：拿起來了（放下前）通知呼叫的人；
+// opts.home：從哪一塊拿起來的，放回那一塊就是沒事
 function startDotDrag(e, m, room, opts = {}) {
   e.preventDefault(); e.stopPropagation();
-  const sx = e.clientX, sy = e.clientY; let ghost = null;
+  const sx = e.clientX, sy = e.clientY, held = inHand(e), far = held ? HOLD.slop : 5; let ghost = null, moved = false;
   getSelection().removeAllRanges();                 // 之前留著的反白不清掉，按在上面會變成瀏覽器拖那段字
   document.body.classList.add("dotdrag");
+  const follow = ev => { ghost.style.left = ev.clientX + 10 + "px"; ghost.style.top = ev.clientY + 10 + "px"; };
+  const show = ev => {
+    ghost = el("div", { id: "memberDrag", class: held ? "held" : null, text: m.name });
+    document.body.append(ghost); follow(ev);
+    if (opts.dragged) opts.dragged();
+  };
+  if (held) show(e);                                // 長按成功馬上看得到，不等手指移動
   const move = ev => {
     ev.preventDefault();
-    if (!ghost && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 5) {
-      ghost = el("div", { id: "memberDrag", style: "position:fixed;z-index:70;pointer-events:none;padding:2px 8px;border-radius:10px;background:var(--accent);color:#0b1220;font-size:12px;font-weight:700", text: m.name });
-      document.body.append(ghost);
-      if (opts.dragged) opts.dragged();
-    }
-    if (ghost) { ghost.style.left = ev.clientX + 10 + "px"; ghost.style.top = ev.clientY + 10 + "px"; }
+    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) { moved = true; if (!ghost) show(ev); }
+    if (ghost) follow(ev);
   };
   const stop = () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", cancel);
@@ -3564,8 +3950,8 @@ function startDotDrag(e, m, room, opts = {}) {
   const cancel = () => { stop(); if (ghost) ghost.remove(); };
   const up = async ev => {
     stop();
-    if (!ghost) return (opts.tap || ((x, y) => dotMenu(m, room, x, y)))(ev.clientX, ev.clientY);
-    ghost.remove();
+    if (ghost) ghost.remove();
+    if (!moved) return (opts.tap || ((x, y) => dotMenu(m, room, x, y)))(ev.clientX, ev.clientY);
     const hit = document.elementsFromPoint(ev.clientX, ev.clientY);
     let seat = hit.find(n => n.hasAttribute?.("data-seat"));
     if (!seat && mobileLayout()) seat = hit.find(n => n.matches?.(".dot > *") && n.closest(".dot").hasAttribute("data-owner"))
@@ -3577,6 +3963,9 @@ function startDotDrag(e, m, room, opts = {}) {
     // 移房跟換負責人分開：拖到別間只是移房（負責人身分留著，叫他的訊息照樣送到）；
     // 拖上 ★ 是上任；從 ★ 拖回同一間的地板是卸任；拖回上方欄（不在任何房）由核心一併卸任
     const stepDown = wasOwner && target === from && !seat && !room.desk;      // 專屬管道的負責人跟著全域角色走，核心不給換
+    // 放下的地方什麼都沒改變（房外放房外、同一間放同一間、★ 放回自己的 ★、放回拿起來的地方）：不送、不提示
+    if (opts.home && !target && hit.some(n => n.closest?.(opts.home))) return;
+    if (target === from && !stepDown && (!seat || wasOwner)) return;
     try {
       if (target !== from) await api("POST", "/api/move", { session: m.session, room_id: target || "" });
       if (seat) await api("POST", `/api/rooms/${target}/owner`, { session: m.session });
@@ -4425,25 +4814,28 @@ function boardView(host) {
     const d = drag; drag = null;
     clearTimeout(d.timer); clearAim(d);
     d.moving.forEach((m, i) => {
-      m.classList.remove("dragging", "lifted");
+      m.classList.remove("dragging", "lifted", "held");
       m.style.left = d.starts[i][0] + "px"; m.style.top = d.starts[i][1] + "px";
     });
   }
   function grab(n, c, from, st) {
-    n.addEventListener("pointerdown", e => {
-      if (mobileLayout() && mode() === "cols" && !e.target.closest(".ptitle")) return;  // 只從標題拖，其他地方保留捲動
-      if (e.button !== 0) return;
+    const turn = () => { if (st && n.classList.contains("behind")) flip(st, c); };      // 點露出的邊：翻到前面看
+    // 分欄時手機只從標題拖，其他地方保留捲動；畫布上手指還沒拿起卡就滑走，改成平移畫布
+    const handle = mobileLayout() && mode() === "cols" ? n.querySelector(".ptitle") : n;
+    grabbable(handle, e => {
+      if (e.button !== 0 || !n.isConnected) return;                                     // 按住的時候看板重畫過就算了
       e.preventDefault();
       const cols = mode() === "cols";
       const moving = !st ? [n] : c === st.root ? st.els : [n];
       drag = { n, c, st, sx: e.clientX, sy: e.clientY, x: n.offsetLeft, y: n.offsetTop, moved: false, cols, moving,
-               starts: moving.map(m => [m.offsetLeft, m.offsetTop]), aim: null, armed: null };
+               starts: moving.map(m => [m.offsetLeft, m.offsetTop]), aim: null, armed: null, far: inHand(e) ? HOLD.slop : 4 };
+      if (inHand(e)) n.classList.add("dragging", "held");
       n.setPointerCapture(e.pointerId);
-    });
+    }, turn, null, () => { if (mode() === "canvas") rebaseTouch(); });
     n.addEventListener("pointermove", e => {
       if (!drag || drag.n !== n) return;
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
-      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (!drag.moved && Math.hypot(dx, dy) < drag.far) return;
       if (!drag.moved) { drag.moved = true; n.classList.add("dragging"); drag.moving.forEach(m => m !== n && m.classList.add("lifted")); }
       if (drag.cols) {
         n.style.transform = `translate(${dx}px, ${dy}px)`;
@@ -4460,12 +4852,12 @@ function boardView(host) {
       if (!drag || drag.n !== n) return;
       if (e.type === "pointercancel" && !drag.cols) return cancelDrag();
       const d = drag; drag = null;
-      n.classList.remove("dragging");
+      n.classList.remove("dragging", "held");
       d.moving.forEach(m => m.classList.remove("lifted"));
       clearTimeout(d.timer);
       const armed = d.armed;
       clearAim(d);
-      if (!d.moved) { if (d.st && n.classList.contains("behind")) flip(d.st, c); return; }      // 點露出的邊：翻到前面看
+      if (!d.moved) return turn();
       if (!d.cols && armed && dropTarget(d, e.clientX, e.clientY) === armed) return setCard(c.id, { after: armed.dataset.card });
       if (!d.cols && d.st && c !== d.st.root) { toast(`${c.id} 還接在 ${c.after} 後面：要拆開按卡上的「拆開」；要改接別張，拖到那張上停一下再放開`); return draw(); }
       if (d.cols) {
@@ -4730,6 +5122,8 @@ function drawQuota() {
   box.append(calCard());
   const app = appCard();
   if (app) box.append(app);
+  const pc = pcCard();
+  if (pc) box.append(pc);
   if (S.keys && S.keys.configured) box.append(keyCard());
   if (!S.accounts) return;
   if (store.get("quotaHidden", false)) {           // 收起來：只留一個小標籤，點了再打開
@@ -4866,21 +5260,53 @@ function openSettings() {
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
     el("button", { text: "重新載入", "data-reload": 1, on: { click: () => reloadPage() } })));
+  const buzz = ["關", "開"].map((text, i) => el("button", { text, "data-buzz": i ? "on" : "off", "aria-pressed": String(store.get("holdBuzz", false) === !!i),
+    on: { click: () => { store.set("holdBuzz", !!i); buzz.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i))); if (i) navigator.vibrate?.(30); } } }));
+  box.append(el("div", { class: "line" },
+    el("span", {}, document.createTextNode("長按拿起時震動"), el("small", { text: "關著時只看畫面上放大浮起的樣子。只存在這台裝置，iPhone 不支援" })), ...buzz));
   // 這台記著的使用者鑰匙：複製出來貼到另一個 App（例如安卓 App 第一次登入），不必回電腦拿
   if (!apk && store.get("key", "")) {
     const copyKey = el("button", { text: "複製", "data-copykey": 1, on: { click: async () => {
-      try { await navigator.clipboard.writeText(store.get("key", "")); copyKey.textContent = "已複製"; }
-      catch (e) { copyKey.textContent = "複製失敗"; }
+      copyKey.textContent = await copyText(store.get("key", ""), true) ? "已複製" : "複製失敗";
       setTimeout(() => { copyKey.textContent = "複製"; }, 3000);
     } } });
     box.append(el("div", { class: "line" },
       el("span", {}, document.createTextNode("這台的鑰匙"), el("small", { text: "複製後貼到另一個 App 登入；不會顯示出來" })), copyKey));
   }
   if (apk) apk.settingsLayer = S.layers.at(-1)?.id;
-  if (apk) box.append(el("div", { class: "line" }, el("span", { text: "連線與通知" }),
-    el("button", { text: "設定", on: { click: () => Capacitor.Plugins.Rooms.settings() } })));
+  if (apkCan("settings")) box.append(el("div", { class: "line" }, el("span", { text: "連線與通知" }),
+    el("button", { text: "設定", on: { click: () => apkCall("settings") } })));
+  clipboardSettings(box);
   languageSettings(box);
   contextSettings(box);
+}
+// 剪貼簿同步：電腦和手機各有自己的開關。電腦的存在那台電腦（本機小幫手），手機的存在 App
+function clipboardSettings(box) {
+  const place = el("div", { "data-clipsync": 1 });
+  box.append(place);
+  function line(name, note, where, now, save) {
+    const msg = el("small", { text: note });
+    const both = [["關", false], ["開", true]].map(([text, on]) => el("button", { text, [`data-clip${where}`]: on ? "on" : "off",
+      "aria-pressed": String(now.on === on), on: { click: async () => {
+        try { show(await save(on)); } catch (e) { msg.textContent = "沒存成：" + e.message; }
+      } } }));
+    function show(got) {
+      both.forEach((b, i) => b.setAttribute("aria-pressed", String(got.on === !!i)));
+      msg.textContent = got.why || note;
+    }
+    show(now);
+    return el("div", { class: "line" }, el("span", {}, document.createTextNode(name), msg), ...both);
+  }
+  if (apkCan("clipboard")) {
+    const phone = got => ({ ...got, why: got.on && !got.live ? "要先在「連線與通知」開「常駐連線」，電腦複製的才進得來" : "" });
+    apkCall("clipboard", {}).then(got => place.append(line("剪貼簿同步（這支手機）",
+      "電腦上複製的文字直接進手機的剪貼簿；狀態通知上的「傳到電腦」把手機複製的送過去", "phone", phone(got),
+      async on => phone(await apkCall("clipboard", { on }))))).catch(() => {});
+  }
+  // 沒開小幫手、或小幫手還是舊版：沒有這個開關
+  local("GET", "/local/clipboard/sync").then(got => place.prepend(line("剪貼簿同步（電腦）",
+    "電腦上複製的文字送到裝了安卓 App 的手機；密碼管理程式標成機密的不送", "computer", got,
+    on => local("POST", "/local/clipboard/sync", { on })))).catch(() => {});
 }
 // 介面語言：存在核心，所有裝置共用；網頁由核心送出時就換好語言，所以換了要重新載入
 function languageSettings(box) {
@@ -4892,7 +5318,7 @@ function languageSettings(box) {
         if (cfg.language === key) return;
         try {
           await api("POST", "/api/settings/language", { language: key });
-          if (apk) await Capacitor.Plugins.Rooms.language({ language: key });
+          if (apkCan("language")) await apkCall("language", { language: key });
           await freshShell(); reloadPage();
         }
         catch (err) { msg.textContent = "沒存成：" + err.message; }
@@ -4907,11 +5333,10 @@ async function freshShell() {
 }
 // 別的裝置換了語言：這一頁還是舊的，跟有新版本一樣請人點一下重新載入（可能正在打字，不自己重載）
 function checkLanguage() {
-  const now = S.ov?.settings?.language;
-  if (now && !document.documentElement.lang.startsWith(now)) {
-    if (apk) Capacitor.Plugins.Rooms.language({ language: now }).then(offerUpdate);
-    else offerUpdate();
-  }
+  const now = S.ov?.settings?.language, stale = now && !document.documentElement.lang.startsWith(now);
+  // App 的原生畫面不用重新載入就換，可能已經比這一頁新：每次都告訴它現在的語言，不拿這一頁的語言代替它判斷
+  if (apkCan("language") && now) apkCall("language", { language: now }).then(() => { if (stale) offerUpdate(); });
+  else if (stale) offerUpdate();
 }
 // 成員上下文怎麼算：存在核心（使用者層級），手機和電腦打開的是同一份
 function contextSettings(box) {
@@ -4955,7 +5380,7 @@ function drawTools() {
   const keep = dock.querySelector(".tool-col")?.scrollTop || 0;      // 每次重畫都留住捲到哪
   dock.replaceChildren();
   const tools = (S.ov && S.ov.tools) || [];
-  const top = topH() + 8, barTop = $("bar").getBoundingClientRect().top;   // 手機鍵盤開著時輸入區被推上去，小球跟著停在它上面
+  const top = underTop() + 8, barTop = $("bar").getBoundingClientRect().top;   // 手機鍵盤開著時輸入區被推上去，小球跟著停在它上面
   const bottom = barTop - 60;          // 小球整顆都在底下輸入列上面，不然被蓋住就點不到、拿不回來
   const col = el("div", { class: "tool-col", style: `top:${top}px;bottom:${innerHeight - barTop + 66}px` });
   for (const [kind, label] of Object.entries(toolKinds())) {
@@ -4963,7 +5388,7 @@ function drawTools() {
     col.append(el("div", { class: "tool-group", text: label }));
     for (const t of mine) {
       if (t.pos) {                     // 拖到別處放著的：照記的位置浮在畫面上
-        const x = Math.min(Math.max(0, t.pos[0]), innerWidth - 44), y = Math.min(Math.max(topH() + 2, t.pos[1]), bottom);
+        const x = Math.min(Math.max(0, t.pos[0]), innerWidth - 44), y = Math.min(Math.max(underTop() + 2, t.pos[1]), bottom);
         dock.append(toolBall(t, x, y));
       } else col.append(toolBall(t));
     }
@@ -4983,20 +5408,21 @@ function toolBall(t, x, y) {
     el("div", { class: "orb", style: `background:${TOOL_COLOR[t.category] || "#9aa"}` }, document.createTextNode([...t.name][0] || "?"),
       up === undefined ? null : el("i", { style: `background:${up ? "#56d364" : "#6b7280"}` })),
     el("div", { class: "nm", text: t.name }));
-  b.addEventListener("pointerdown", e => startToolDrag(e, t, b));
-  if (mobileLayout()) {
-    b.addEventListener("contextmenu", e => e.preventDefault());
-    b.addEventListener("touchend", preventMenuClick, { passive: false });
-  }
+  grabbable(b, e => startToolDrag(e, t, b), (x, y) => toolMenu(t, x, y, b), "拖到房間上放開就接上");
+  if (mobileLayout()) b.addEventListener("touchend", preventMenuClick, { passive: false });
   return b;
 }
 function startToolDrag(e, t, ball) {
   e.preventDefault();
+  const held = inHand(e), far = held ? HOLD.slop : 5;
+  if (!ball.isConnected) ball = document.querySelector(`#tooldock [data-tool="${t.id}"]`);       // 按住的時候重畫過
+  if (!ball) return;
+  if (held) { ball.classList.add("held"); S.dragging = true; }
   const r0 = ball.getBoundingClientRect();
   const sx = e.clientX, sy = e.clientY, ox = r0.left, oy = r0.top;
   let moved = false;
   const move = ev => {
-    if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 5) {
+    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) {
       moved = true;
       if (ball.closest(".tool-col")) $("tooldock").append(ball);     // 從捲動欄拿出來，變成跟著滑鼠的浮動小球
     }
@@ -5008,8 +5434,8 @@ function startToolDrag(e, t, ball) {
   const cancel = () => { stop(); S.dragging = false; drawTools(); };
   const up = async ev => {
     stop();
+    S.dragging = false; ball.classList.remove("held");
     if (!moved) return toolMenu(t, ev.clientX, ev.clientY, ball);
-    S.dragging = false;
     ball.style.visibility = "hidden";
     const rid = await toolDropRoom(ev.clientX, ev.clientY);
     ball.style.visibility = "";
@@ -5264,20 +5690,22 @@ async function deskRoom(sid) {
   return S.desks[sid];
 }
 // 附件：貼上截圖、📎 選檔、拖進輸入列；送出時先傳到那間房，再跟訊息一起送
+// 底下那欄的清單是 S.attach；每個對話視窗的輸入框各有一份（掛在 .wform 的 files）。draft 是哪一份，都走這裡
 S.attach = [];
-function addFiles(list) {
+const formFiles = node => mobileLayout() ? null : node?.closest?.(".win")?.querySelector(".wform")?.files;   // 手機的視窗共用底下那欄
+function addFiles(list, draft = S.attach) {
   for (const f of list) {
     if (!f || !f.size) continue;
     const name = f.name && f.name !== "image.png" ? f.name : `截圖-${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.${(f.type.split("/")[1] || "png")}`;
-    S.attach.push({ file: f, name, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : null });
+    draft.push({ file: f, name, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : null });
   }
-  drawAttach();
+  drawAttach(draft);
 }
-function drawAttach() {
-  const box = $("attach"); box.replaceChildren();
-  box.style.display = S.attach.length ? "flex" : "none";
-  S.attach.forEach((a, i) => box.append(el("div", { class: "chip" }, a.url ? el("img", { src: a.url }) : null, el("span", { text: a.name }),
-    el("b", { text: "✕", title: "不附了", on: { click: () => { if (a.url) URL.revokeObjectURL(a.url); S.attach.splice(i, 1); drawAttach(); } } }))));
+function drawAttach(draft = S.attach) {
+  const box = draft.box || $("attach"); box.replaceChildren();
+  box.style.display = draft.length ? "flex" : "none";
+  draft.forEach((a, i) => box.append(el("div", { class: "chip" }, a.url ? el("img", { src: a.url }) : null, el("span", { text: a.name }),
+    el("b", { text: "✕", title: "不附了", on: { click: () => { if (a.url) URL.revokeObjectURL(a.url); draft.splice(i, 1); drawAttach(draft); } } }))));
 }
 function b64(file) {
   return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = bad; r.readAsDataURL(file); });
@@ -5302,8 +5730,8 @@ async function uploadAll(roomId, attachments) {
   for (const a of attachments) out.push(await uploadOne(roomId, a));
   return out;
 }
-// 送一則訊息到 here（底下那欄和對話視窗的輸入框共用）；withAttach：連同底下那欄附的檔一起送
-async function deliver(here, text, withAttach, draft = S.attach, attachments = draft.slice()) {
+// 送一則訊息到 here（底下那欄和對話視窗的輸入框共用），連同 draft 裡附的檔
+async function deliver(here, text, draft = [], attachments = draft.slice()) {
   if (!roomOf(here)) S.ov = await api("GET", "/api/overview");
   const hereName = (roomOf(here) || {}).name || here;
   const priv = !!roomOf(here)?.dm;                 // 私訊裡寫 @ 誰都只送給這個成員，不轉去別房
@@ -5314,7 +5742,7 @@ async function deliver(here, text, withAttach, draft = S.attach, attachments = d
     const a = agents().find(x => x.name === n);
     if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
   }
-  const attach = withAttach && attachments.length;
+  const attach = attachments.length;
   const sent = [];
   if (!foreign.size || local.length || attach) {
     const files = attach ? await uploadAll(here, attachments) : undefined;
@@ -5324,7 +5752,7 @@ async function deliver(here, text, withAttach, draft = S.attach, attachments = d
         if (a.url) URL.revokeObjectURL(a.url);
         if (draft.includes(a)) draft.splice(draft.indexOf(a), 1);
       }
-      if (draft === S.attach) drawAttach();
+      if (draft === S.attach || draft.box) drawAttach(draft);
     }
   }
   for (const rid of foreign) {
@@ -5345,7 +5773,7 @@ async function send() {
   if (mobile) sending.add(draft);
   try {
     const here = t.kind === "desk" ? await deskRoom(t.sid) : t.room;
-    const sent = await deliver(here, text, true, draft, attachments);
+    const sent = await deliver(here, text, draft, attachments);
     if (!mobile || (S.attach === draft && $("input").value.trim() === text)) {
       $("input").value = ""; fitInput(); hideSuggest();
     } else {
@@ -5552,7 +5980,7 @@ const TOUR_TOPICS = [
     { sel: "#fit", title: "⤢ 全部看得到",
       text: "按這顆把所有房間放進畫面。迷路的時候按一下就回來。" },
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "搬房間與多選",
-      text: "拖房名搬房間，位置會記住。按住 Ctrl 點房間加選，Ctrl＋拖曳框選；選到的房間可以一起搬、一起刪（要先清空）、一起接上。" },
+      text: "拖房名搬房間，位置會記住。按住 Ctrl 點房間加選，Ctrl＋拖曳框選；選到的房間可以一起搬、一起刪（要先清空）、一起接上。點空白處取消選取。" },
     { sel: "[data-room]", where: "（有兩間以上的房間時，拖近就能接在一起）", title: "房間接在一起",
       text: "把一間房拖到另一間的某一面旁邊（地板四個方向，或上下疊），會自己吸過去接上，兩間共用白板：接上的房會一起列出對方的白板，只能看，各自只改自己的。房名底下寫「共用白板：R2」，拖開就解除。選了好幾間時，底下有「接在一起」（排成一列、相鄰的共用白板）、「取消選取」、「刪除」。選了其中一間時，「連同相連的」把接在一起的房一起選起來，可以一起拖。" },
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "房名底下的標示",
@@ -5563,13 +5991,13 @@ const TOUR_TOPICS = [
     { sel: "#target", demo: { sel: true }, title: "送到：這句話會去哪裡",
       text: "這格顯示底下輸入框的訊息會送給誰。導覽剛替你選了一間房，所以這裡寫的是那間房；沒選房間就是跟常駐代理講。點上方的「常駐」或「維修」會進入跟它講話的模式，再點一下離開。導覽結束會把選取還原。" },
     { sel: "#clip", title: "附檔",
-      text: "按這裡附檔案。在畫面任何地方直接貼上截圖，或把檔案拖到底下的輸入列，也會附在下一則訊息上。" },
+      text: "按這裡附檔案。直接貼上截圖，或把檔案拖到底下的輸入列也可以，都會附在下一則訊息上。對話視窗有自己的附檔鈕，貼在或拖進哪個視窗，就附在那個視窗。" },
     { sel: ".win", where: "（目前沒有房間，先開一間房，這裡就會真的打開它的對話視窗）", demo: { win: true }, side: "right", title: "打開房間的對話視窗",
       text: "導覽替你打開了這間房的對話視窗。平常點房間上冒出的泡泡，或選了房間按「看對話」，就是這個視窗。視窗打開就停在最新一則，往上捲才載入更早的；按 ✕ 關掉，會變回泡泡。導覽結束時，視窗會自己關回去。" },
     { sel: ".win .wform textarea", where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "視窗自己的輸入框",
       text: "視窗底下有自己的輸入框，打進去的話直接送給這間房，Enter 送出，Shift＋Enter 換行。導覽不會替你送出任何訊息。" },
     { sel: "#suggest", where: "（目前沒有房間，先開一間房才能示範 @ 名單）", demo: { win: true, at: true }, side: "right", title: "打 @ 跳出成員名單",
-      text: "剛剛導覽在視窗的輸入框打了一個 @（全形的 ＠ 也可以），名單就跳出來了：@全部、常駐、維修、各房的人、沒進房的對話。接著打名字可以篩選，方向鍵移動，Tab 或 Enter 選人。@ 不限房：@ 到別間房的人，訊息就記在他那間房。底下那一欄輸入框也一樣。" },
+      text: "剛剛導覽在視窗的輸入框打了一個 @（全形的 ＠ 也可以），名單就跳出來了：@全部，接著是這間房的人（負責人排第一）、維修和常駐，分隔線下面是其他房的人和沒進房的對話。接著打名字可以篩選，方向鍵移動，Tab 或 Enter 選人。@ 不限房：@ 到別間房的人，訊息就記在他那間房。底下那一欄輸入框也一樣。" },
     { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "find"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "搜尋",
       text: "放大鏡（搜尋）：打字就標出這間房所有符合的訊息，Enter 往前、Shift＋Enter 往後。" },
     { sel: () => [...document.querySelectorAll(".win header button")].find(b => b.dataset.act === "board"), where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "白板",
@@ -5578,6 +6006,10 @@ const TOUR_TOPICS = [
       text: "資料夾圖示：用這台電腦的檔案管理員（Finder、檔案總管或預設的檔案管理員）打開這間房的資料夾，這顆靠本機小幫手。房裡成員放的檔案和附件都在這裡。" },
     { sel: "#send", title: "送出",
       text: "底下那一欄按「送出」或 Enter 送出，Shift＋Enter 換行。沒有 @ 的訊息，決策模型會判斷它是講給誰聽的。" },
+    { title: "訊息上的標示",
+      text: "<p>你發的訊息會標「手機」、「電腦」或「電腦視窗」，成員也看得到。你在手機上時，要在電腦做的事它會先自己做完。</p><p>成員轉述你說過的話時，訊息下面標「✓ 原話查到」（附在哪、什麼時候）或「✗ 查無」。標查無的那句，先別當成你說的。</p>" },
+    { title: "附件、圖片和排版",
+      text: "<p>附件按「下載」，存下來是原本的檔名。</p><p>點圖片放大看：滾輪或點一下放大（手機用兩指、點兩下），拖曳移動；原大小時左右滑換張。</p><p>訊息支援簡單的 Markdown：粗體、清單、標題、連結、程式碼。</p>" },
   ] },
   { id: "judge", name: "決策模型（判官）", steps: [
     { title: "決策模型（判官）在做什麼：找對人",
@@ -5615,6 +6047,20 @@ const TOUR_TOPICS = [
       text: "點右上的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", title: "房裡的「下線 N」",
       text: "房裡下線的人收成一小疊，滑鼠停上去看名字。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" },
+    { sel: "#memberMenu [data-wait-turn]", where: "（點 Claude 或 Codex 成員的點，選單裡有這顆）", demo: { panel: "dot" }, side: "right", title: "等這一輪做完再收",
+      text: "開了，房間訊息不在它做事途中插進去，那一輪結束才送。關著（預設）是做事途中就送。" },
+  ] },
+  { id: "dm", name: "私訊", steps: [
+    { sel: "#memberMenu [data-dm]", where: "（點成員的點，選單裡有「對話」）", demo: { panel: "dot" }, side: "right", title: "開一對一私訊",
+      text: "<p>按「對話」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「對話」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>" },
+    { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左上角才有）", title: "泡泡和紅點",
+      text: "<p>開著跟它的對話框時，它的點左上角有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
+    { title: "看它這一輪在做什麼",
+      text: "它在跑的時候，對話框上面顯示「正在回答…」或「正在做…」。點一下看這一輪的每一步，再點一次收起來。要本機小幫手開著；遠端成員只看得到送到哪一步。" },
+    { title: "立刻送",
+      text: "<p>成員正在跑指令時，訊息要等那個指令跑完才進得去。不想等就按「立刻送」：私訊在對話框上面，房間訊息在那則下面的「還沒收到」旁邊。</p><p>用房間開的視窗都能立刻送；沒經房間開的（自己在終端機開的）才送不了，會顯示「不能立刻送」，點開看原因。</p>" },
+    { title: "視窗裡講的也在這裡",
+      text: "你在成員自己的視窗打的話，和它那一輪的回答，也會出現在對話框。它那一輪寫給你的內容會整段貼回來。" },
   ] },
   { id: "top", name: "上方狀態列", steps: [
     { sel: () => document.querySelector("#top [data-role][data-drag]") || document.querySelector("#top [data-role]"), side: "bottom", title: "維修與常駐：兩個職位鈕",
@@ -5654,7 +6100,7 @@ const TOUR_TOPICS = [
     { sel: ".room-note", where: "（房間有事需要處理時，房間底下會出現「● 待處理」）", title: "房間底下的待處理",
       text: "房間記著「誰還欠一個回應」，例如「● 待處理：送不到 2・@你 1」。點它打開對話視窗，最上面列出每一條。" },
     { sel: ".win .nh", where: "（房間有待處理的事時，對話視窗最上面才有這一列）", demo: { win: true }, side: "right", title: "知道了與四種提醒",
-      text: "每一條可以按「知道了」，也可以「全部知道了」。<b>@某人</b>：他在那間開口就自己關。<b>暫停</b>：解除暫停就關。<b>送不到</b>：那個成員之後收到訊息、下線或離開那間就關。<b>待驗收</b>：任務結案就關。" },
+      text: "超過三條會先收成一行「待處理 N 則」，點開看清單，再點某一條看全文。每一條可以按「知道了」，也可以「全部知道了」。<b>@某人</b>：他在那間開口就自己關。<b>暫停</b>：解除暫停就關。<b>送不到</b>：那個成員之後收到訊息、下線或離開那間就關。<b>待驗收</b>：任務結案就關。" },
   ] },
   { id: "left", name: "左邊的面板", side: "right", steps: [
     { sel: () => document.querySelector(".dialog.accp") || document.querySelector("[data-loosecard]"), where: "（有建議等你決定、而且不屬於畫面上任何對話時，左邊最上面才會出現「等你決定 N」）", demo: { panel: "loose" }, title: "等你決定 N",
@@ -5673,6 +6119,20 @@ const TOUR_TOPICS = [
       text: "左邊列出這台電腦上每個 Claude、Codex 帳號的 5 小時與 7 天用量，以及什麼時候重置，在跑的成員數也寫在卡上。開新成員時，會挑還有額度的帳號。用量到提醒線時卡片變紅；成員的上下文用到七成，轉送程式會提醒負責人換人。" },
     { sel: "#quota", where: "（本機小幫手開著才有左邊的額度欄）", title: "新增、修改、收起來",
       text: "點帳號卡出選單：「改」（資料夾、提醒線）和「拿掉」（只是不在這裡顯示，帳號本身不受影響）；最下面「＋ 加帳號」新增；標題旁 ↻ 現在重查、◂ 把整欄收成一個「額度 ▸」小標籤。帳號設定存在這台電腦，每台機器各自一份。" },
+  ] },
+  { id: "settings", name: "通知與設定", steps: [
+    { sel: "#appCard", where: "（用 https 或 localhost 打開時，左邊才有「App」）", side: "right", title: "開通知",
+      text: "按左邊的「App」：可以加到主畫面，通知按「開啟」、允許，再按「送一則測試」的「測試」。「對話框」那一段可以把某間房設成「會通知」。" },
+    { title: "什麼時候會通知",
+      text: "<p>有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時通知，只寫誰在哪間房找你。</p><p>常駐對話框是維修、常駐的專屬管道，和你設成「會通知」的房。主人在裡面 @ 別人的那則是在跟成員講話，不通知。</p>" },
+    { sel: "#deskSettings", side: "bottom", title: "設定",
+      text: "「設定」裡有重新載入、語言和成員上下文。用鑰匙登入的頁面還有「這台的鑰匙」。" },
+    { sel: ".mobilePanel [data-lang]", demo: { panel: "settings" }, title: "語言",
+      text: "按「中文」或「English」：畫面、指令和送給成員的規則一起換，所有裝置共用。" },
+    { sel: ".mobilePanel [data-ctxmode]", demo: { panel: "settings" }, title: "成員上下文",
+      text: "選「自動」或「固定分母」，填用到幾 % 提醒負責人換人，按「儲存」。" },
+    { title: "重新載入與新版本",
+      text: "<p>出現「有新版本，點這裡更新」就點一下。App 沒有網址列，用「設定」裡的「重新載入」。</p><p>連不上核心時，最上面出現「連線中斷，重新連線中…」，連上後自己補上這段時間的訊息，打到一半的字會留著。</p>" },
   ] },
   { id: "tools", name: "本機工具", side: "left", steps: [
     { sel: "#tooldock", where: "（右邊的小球是登記過的本機工具，還沒登記就沒有）", title: "右邊這一欄放本機網頁",
@@ -5703,7 +6163,7 @@ const TOUR_TOPICS = [
     { sel: "#outside", title: "對話自己出現在上面",
       text: "跑一次 <code>python3 contrib/add-room-hooks.py</code>（README「安裝」第 4 步「接上本機的 coding agent」）設定好 hook 和 MCP 之後，每個對話第一次在裡面打字，就會自己出現在上面這排「沒進房」。名字先用工作資料夾，等對話有了自己的名稱就改成那個名稱，之後對話改名也會跟著改，直到你手動改名。" },
     { sel: "#outside", title: "放進房間、派人做事",
-      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號；加 <code>--worktree</code> 就開在獨立的程式碼副本，做完用 <code>room merge</code> 合回來），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
+      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號；加 <code>--worktree</code> 就開在獨立的程式碼副本，做完用 <code>room merge</code> 合回來；副本還有沒合的東西就把成員收掉時，房裡會提醒），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
   ] },
   { id: "cloud", name: "接上雲端常駐代理（Muse、Dots、Duet）", steps: [
     { sel: () => { const c = document.querySelector('#svg circle[fill="url(#orb-cloud)"]'); return c && c.closest("g.dot"); }, where: "（登記了雲端助理，房裡才會有檸檬黃的點）", title: "雲端助理是檸檬黃的點",
@@ -5722,6 +6182,24 @@ const TOUR_TOPICS = [
       text: "鑰匙用 <code>bin/room key &lt;名字&gt; --out &lt;檔案&gt; --user</code> 在本機發，貼進問你的框，會記在這個瀏覽器；<code>--revoke</code> 收回。" },
     { title: "拿不到真鑰匙：改用簽章",
       text: "有些代理平台不讓模型拿到真鑰匙。這時對方自己產生 Ed25519 金鑰，你用 <code>bin/room pubkey &lt;名字&gt; \"&lt;公鑰&gt;\" --user</code> 登記公鑰，之後它的每個請求帶簽章。遠端身分由鑰匙決定，只能用自己的身分監聽；發鑰匙、指定全域角色只能在本機做；常駐型代理不能刪房間。" },
+  ] },
+  { id: "phone", name: "手機與 App", steps: [
+    { title: "用手機打開",
+      text: "<p>手機經 https 網址（例如 Tailscale Serve）連到 8776 埠，貼上使用者鑰匙就能用。可以加到主畫面，安卓也可以自己建 APK（步驟在 README「自己建 Android 版 Agent Rooms」）。</p><p>手機上的「?」是手機的操作說明。</p>" },
+    { title: "安卓 App：連線與通知",
+      text: "<p>「設定」→「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。</p><p>「螢幕關掉時保持喚醒」開著，通知幾秒就到，但比較耗電；「心跳間隔」預設 2 分鐘；「電池設定」改成「不受限制」。改網址或鑰匙按「修改連線」。App 畫面和通知頻道的語言跟著核心。</p>" },
+    { title: "傳到手機",
+      text: "<p>請維修或常駐傳給你，或自己在電腦跑 <code>bin/room handoff \"文字\" --user</code>：每台開著的房間頁面跳出卡片，按「複製」。密碼、鑰匙用 <code>bin/room handoff --secret - --user &lt; 檔案</code>，預設遮住。</p><p>複製一次或 10 分鐘後消失。</p>" },
+    { title: "傳到電腦",
+      text: "手機上點「個人」→「傳到電腦」，貼上文字按「傳送」，到電腦直接貼上。要本機小幫手開著；Linux 要裝 <code>wl-clipboard</code> 或 <code>xclip</code>。" },
+    { title: "剪貼簿同步（安卓 App）",
+      text: "<p>安卓 App 開著「常駐連線」時，電腦上複製的文字幾秒內就在手機的剪貼簿。密碼管理程式標成機密的不送。</p><p>手機往電腦：複製後按狀態通知上的「傳到電腦」，或在別的 App 選「分享」→「傳到電腦」。「設定」裡電腦和手機各有一個開關。</p>" },
+    { title: "把鑰匙帶到另一個 App",
+      text: "在已經登入的手機瀏覽器按「設定」→「這台的鑰匙」→「複製」，貼到另一個 App（例如安卓 App 第一次登入）。鑰匙不會顯示出來。" },
+    { title: "手指拖拉要先長按",
+      text: "<p>用手指拖人、職位鈕、房間、工具球、看板卡片，要按住 0.6 秒拿起來再拖；直接滑是捲動或平移。滑鼠照舊按下就能拖。</p><p>想在拿起時震動，到「設定」開「長按拿起時震動」：預設關，只存在這台裝置，iPhone 不支援。</p>" },
+    { title: "手機地圖的點空白",
+      text: "有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。" },
   ] },
 ];
 
@@ -5801,6 +6279,7 @@ const tourDemo = {
     else if (name === "cal") mePanel("cal");
     else if (name === "todo") mePanel("todo");
     else if (name === "loose") { if ((S.loose || []).length) loosePanel(); }
+    else if (name === "settings") openSettings();
     else if (name === "rolePick") dialog(assignDialog("maintainer", rolePool()));      // 只示範長相：導覽一走開就關，不會指定
     else if (name === "dot") {
       const room = rooms().find(r => r.members && r.members.length), m = room && room.members[0];
@@ -5962,7 +6441,8 @@ async function pushHash(endpoint) {
 function reloadPage() { location.reload(); }
 // 下拉重新載入：只有手勢從頁面最上面開始才算（頂列、或已經在最頂的清單／抽屜）。
 // 對話視窗、地圖、看圖、面板和任何自己會捲動或拖曳的地方都不算，所以不會跟它們本來的拖曳打架。
-const PULL = { need: 90, max: 130, zone: "#top, #mobileRooms, #quota", skip: ".win, .layer, #stage, #toolpane, #bar, #roombar, #suggest, input, textarea, select" };
+// 頂列裡的人和職位鈕也能拖（data-grab，見 grabbable）：從它們往下拉是拖出來，不是重新載入。
+const PULL = { need: 90, max: 130, zone: "#top, #mobileRooms, #quota", skip: ".win, .layer, #stage, #toolpane, #bar, #roombar, #suggest, [data-grab], input, textarea, select" };
 const pull = { id: null, x: 0, y: 0, dy: 0, on: false };
 function pullAllowed(t) {
   if (!mobileLayout() || S.layers.length || typingOpen() || !(t instanceof Element)) return false;
@@ -6009,11 +6489,19 @@ addEventListener("touchcancel", () => { pull.dy = 0; pullEnd(); }, { passive: tr
 const updateBar = $("updatebar");
 updateBar.onclick = () => reloadPage();
 function offerUpdate() { updateBar.classList.add("on"); }
-if (pwa.secure) {
-  const hadController = !!navigator.serviceWorker.controller;      // 第一次安裝（原本沒有 controller）不算「新版」
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController) offerUpdate(); });
-  let lastCheck = Date.now();
-  const checkUpdate = () => { lastCheck = Date.now(); pwa.reg?.update().catch(() => {}); };
+if (pwa.secure || apk) {
+  let lastCheck = Date.now(), look;
+  if (apk) {      // App 殼不用 service worker：自己看 sw.js 裡的畫面版本變了沒
+    const build = async () => /const BUILD = "(\w+)"/.exec(await (await fetch("/sw.js", { cache: "no-store" })).text())?.[1];
+    let mine;
+    look = async () => { const now = await build(); if (mine && now && now !== mine) offerUpdate(); mine ||= now; };
+    look().catch(() => {});
+  } else {
+    const hadController = !!navigator.serviceWorker.controller;      // 第一次安裝（原本沒有 controller）不算「新版」
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController) offerUpdate(); });
+    look = async () => pwa.reg?.update();
+  }
+  const checkUpdate = () => { lastCheck = Date.now(); look().catch(() => {}); };
   document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastCheck > 5 * 60e3) checkUpdate(); });
   setInterval(() => { if (!document.hidden && Date.now() - lastCheck > 30 * 60e3) checkUpdate(); }, 5 * 60e3);
 }
@@ -6074,7 +6562,7 @@ async function pushResync() {
   } catch (e) { /* 下次打開再對 */ }
 }
 function appCard() {
-  if (apk) return el("button", { class: "mebtn", id: "appCard", on: { click: () => Capacitor.Plugins.Rooms.settings() } },
+  if (apk) return !apkCan("settings") ? null : el("button", { class: "mebtn", id: "appCard", on: { click: () => apkCall("settings") } },
     el("b", { text: "App" }), el("span", { class: "me-n", text: "連線與通知" }));
   if (!pwa.secure) return null;
   const on = pushCapable() && store.get("pushOn", false) && Notification.permission === "granted";
@@ -6140,6 +6628,80 @@ async function appPanel() {
   await draw();
 }
 
+// ── 電腦和手機互傳一段文字（room handoff、「傳到電腦」）──────────────
+// 內容只放在這個變數裡，不進 localStorage；核心那邊也只在記憶體，複製一次或 10 分鐘後就消失。
+const hand = { items: new Map(), done: new Set(), seen: "" };
+async function syncHandoff() {
+  const ids = S.ov.handoff || [], now = ids.join();
+  for (const id of hand.done) if (!ids.includes(id)) hand.done.delete(id);
+  // 複製過、但上次沒能通知核心的：再說一次，其他裝置的卡片才會跟著消失
+  for (const id of hand.done) api("POST", "/api/handoff/drop", { id }).catch(() => {});
+  if (now === hand.seen) return;
+  const got = ids.length ? await api("GET", "/api/handoff") : [];
+  hand.seen = now;
+  const keep = new Set(got.map(x => x.id));
+  for (const id of [...hand.items.keys()]) if (!keep.has(id)) forgetHand(id);
+  for (const x of got) {
+    if (hand.items.has(x.id) || hand.done.has(x.id)) continue;
+    const item = { ...x, timer: setTimeout(() => forgetHand(x.id), x.seconds * 1000) };
+    item.card = handCard(item);
+    hand.items.set(x.id, item);
+    $("handoff").append(item.card);
+  }
+}
+function forgetHand(id) {
+  const item = hand.items.get(id);
+  if (!item) return;
+  clearTimeout(item.timer);
+  item.card.remove();
+  hand.items.delete(id);
+}
+function finishHand(id) {
+  hand.done.add(id);
+  forgetHand(id);
+  api("POST", "/api/handoff/drop", { id }).catch(() => {});       // 沒送到的，下次更新時再說一次
+}
+function handCard(item) {
+  const text = el("div", { class: "txt" }), note = el("small", { text: "複製一次或 10 分鐘後就消失" });
+  const show = on => { text.textContent = on ? item.text : "••••••••"; text.classList.toggle("masked", !on);
+    if (eye) eye.textContent = on ? "遮住" : "顯示"; };
+  const button = (label, attrs, fn) => { const b = el("button", { type: "button", text: label, ...attrs }); bindTypingControl(b, fn); return b; };
+  const eye = item.secret ? button("顯示", { "data-handshow": "1" }, () => show(text.classList.contains("masked"))) : null;
+  const copy = button("複製", { "data-handcopy": "1" }, async () => {
+    if (await copyText(item.text, item.secret)) { finishHand(item.id); toast("已複製"); return; }
+    show(true);
+    note.textContent = "瀏覽器不准寫剪貼簿：長按上面的文字自己複製，好了再按丟掉";
+  });
+  show(!item.secret);
+  return el("div", { class: "handcard", role: "group", "aria-label": "電腦傳來一段文字", "data-hand": item.id },
+    el("b", { text: item.secret ? "電腦傳來一段文字（機密）" : "電腦傳來一段文字" }), note, text,
+    el("div", { class: "acts" }, copy, eye, button("丟掉", { "data-handdrop": "1" }, () => finishHand(item.id))));
+}
+// 手機 → 電腦：經主機的轉送請小幫手寫進電腦的剪貼簿，不經過核心，哪裡都不留
+function pcCard() {
+  if (!mobileHelper()) return null;
+  return el("button", { class: "mebtn", id: "toComputer", on: { click: () => toComputer() } },
+    el("b", { text: "傳到電腦" }), el("span", { class: "me-n", text: "把一段文字放進電腦的剪貼簿" }));
+}
+function toComputer() {
+  const box = mobilePanel("傳到電腦");
+  const area = el("textarea", { id: "toComputerText", rows: "5", placeholder: "貼上或輸入文字", "aria-label": "要傳到電腦的文字",
+    autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  const status = el("small", { text: "送出後到電腦上直接貼上。這段文字不留紀錄。", "aria-live": "polite" });
+  const go = el("button", { id: "toComputerSend", text: "傳送", on: { click: async () => {
+    const body = { text: area.value };
+    if (!body.text.trim()) return void (status.textContent = "還沒有文字");
+    if (new Blob([JSON.stringify(body)]).size > 65536) return void (status.textContent = "太長了：一次最多 64 KB，長的請用附檔");
+    go.disabled = true; status.textContent = "傳送中…";
+    try {
+      const got = await local("POST", "/local/clipboard", body);
+      if (!got.copied) throw new Error(got.why || "電腦沒有回報成功");
+      area.value = ""; closeTop(); toast("已放進電腦的剪貼簿");
+    } catch (e) { status.textContent = "沒成功：" + e.message; go.disabled = false; }
+  } } });
+  box.append(area, status, el("div", { class: "row" }, go));
+}
+
 // ── 啟動與更新 ───────────────────────────────────
 let refreshing, refreshAgain = false;
 function refresh() {
@@ -6158,12 +6720,15 @@ async function refreshOverview() {
   try {
     const firstLoad = !S.ov;
     const calBefore = JSON.stringify((S.ov && S.ov.calendar) || null);
+    const told = Object.entries(dmGone).filter(([, g]) => g.told);
     S.ov = await api("GET", "/api/overview");
+    // 核心收到「關了」之後才問的總覽可以信：還說開著，就是別台裝置正開著
+    for (const [s, g] of told) if (dmGone[s] === g) { delete dmGone[s]; if (agentBy(s)?.dm?.open) S.dirty = true; }
     checkLanguage();
     if (JSON.stringify(S.ov.calendar) !== calBefore) drawQuota();
     // 心跳與判官建議會讓總覽改版，但不影響畫布。線上、下線等狀態仍在比對範圍內。
     const key = S.ov === paintedOverview ? paintedKey : JSON.stringify({
-      ...S.ov, agents: agents().map(({ seen, shelve_hint, ...a }) => a)
+      ...S.ov, handoff: 0, agents: agents().map(({ seen, shelve_hint, ...a }) => a)
     });
     if (key !== paintedKey || S.dirty) {
       paintOverview(firstLoad);
@@ -6176,21 +6741,22 @@ async function refreshOverview() {
       if (b.isConnected) check(); else activeWindows.delete(b);
     }
     offerCleanup();
+    syncHandoff().catch(() => {});                  // 沒拿到的，下次更新再拿
     // 對話有獨立的分頁游標，304 時也要補漏、重試。
     await Promise.all(Object.keys(S.wins).map(refreshWin));
   } catch (e) { if (!link.down) toast("連不上核心：" + e.message); }
 }
 function startOverviewUpdates() {
-  let request, retry, polling, streamReady;
+  let request, retry, polling, streamReady, streamTries = 0;
   function pollEvery(ms) {
     clearInterval(polling);
-    polling = setInterval(refresh, ms);
+    polling = setInterval(() => { if (!link.down) refresh(); }, ms);   // 斷線中只由 probeLink 按拉長的間隔試
   }
   async function connect() {
     const own = new AbortController();
     request = own;
     const headers = { Accept: "text/event-stream", ...bearerHeaders() };
-    let watchdog;
+    let watchdog, readyAt;
     const resetWatchdog = () => {
       clearTimeout(watchdog);
       watchdog = setTimeout(() => own.abort(), 30000);
@@ -6211,6 +6777,7 @@ function startOverviewUpdates() {
         if (!frames.includes("data: update")) continue;
         if (!streamReady) {
           streamReady = true;
+          readyAt = Date.now();
           // 在線狀態可能只因時間經過而變，低頻校對也能補讀對話。
           pollEvery(30000);
         }
@@ -6222,12 +6789,15 @@ function startOverviewUpdates() {
       own.abort();
       if (request === own) {
         request = null;
+        // 撐過一陣子的串流才把重接間隔歸零
+        if (readyAt && Date.now() - readyAt > 30000) streamTries = 0;
         if (streamReady) {
           streamReady = false;
           pollEvery(2500);
+          setLink(false);                        // 連著的串流斷了：先出提示，馬上抓一次總覽確認
           refresh();
         }
-        retry = setTimeout(connect, 15000);
+        retry = setTimeout(connect, retryIn(streamTries++));
       }
     }
   }
@@ -6243,12 +6813,12 @@ function startOverviewUpdates() {
     clearTimeout(retry);
     clearInterval(polling);
   }
+  link.restream = () => { stop(); streamTries = 0; start(); };
   addEventListener("pagehide", stop);
   // APK 在背景只留原生通知連線，不再收總覽心跳或輪詢小幫手。
   if (apk) document.addEventListener("visibilitychange", () => {
     if (document.hidden) stop();
     else { start(); refresh(); }
-    dmPresence(true);
   });
   addEventListener("pageshow", e => { if (e.persisted) start(); });
   start();
@@ -6277,30 +6847,130 @@ $("newRoom").addEventListener("click", newRoom);
 // 選檔視窗還沒收起來又叫一次（手機開得慢，會再點一下），Chrome 會丟掉第一個視窗選的檔案，選完又跳出第二個視窗。
 // 所以一次只叫一個：選好或取消就放行。有的瀏覽器取消時不通知，過了 PICK_WAIT 也放行，附檔鈕不會一直沒反應。
 const PICK_WAIT = 5000;
-let pickingAt = -PICK_WAIT;
-function pickFiles() {
+let pickingAt = -PICK_WAIT, pickingFor;                         // pickingFor：選好的檔案附到哪一份清單，沒寫就是底下那欄
+function pickFiles(from = "filepick", draft) {
   if (performance.now() - pickingAt < PICK_WAIT) return;
-  pickingAt = performance.now();
-  $("filepick").click();
+  pickingAt = performance.now(); pickingFor = draft;
+  $(from).click();
 }
-bindTypingControl($("clip"), pickFiles);
-$("filepick").addEventListener("change", e => { pickingAt = -PICK_WAIT; addFiles([...e.target.files]); e.target.value = ""; });
-$("filepick").addEventListener("cancel", () => { pickingAt = -PICK_WAIT; });
-// 貼上截圖：游標不在輸入框也收（例如剛點過房間或對話視窗）；別的輸入框（白板、搜尋）裡貼的不攔
+for (const box of [$("filepick"), $("photopick")]) {
+  box.addEventListener("change", e => { pickingAt = -PICK_WAIT; addFiles([...e.target.files], pickingFor); e.target.value = ""; });
+  box.addEventListener("cancel", () => { pickingAt = -PICK_WAIT; });
+}
+// 手機先選相片（系統的相簿，可以多選）或檔案。電腦的選檔視窗兩種都選得到，iPhone 點下去系統自己就會問，這兩個直接開。
+const CLIP_ICONS = {
+  photo: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM10 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM21 15l-5-5L5 20",
+  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"
+};
+function clipMenu() {
+  if (!mobileLayout() || isIOS()) return pickFiles();
+  if (performance.now() - pickingAt < PICK_WAIT) return;      // 選檔視窗還沒收起來
+  popMenu($("clip"), "附檔", [
+    { id: "photo", icon: CLIP_ICONS.photo, text: "相片", click: () => pickFiles("photopick") },
+    { id: "file", icon: CLIP_ICONS.file, text: "檔案", click: () => pickFiles() }
+  ], true);
+}
+bindTypingControl($("clip"), clipMenu);
+// 安卓 App 殼：使用者點了鍵盤上的圖片（插入螢幕擷取畫面、剪貼簿、貼圖），原生那邊讀出內容交過來（RoomsWebView.java）
+function keyboardImage(type, data) {
+  if (document.activeElement !== $("input")) return toast("圖片只能附在底下的訊息欄");      // 白板、記事本這些只收文字
+  attachPasted([new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], "image.png", { type })]);
+}
+function attachPasted(files, draft) {
+  addFiles(files, draft);
+  if (!mobileLayout()) (draft ? draft.box.parentNode.querySelector("textarea") : $("input")).focus();
+  toast(`附上 ${files.length} 個檔案，打字後按送出`);
+}
+// 安卓鍵盤只在輸入框說「我收圖片」時才給「插入螢幕擷取畫面」。Chrome 只替 contenteditable="true" 說這句
+// （textarea 和 plaintext-only 都不算，看 ime_adapter_android.cc 的 GetSupportedMimeTypes；144 版起才有），
+// 點了之後送來一個帶檔案的 paste。所以只有安卓 Chrome 把 textarea 換成這個，對外照樣是 value、selectionStart、
+// disabled、placeholder，其他程式不用分辨。App 殼由原生那邊自己說、電腦和 iPhone 用不到，都照舊用 textarea。
+const RICH_SINCE = 144;
+function richInput(old) {
+  const box = el("div", { id: old.id, contenteditable: "true", role: "textbox", "aria-multiline": "true", tabindex: "0" });
+  const block = n => /^(DIV|P|LI|PRE|BLOCKQUOTE|H[1-6])$/.test(n?.nodeName);
+  let at = [0, 0];                                        // 沒有焦點時記著的游標；不動真的選取，動了會跳出鍵盤
+  // 裡面平常只有一段純文字。換行、貼上的當下瀏覽器會放進 <div>、<br>，讀的時候照畫面上的行數算。
+  // 給了節點和位置就回那裡是第幾個字；最後面的一個換行只是撐出空白行用的，不算內容
+  function read(node, offset) {
+    let text = "", found = null, last = null;
+    (function walk(n) {
+      const prev = n === box ? null : n.previousSibling;
+      if (prev && (block(n) || block(prev)) && !prev.data?.endsWith("\n")) text += "\n";
+      if (n.nodeType === Node.TEXT_NODE) { if (n === node) found = text.length + offset; text += n.data; last = n; return; }
+      if (n.nodeName === "BR") { if (n.nextSibling && !block(n.nextSibling)) text += "\n"; last = n; return; }
+      [...n.childNodes].forEach((kid, i) => { if (n === node && i === offset) found = text.length; walk(kid); });
+      if (n === node) found ??= text.length;
+    })(box);
+    if (last?.data?.endsWith("\n")) text = text.slice(0, -1);
+    return node ? Math.min(found ?? text.length, text.length) : text;
+  }
+  function range() {
+    const s = getSelection();
+    if (document.activeElement !== box || !s.rangeCount || !box.contains(s.anchorNode)) return at;
+    const r = s.getRangeAt(0);
+    return [read(r.startContainer, r.startOffset), read(r.endContainer, r.endOffset)];
+  }
+  function select(from, to) {
+    const max = read().length;
+    at = [Math.min(from, max), Math.min(Math.max(from, to), max)];
+    if (document.activeElement !== box) return;
+    const node = box.firstChild || box;
+    getSelection().setBaseAndExtent(node, node === box ? 0 : at[0], node, node === box ? 0 : at[1]);
+  }
+  function write(text, from = text.length, to = from) {
+    box.textContent = text + (text.endsWith("\n") ? "\n" : "");
+    select(from, to);
+  }
+  // 組字中不能動內容，輸入法會斷掉；組完再收成純文字
+  const tidy = () => { if (box.childElementCount || box.childNodes.length > 1) { const [from, to] = range(); write(read(), from, to); } };
+  box.addEventListener("input", e => { if (!e.isComposing) tidy(); });
+  box.addEventListener("compositionend", tidy);
+  document.addEventListener("selectionchange", () => { if (document.activeElement === box) at = range(); });
+  box.addEventListener("paste", e => {                    // 文字只收純文字；圖片和檔案留給下面整頁共用的那段
+    if (e.clipboardData?.files.length) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, e.clipboardData?.getData("text/plain") || "");
+  });
+  Object.defineProperties(box, {
+    value: { get: () => read(), set: v => { if (read() !== String(v ?? "")) write(String(v ?? "")); } },
+    selectionStart: { get: () => range()[0], set: n => select(n, Math.max(n, range()[1])) },
+    selectionEnd: { get: () => range()[1], set: n => select(Math.min(n, range()[0]), n) },
+    placeholder: { get: () => box.getAttribute("placeholder") || "",
+      set: v => { if (box.placeholder !== v) { box.setAttribute("placeholder", v); box.setAttribute("aria-label", v); } } },
+    disabled: { get: () => box.contentEditable === "false", set: v => {
+      if (box.disabled === !!v) return;                   // 一樣就不碰：重設會讓鍵盤重來
+      box.contentEditable = v ? "false" : "true"; box.setAttribute("aria-disabled", !!v);
+    } },
+    setSelectionRange: { value: select },
+    focus: { value: opts => { const keep = at; HTMLElement.prototype.focus.call(box, opts); select(...keep); } }
+  });
+  box.placeholder = old.placeholder; box.value = old.value;
+  old.replaceWith(box);
+}
+if (!apk && +(/Android.*Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || 0) >= RICH_SINCE) richInput($("input"));
+// 貼上截圖：在哪個對話視窗裡貼（打字的框或剛點過的對話內容），就附在那個視窗；其他地方附在底下那欄。別的輸入框（白板、搜尋）裡貼的不攔
 document.addEventListener("paste", e => {
   const cd = e.clipboardData;
   if (!cd) return;
   const other = e.target.closest && e.target.closest("input, textarea, [contenteditable]");
-  if (other && other.id !== "input") return;
+  if (other && other.id !== "input" && !other.closest(".wform")) return;
   let files = [...(cd.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile()).filter(Boolean);
   if (!files.length) files = [...(cd.files || [])];
   if (!files.length) return;
-  e.preventDefault(); addFiles(files); if (!mobileLayout()) $("input").focus();
-  toast(`附上 ${files.length} 個檔案，打字後按送出`);
+  e.preventDefault(); attachPasted(files, formFiles(e.target) || undefined);
 });
-$("bar").addEventListener("dragover", e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); $("bar").classList.add("drop"); } });
-$("bar").addEventListener("dragleave", () => $("bar").classList.remove("drop"));
-$("bar").addEventListener("drop", e => { e.preventDefault(); $("bar").classList.remove("drop"); addFiles([...e.dataTransfer.files]); });
+// 把檔案拖進來：底下那欄和每個對話視窗共用。draft() 回要附到哪一份清單，沒有就是底下那欄
+function dropFiles(node, draft = () => null) {
+  node.addEventListener("dragover", e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); node.classList.add("drop"); } });
+  node.addEventListener("dragleave", e => { if (!node.contains(e.relatedTarget)) node.classList.remove("drop"); });
+  node.addEventListener("drop", e => {
+    node.classList.remove("drop");
+    if (!e.dataTransfer.files.length) return;             // 拖的是文字：照瀏覽器原本的放進輸入框
+    e.preventDefault(); addFiles([...e.dataTransfer.files], draft() || undefined);
+  });
+}
+dropFiles($("bar"));
 bindTypingControl($("send"), send);
 $("input").addEventListener("input", onInput);
 $("input").addEventListener("input", fitInput);
@@ -6441,6 +7111,11 @@ new ResizeObserver(() => {
   document.documentElement.style.setProperty("--top-h", h + "px");
   drawTools(); placeRoombar();
 }).observe($("top"));
+// 斷線提示出現、消失或換行：量它的高度讓位，跟著頂列移動的工具和浮出來的按鈕重排
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--link-h", $("linkbar").offsetHeight + "px");
+  drawTools(); placeRoombar(); scheduleFloatDodge();
+}).observe($("linkbar"));
 const floatResize = new ResizeObserver(scheduleFloatDodge);
 floatResize.observe($("stage"));
 floatResize.observe($("roombar"));

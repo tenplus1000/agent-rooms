@@ -120,7 +120,7 @@ class CodexWaitTurnTest(LiveServer):
             return {"turn": {"id": "t1"}}, None
         got = self.core.listen("s-cx", wait=0, triggers_only=True, consume=False)
         with mock.patch.object(dispatch, "locate", return_value=("cli", "/sock", "測試帳號")), \
-                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), \
+                mock.patch.object(dispatch, "adapter", adapter), mock.patch.object(dispatch.time, "sleep"), mock.patch.object(dispatch.Worker, "hold"), \
                 mock.patch.object(dispatch, "window_open", return_value=False), \
                 mock.patch.object(dispatch, "user_active", return_value=user_active), \
                 mock.patch.object(dispatch, "edit_blocked", return_value=blocked), \

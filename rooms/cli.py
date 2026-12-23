@@ -143,6 +143,16 @@ def stdin_text(a):
         setattr(a, wants[0], text)
 
 
+def secret_text(a):
+    """機密內容不能寫在指令列：會留在 shell 的歷史、ps 看得到，agent 下的指令還會進它的對話紀錄（HS 搜得到）。
+    人在終端機直接打時用不顯示的輸入。"""
+    if a.text != "-":
+        sys.exit(tr("--secret 的內容不能寫在指令列（會留在 shell 歷史和對話紀錄），改從 stdin 給：room handoff --secret - < 檔案"))
+    if sys.stdin is not None and sys.stdin.isatty():
+        import getpass
+        a.text = getpass.getpass(tr("貼上要傳的內容（不會顯示），按 Enter 送出："))
+
+
 def hs_lookup(text, at="", session="", seconds=None):
     """核心查無之後用 HS 再查一次：查到回那一筆，沒有回 None。沒裝 HS 就當沒有這一步；裝了但沒答出來，在 stderr 講一聲。"""
     from rooms import hs
@@ -193,6 +203,20 @@ FYI_NOTE = "〔你沒被點名：這則是給別人的，房間判斷跟你的�
 DM_NOTE = ("〔{0} 在跟你一對一對話，等於直接在你的視窗打字。照常在這裡回答就好，這一輪最後的回答會整段原文出現在他的對話框；"
            "不用 room say，內容也不要貼到房間〕")
 
+# 雲端成員沒有「這一輪最後的回答」可以貼：各自照它收得到、發得出去的方式回
+DM_NOTE_SLACK = ("〔{0} 在跟你一對一私訊，只有他看得到你的回答。直接回在這一則的討論串，就會出現在他的對話框；"
+                 "不要在頻道另外發新的一則（那會貼進房間），內容也不要貼到房間〕")
+DM_NOTE_REMOTE = ("〔{0} 在跟你一對一私訊，只有他看得到你的回答。回他用 POST /api/rooms/{1}/post（寫法跟在房間發言一樣，房號換成 {1}），"
+                  "確認收到用 /api/ack 帶 room_id={1}；不要回在別的房間，內容也不要貼到房間。房間找你的訊息另外給，處理完這則再 listen 一次〕")
+
+
+def dm_head(event, note):
+    return tr("【使用者私訊｜來自 {0}】{1}\n", event['from_name'], note)
+
+
+def dm_head_remote(event):
+    return dm_head(event, tr(DM_NOTE_REMOTE, USER_NAME, event["room_id"]))
+
 
 def dm_first(events):
     """這一批裡有使用者私訊就先只送私訊：他等著回答，房間那些背景和找人的留著，下一次照常送（游標只推到送出去的）。"""
@@ -234,10 +258,11 @@ def commit_line(session, codex=False):
 def sent_from_mark(event):
     """使用者那則訊息是從手機還是電腦的頁面送出的；沒記（舊訊息、程式發的）就不標。"""
     where = event.get("sent_from")
-    return tr("〔{0} 從手機〕", USER_NAME) if where == "phone" else tr("〔{0} 從電腦〕", USER_NAME) if where == "desktop" else ""
+    return tr("〔{0} 從手機〕", USER_NAME) if where == "phone" else tr("〔{0} 從電腦〕", USER_NAME) if where == "desktop" \
+        else tr("〔{0} 從電腦視窗〕", USER_NAME) if where == "window" else ""
 
 
-def line_for(event, room_name, me=None, here=None, codex=False):
+def line_for(event, room_name, me=None, here=None, codex=False, slack=False):
     """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
     me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。
     here：收的人現在所在的房。別間叫他的（他負責的那間），標明要指定房號才回得到那裡；不指定會說進他所在的房。"""
@@ -246,7 +271,7 @@ def line_for(event, room_name, me=None, here=None, codex=False):
     head = tr("【房間 {0}（{1}）｜來自 {2}】", room_name, event['room_id'], event['from_name'])
     kind = event["type"]
     if kind == "post" and event.get("dm"):
-        head = tr("【使用者私訊｜來自 {0}】{1}\n", event['from_name'], tr(DM_NOTE, USER_NAME))
+        head = dm_head(event, tr(DM_NOTE_SLACK if slack else DM_NOTE, USER_NAME))
     elif here and event["room_id"] != here and me in (event.get("wake") or ()):
         head += tr("〔不是你現在所在的房，回這間要{0}〕", tr('帶 room_id=') + event['room_id'] if codex else tr('加 --room ') + event['room_id'])
     if kind == "notice":
@@ -435,10 +460,11 @@ def _last_assistant_text(transcript, tail=400_000):
 
 
 def typed_in_window(payload):
-    """這一輪是不是使用者直接打在這個視窗的：房間叫醒、背景通知、別的 agent 轉來的、程式呼叫（claude -p）都不是。"""
+    """這一輪是不是使用者直接打在這個視窗的：房間叫醒、背景通知、別的 agent 轉來的、子代理交回來的、程式呼叫（claude -p）都不是。
+    成員自己設的排程（CronCreate 這類）到點時送進來的字，hook 看不出跟打字的差別，會當成是他打的。"""
     text = str(payload.get("prompt", "")).lstrip()
     return bool(text) and "<task-notification>" not in text[:200] and not text.startswith(
-        (*REOPEN_MARKS, "<cross-session-message", "Another Claude session sent a message")) \
+        (*REOPEN_MARKS, "<cross-session-message", "Another Claude session sent a message", "<agent-message", "[Cross-session delivery notice]")) \
         and not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
 
 
@@ -521,6 +547,11 @@ def hook():
             return                # 使用者三分鐘內在這個對話打過字：那一輪不插話，等它做完由等待者送（跟 Codex 一樣）
         if full and overview and not any(a["session"] == session for a in overview.get("agents", [])):
             auto_register(session, payload)           # 沒登記過的對話：使用者開口就變成畫面上的一個點
+        if full and overview and typed_in_window(payload):
+            try:
+                mirror_typed(payload, session, overview)
+            except Exception:
+                pass              # 抄不了也不能讓這一輪收不到房間的訊息
         if overview and session in (overview.get("globals") or {}):
             return global_hook(session, event_name, full, overview, window_mark(session) if full and typed_in_window(payload) else "")
         rooms = _quick("GET", "/api/rooms", {"as": session}) or []
@@ -583,17 +614,97 @@ def hook():
 DM_RETRY = (0, 2, 5, 10, 20, 30, 60, 60, 60)     # 核心剛好在重啟：回答不能丟，隔幾秒再交（秒）
 
 
+TRANSCRIPT_LAG = (0, 0.2, 0.3, 0.5, 1, 1)          # Stop 觸發時紀錄檔常常還沒寫進最後一段：等它寫完（秒）
+
+
+def mirror_typed(payload, session, overview):
+    """使用者打在這個視窗裡的這一句：抄進他和它的私訊頻道，這一輪的回答結束時也會貼過去（見 core.dm_typed）。
+    沒有頻道的一般成員不抄，也不多打一次核心。"""
+    me = next((a for a in overview.get("agents", []) if a["session"] == session), {})
+    if me.get("dm") or session in (overview.get("globals") or {}):
+        _quick("POST", "/api/dm/typed", {}, {"session": session, "text": str(payload["prompt"]),
+                                             "turn": payload.get("prompt_id") or payload.get("turn_id") or ""})
+
+
+TYPED_SLACK = 2.0        # 他打的那句記進核心的時間，跟紀錄檔裡那一輪的開頭最多差這麼多（秒）
+
+
+def sort_typed(turns, prompt, waiting, ended):
+    """他打在視窗裡、還在等回答的那幾則，各屬於哪一輪：(這一輪的 [seq], [(被中斷的那一輪, [seq])])。
+    turns：turntext.claude_turns 的前幾輪，新的在前。先照編號對，對不到（插話的編號有時沒寫進紀錄）照時間；
+    屬於更新的那一輪的先留著，等它自己結束。找不到這一輪就回 None，由核心照編號認。"""
+    now = next((i for i, t in enumerate(turns) if prompt in t["ids"]), None)
+    if now is None:
+        return None, []
+    mine, broken = [], {}
+    for w in (w for w in waiting if w.get("typed")):
+        at = next((i for i, t in enumerate(turns) if w["turn"] and w["turn"] in t["ids"]), None)
+        if at is None and w["at"] > ended - TYPED_SLACK:
+            continue                              # 這一輪剛結束他就送出下一句：那一輪還沒寫進紀錄檔
+        if at is None:
+            at = next((i for i, t in enumerate(turns) if t["at"] and t["at"] <= w["at"] + TYPED_SLACK), len(turns))
+        if at == now:
+            mine.append(w["seq"])
+        elif at > now:
+            broken.setdefault(at, []).append(w["seq"])
+    return mine, [(turns[i] if i < len(turns) else {}, seqs) for i, seqs in sorted(broken.items(), reverse=True)]
+
+
+def turn_parts(payload, session, last, ended):
+    """(這一輪寫給使用者看的每一段文字, 他打在視窗裡的哪幾則屬於這一輪, 之前被中斷的那幾輪)，從對話紀錄讀。
+    last 是 hook 給的最後一段，紀錄檔一直沒寫進去就補在後面。
+    沒有私訊頻道的對話不讀，也不等。讀不到就回空的，核心照舊貼 last。"""
+    path = payload.get("transcript_path") or ""
+    if not os.path.isfile(path):
+        return [], None, []
+    overview = _quick("GET", "/api/overview", {})     # 問不到（核心重啟中）就當作有
+    dm = next((a["dm"] for a in (overview or {}).get("agents", []) if a["session"] == session and a.get("dm")), None)
+    if overview and not dm:
+        return [], None, []
+    try:
+        from rooms import turntext
+        prompt, parts, turns, waiting = payload.get("prompt_id") or "", [], [], (dm or {}).get("waiting") or []
+        older = any(w.get("typed") and w["turn"] != prompt for w in waiting)     # 有別輪的話在等，才往更早的紀錄讀
+        for wait in TRANSCRIPT_LAG:
+            time.sleep(wait)
+            parts, turns = [], []
+            for turn in turntext.claude_turns(path):
+                turns.append(turn)
+                if not parts and (prompt in turn["ids"] if prompt else turn["parts"]):
+                    parts = turn["parts"]
+                    if not older:
+                        break
+                if len(turns) > turntext.OTHER_TURNS:
+                    break
+            if not turntext.squash(last) or turntext.has_last(parts, last):
+                break
+        else:
+            parts = turntext.with_last(parts, last, ended) if parts else []
+        return parts, *sort_typed(turns, prompt, waiting, ended)
+    except Exception as error:
+        wait_log(session, "dm_error", repr(error)[:300])
+        return [], None, []
+
+
 def answer_dm(payload, session, ended):
-    """這一輪做完了：把最後的回答交給核心，有使用者的私訊在等才會貼進對話頻道（要不要貼由核心看紀錄決定）。
+    """這一輪做完了：把這一輪寫的文字交給核心，有使用者的話在等才會貼進對話頻道（要不要貼由核心看紀錄決定）。
     ended：這一輪結束的時間；之後才送進去的私訊不是這一輪回答的。
     Stop hook 在背景跑（asyncRewake），等核心回來不會卡住對話。"""
     text = payload.get("last_assistant_message")
     if not isinstance(text, str):
         text = _last_assistant_text(payload.get("transcript_path", ""))      # 舊版沒帶這一欄才讀檔（可能落後一輪）
+    parts, typed, broken = turn_parts(payload, session, text, ended)
+    for turn, seqs in broken:                 # 被他按掉的那一輪不會觸發 Stop：停下來之前寫的，這時補貼
+        send_answer(session, text="", parts=turn.get("parts") or None, seqs=seqs, ended=ended,
+                    why="" if turn.get("ended") else tr("這一輪被中斷了，沒有做完。"))
+    return send_answer(session, text=text, turn=payload.get("prompt_id") or "", ended=ended, parts=parts or None, typed=typed)
+
+
+def send_answer(session, **given):
     for wait in DM_RETRY:
         time.sleep(wait)
         try:
-            return call("POST", "/api/dm/answer", session=session, text=text, turn=payload.get("prompt_id") or "", ended=ended)
+            return call("POST", "/api/dm/answer", session=session, **given)
         except CoreDown:
             continue
         except SystemExit:
@@ -1077,8 +1188,8 @@ HOOK_BUDGET = 4.0        # 短的 hook 只有 5 秒，超過整個輸出會被�
 _hook_deadline = None
 
 
-def _quick(method, path, params):
-    """hook 用：兩秒內沒回就算了，不能拖慢使用者；加起來也不超過 HOOK_BUDGET。"""
+def _quick(method, path, params, body=None):
+    """hook 用：兩秒內沒回就算了，不能拖慢使用者；加起來也不超過 HOOK_BUDGET。body：放不進網址的（一整段文字）。"""
     url = BASE + path + "?" + urllib.parse.urlencode(params)
     wait = 2.0
     if _hook_deadline is not None:
@@ -1086,7 +1197,9 @@ def _quick(method, path, params):
         if wait <= 0.05:
             return None
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method=method), timeout=wait) as resp:
+        with urllib.request.urlopen(urllib.request.Request(
+                url, data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body else None, method=method,
+                headers={"Content-Type": "application/json"} if body else {}), timeout=wait) as resp:
             i18n.heard(getattr(resp, "headers", None))
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:
@@ -1595,6 +1708,11 @@ def main(argv=None):
     s = sub.add_parser("dm", help=tr("主動私訊{0}（房間的{1}、全域角色才能用）：寫進你和他的對話框，會推播給他", USER_NAME, owner_label()))
     s.add_argument("text", nargs="?", default="", help=tr("- 是從 stdin 讀"))
     s.add_argument("--file", action="append", metavar="PATH", help=tr("附檔案（可以重複）"))
+    s = sub.add_parser("handoff", help=tr("傳一段文字到{0}開著的房間頁面（手機、電腦），按一下就複製；只放在核心的記憶體，"
+                                          "複製一次或 10 分鐘後消失（使用者、全域角色）", USER_NAME))
+    s.add_argument("text", nargs="?", default="-", help=tr("- 是從 stdin 讀"))
+    s.add_argument("--secret", action="store_true",
+                   help=tr("機密：卡片預設遮住，只送到用{0}鑰匙登入的頁面。內容只能從 stdin 給，例如 room handoff --secret - < 檔案", USER_NAME))
     s = sub.add_parser("board"); s.add_argument("--set", metavar="FILE", help=tr("用檔案內容取代白板（- 是 stdin）"))
     s = sub.add_parser("tools", help=tr("這間房接上的本機工具：網址、repo、怎麼啟動、程式圖（--map 工具代號 印出那個 repo 的程式圖）"))
     s.add_argument("--map", metavar="ID")
@@ -1666,6 +1784,8 @@ def main(argv=None):
         if len(a.words) == 3:
             a.target_session, a.at = a.words[:2]
         a.text = a.words[-1]
+    if a.cmd == "handoff" and a.secret:
+        secret_text(a)
     stdin_text(a)
     if a.as_user and a.session:
         sys.exit(tr("--session 和 --user 只能選一個"))
@@ -1837,6 +1957,10 @@ def main(argv=None):
         room = call("POST", "/api/dm", actor, session=actor)["room_id"]
         files = [upload_file(room, actor, path) for path in a.file or []]
         return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None))
+    if a.cmd == "handoff":
+        got = call("POST", "/api/handoff", actor, text=a.text, secret=a.secret)
+        where = tr("用鑰匙登入的房間頁面（手機、遠端入口）") if got["secret"] else tr("開著的房間頁面")
+        return print(tr("送到{0}了，複製一次或 {1} 分鐘後消失", where, got["minutes"]))
     if a.cmd == "listen":
         if actor == USER:
             sys.exit(tr("listen 是給 agent 用的"))

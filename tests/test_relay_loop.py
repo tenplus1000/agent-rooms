@@ -6,6 +6,7 @@ from unittest import mock
 from rooms import dispatch
 from rooms.core import USER
 from rooms.identity import USER_NAME
+from tests.fakes import claude_proc
 from tests.test_delivery import LiveServer
 
 MARK = "由房間代貼"
@@ -31,8 +32,7 @@ class RelayLoopTest(LiveServer):
         got = self.core.listen(sid, wait=0, triggers_only=True, consume=False)
         if not got["events"]:
             return False
-        proc = mock.Mock(returncode=0, pid=1)
-        proc.communicate.return_value = (json.dumps({"type": "result", "result": "沒有要我做的事"}), "")
+        proc = claude_proc({"type": "result", "result": "沒有要我做的事"})
         with tempfile.TemporaryDirectory() as d, mock.patch.object(dispatch, "CLAUDE_MEMBERS", d), \
                 mock.patch.object(dispatch, "claude_member", return_value={"home": d, "cwd": d, "mode": "auto", "account": "a", "started": True}), \
                 mock.patch.object(dispatch, "prepare_resume"), mock.patch.object(dispatch, "claude_transcript_path", return_value=None), \

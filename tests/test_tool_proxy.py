@@ -1,6 +1,8 @@
 """遠端核心發票、主機向本機核心換票、瀏覽器載入不同埠的工具。全用暫存資料和系統分配的埠。"""
 
+import contextlib
 import http.client
+import io
 import json
 import tempfile
 import threading
@@ -357,6 +359,25 @@ class ToolProxyTest(unittest.TestCase):
         self.assertEqual(self.action("chat", {"session": "queued"}), {"state": "queued"})
         self.assertEqual(self.action("chat", {"session": "failed"}), {"state": "failed", "why": "這台電腦找不到這個對話"})
         self.assertEqual(chat.call_count, 3)
+
+    def test_helper_clipboard_from_the_phone(self):
+        """手機傳來的字原樣交給剪貼簿；轉送程式和小幫手的回應、錯誤和印出來的東西都沒有那段字。"""
+        self.helper()
+        text = 'k3y-楓葉 "$x`\n第二行'
+        self.action("clipboard", {"text": text}, 403)                      # 還沒用使用者鑰匙換票
+        self.helper_login()
+        with patch("rooms.clipboard.write", return_value={"copied": True, "text": text}) as write, \
+                contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.action("clipboard", {"text": text}), {"copied": True})
+            write.assert_called_once_with(text)
+            write.return_value = {"copied": False, "why": "要裝 xclip"}
+            self.assertEqual(self.action("clipboard", {"text": text}), {"copied": False, "why": "要裝 xclip"})
+            write.side_effect = RuntimeError(text)
+            self.assertNotIn("k3y", json.dumps(self.action("clipboard", {"text": text}, 502), ensure_ascii=False))
+            for bad in ({}, {"text": ""}, {"text": 1}, {"text": text, "path": "/tmp/x"}):
+                self.action("clipboard", bad, 400)
+            self.assertEqual(write.call_count, 3)
+        self.assertNotIn("k3y", err.getvalue() + out.getvalue())
 
     def test_every_helper_path_has_a_public_view(self):
         """放行的路徑都要有對應的回應整理：漏了的話，小幫手照做了，手機卻看到「小幫手回應格式不符」。"""

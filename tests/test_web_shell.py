@@ -25,6 +25,13 @@ class BadgeTest(unittest.TestCase):
         self.assertIn('"badge-96.png"', re.search(r"const FILES = \[(.*?)\];", sw, re.S).group(1))
         self.assertIn("/badge-96.png", server.ICONS)
 
+    def test_android_status_icon_is_the_same_badge(self):
+        app = WEB.parent.parent / "app"
+        res = app / "android/app/src/main/res"
+        self.assertEqual(list(res.glob("drawable*/ic_notify.xml")), [])     # 舊的是另外畫的線框
+        self.assertRegex((app / "prepare.py").read_text(encoding="utf-8"),
+                         r'copyfile\(web / "badge-96\.png", .*"ic_notify\.png"\)')
+
 
 class BuildStampTest(unittest.TestCase):
     def test_build_is_stable_hex(self):

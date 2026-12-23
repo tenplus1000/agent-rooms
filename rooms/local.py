@@ -6,6 +6,8 @@
 - 判斷層的建議佇列：ROOMS_JUDGMENT_LAYER 指到那個資料夾才接，照它的命令列介面 list／decide。
 - 本機工具（畫面右側的小球）：看有沒有在跑、照登記的指令啟動、產生 repo 的程式圖。
 - 成員這一輪在做什麼：讀它的對話紀錄整理成一步一行（rooms/doing.py），給私訊對話框點開看，只讀。
+- 手機傳來的一段文字放進這台電腦的剪貼簿（rooms/clipboard.py），不留紀錄。
+- 剪貼簿同步：電腦上新複製的文字交給核心，送到手機的剪貼簿（rooms/clipwatch.py），可以關。
 - 開視窗：Claude 或 Codex 成員按一下，開新的終端機視窗接回那個對話（在它原本的資料夾、用原本的帳號；Codex 接上同一個背景服務）。
 
 核心跑在容器裡碰不到這些，所以由這支在主機上跑、頁面直接連。任何網頁都能連 127.0.0.1，
@@ -562,6 +564,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/local/doing":
                 from rooms import doing
                 return self._send(doing.doing(q.get("session", "")))
+            if url.path == "/local/busy":
+                from rooms import doing
+                return self._send(doing.busy(q.get("session", "")))
+            if url.path == "/local/clipboard/sync":
+                from rooms import clipwatch
+                return self._send(clipwatch.view())
             if url.path == "/local/caps":
                 return self._send(caps())
             if url.path == "/local/session":
@@ -595,6 +603,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"ok": True, "result": decide(data)})
             if urlparse(self.path).path == "/local/folder":
                 return self._send(open_folder(data.get("room_id", "")))
+            if urlparse(self.path).path == "/local/clipboard":
+                from rooms import clipwatch
+                return self._send(clipwatch.write(data.get("text")))
+            if urlparse(self.path).path == "/local/clipboard/sync":
+                from rooms import clipwatch
+                return self._send(clipwatch.set_enabled(data.get("on")))
             if urlparse(self.path).path == "/local/windows":
                 return self._send(window_states(data.get("sessions")))
             if urlparse(self.path).path == "/local/open":
@@ -636,8 +650,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port=PORT):
     i18n.follow(CORE)
-    from rooms import keyswitch
+    from rooms import clipwatch, keyswitch
     keyswitch.background()
+    clipwatch.background()
     global _after_thread
     _after_thread = threading.Thread(target=_watch_open_after, daemon=True)   # 重啟前按過「做完自動開」的接著等
     _after_thread.start()

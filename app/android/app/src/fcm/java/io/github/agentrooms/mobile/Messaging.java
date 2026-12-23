@@ -57,7 +57,7 @@ public final class Messaging extends FirebaseMessagingService {
                     conn.disconnect();
                 }
             } catch (Exception error) {
-                new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app, R.string.failed, Toast.LENGTH_LONG).show());
+                new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app, Lang.wrap(app).getString(R.string.failed), Toast.LENGTH_LONG).show());
             }
         });
     }

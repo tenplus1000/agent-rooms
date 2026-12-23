@@ -13,6 +13,9 @@ def keys = new File(System.getProperty("user.home"), ".config/agent-rooms")
 def releaseKey = file(System.getenv("ROOMS_ANDROID_KEYSTORE") ?: new File(keys, "android-release.jks"))
 def releasePass = file(System.getenv("ROOMS_ANDROID_PASSWORD_FILE") ?: new File(keys, "android-release.pass"))
 
+// versionCode counts the commits that changed the APK. See app/version.py.
+def builds = providers.exec { commandLine("python3", rootProject.file("../version.py").path) }.standardOutput.asText.get().trim().toInteger()
+
 android {
     sourceSets.main.java.srcDir(withFcm ? "src/fcm/java" : "src/plain/java")
     if (withFcm) {
@@ -46,8 +49,8 @@ android {
             resValue "string", "project_id", json.project_info.project_id
         }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        versionCode 1
-        versionName "1.0"
+        versionCode builds
+        versionName "1.2.${builds}"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61

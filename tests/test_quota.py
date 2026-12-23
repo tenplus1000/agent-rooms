@@ -1,7 +1,10 @@
+import io
 import json
 import os
 import tempfile
+import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -158,6 +161,160 @@ class UsageCacheTest(unittest.TestCase):
                 mock.patch.object(quota.subprocess, "run", side_effect=fake_run):
             quota._claude_refresh(str(home))
         self.assertEqual(calls, [["auth", "status"]])     # 換新了就不送請求，不耗額度
+
+
+class LoginEndedTest(unittest.TestCase):
+    """登入到期要本人重新登入，跟被限流分開：寫明怎麼登入，之後不問用量網址、不叫 claude，登入檔改了才重查。"""
+    OK = {"five_hour": {"utilization": 12}, "seven_day": {"utilization": 3}}
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.home = self.root / ".claude-work"
+        self.home.mkdir()
+        self.acct = {"name": "claude-work", "kind": "claude", "home": str(self.home)}
+        self.asked, self.ran, self.answer = [], [], 200
+        self.p = [mock.patch.object(Path, "home", return_value=self.root),
+                  mock.patch.object(quota, "CACHE", self.root / "usage.json"),
+                  mock.patch.object(quota, "claude_bin", return_value="claude"),
+                  mock.patch.object(quota.subprocess, "run", side_effect=lambda cmd, **kw: self.ran.append(cmd[1:])),
+                  mock.patch.object(quota.urllib.request, "urlopen", side_effect=self.urlopen)]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in self.p:
+            x.stop()
+
+    def urlopen(self, req, timeout):
+        self.asked.append(req.get_header("Authorization"))
+        if self.answer != 200:
+            raise urllib.error.HTTPError(req.full_url, self.answer, "x", {}, io.BytesIO())
+        return io.BytesIO(json.dumps(self.OK).encode())
+
+    def login(self, token="tok", hours=8, **more):
+        creds = dict({"accessToken": token, "expiresAt": (time.time() + hours * 3600) * 1000,
+                      "refreshTokenExpiresAt": (time.time() + 30 * 86400) * 1000}, **more)
+        path = self.home / ".credentials.json"
+        before = path.stat().st_mtime_ns if path.exists() else 0
+        path.write_text(json.dumps({"claudeAiOauth": creds}))
+        os.utime(path, ns=(before + 10**9, before + 10**9))        # 每次寫都算改過
+
+    def haiku(self):
+        return [c for c in self.ran if "-p" in c]
+
+    def assert_ended(self, got):
+        self.assertIn("登入到期", got.get("error", ""), got)
+        self.assertIn("CLAUDE_CONFIG_DIR=~/.claude-work claude", got["error"])
+        self.assertIn("claude-work", got["error"])
+        self.assertIn("/login", got["error"])
+        self.assertNotIn("stale", got)
+
+    def test_ended_login_replaces_the_rate_limit_wait_and_sends_nothing(self):
+        # claude 寫下登入到期的樣子：通行碼清掉、expiresAt 0、loginEnded。快取裡還有上次的數字和被限流的等待
+        now = time.time()
+        quota.CACHE.write_text(json.dumps({str(self.home): {
+            "good": {"five_hours": {"used": 0}, "week": {"used": 0}, "checked": now - 9 * 3600}, "fails": 11, "retry_at": now + 3600}}))
+        self.login(token="", expiresAt=0, loginEnded="time_limit", refreshTokenExpiresAt=(now - 3600) * 1000)
+        self.assert_ended(quota.usage(self.acct))
+        self.assert_ended(quota.usage(self.acct, force=True))
+        self.assertEqual((self.asked, self.ran), ([], []))
+        self.login(token="new")                                      # 重新登入：不等之前的退避，馬上查
+        self.assertEqual(quota.usage(self.acct)["five_hours"]["used"], 12)
+        self.assertEqual(self.asked, ["Bearer new"])
+
+    def test_each_sign_in_the_login_file_counts(self):
+        for more in ({"loginEnded": "time_limit"}, {"refreshTokenExpiresAt": (time.time() - 60) * 1000}, {"accessToken": ""}):
+            self.login(**more)
+            self.assert_ended(quota.usage(self.acct, force=True))
+        self.assertEqual((self.asked, self.ran), ([], []))
+
+    def test_renewal_that_fails_is_tried_once_until_the_login_file_changes(self):
+        self.login(token="old", hours=-1)
+        self.answer = 401
+        for force in (False, True, False, True):
+            self.assert_ended(quota.usage(self.acct, force=force))
+        self.assertEqual((len(self.haiku()), len(self.asked)), (1, 1))
+        self.login(token="new")
+        self.answer = 200
+        self.assertEqual(quota.usage(self.acct)["five_hours"]["used"], 12)
+
+    def test_renewal_that_marks_the_login_ended_asks_nothing(self):
+        self.login(token="old", hours=-1)
+
+        def renew(home):
+            self.login(token="", expiresAt=0, loginEnded="time_limit")
+            return True
+        with mock.patch.object(quota, "_claude_refresh", side_effect=renew):
+            self.assert_ended(quota.usage(self.acct))
+        self.assertEqual(self.asked, [])
+
+    def test_rejected_although_not_yet_expired(self):
+        self.login()
+        self.answer = 401
+        self.assert_ended(quota.usage(self.acct))
+        self.assert_ended(quota.usage(self.acct, force=True))
+        self.assertEqual((len(self.haiku()), len(self.asked)), (0, 2))     # 只有第一次問了兩回（換新前後）
+
+    def test_mac_keychain_login_has_no_file_and_is_still_not_retried(self):
+        creds = {"accessToken": "old", "expiresAt": (time.time() - 3600) * 1000}
+        self.answer = 401
+        with mock.patch.object(quota.paths, "system", lambda: "darwin"), \
+                mock.patch.object(quota, "_security", side_effect=lambda *a: json.dumps({"claudeAiOauth": creds})):
+            self.assert_ended(quota.usage(self.acct))
+            self.assert_ended(quota.usage(self.acct, force=True))
+            self.assertEqual(len(self.haiku()), 1)
+            creds.update(accessToken="new", expiresAt=(time.time() + 3600) * 1000)
+            self.answer = 200
+            self.assertEqual(quota.usage(self.acct)["five_hours"]["used"], 12)
+
+    def test_real_rate_limit_still_says_checked_too_often(self):
+        self.login()
+        quota.usage(self.acct)
+        self.answer = 429
+        got = quota.usage(self.acct, force=True)
+        self.assertIn("查太頻繁", got["stale"])
+        self.assertEqual(got["five_hours"]["used"], 12)
+        self.assertNotIn("登入到期", quota.line({"name": "claude-work", "kind": "claude", "usage": got}))
+        self.assertEqual(self.ran, [])
+
+    def test_normal_login_shows_the_numbers(self):
+        self.login()
+        got = quota.usage(self.acct)
+        self.assertEqual((got["five_hours"]["used"], got["week"]["used"]), (12, 3))
+        self.assertNotIn("error", got)
+        self.assertEqual(self.ran, [])
+
+    def test_the_command_follows_the_account_folder(self):
+        def say(kind, folder):
+            return quota.login_again({"name": folder.lstrip("."), "kind": kind, "home": str(self.root / folder)})
+        self.assertIn("開一個 claude 視窗打 /login", say("claude", ".claude"))
+        self.assertNotIn("CLAUDE_CONFIG_DIR", say("claude", ".claude"))
+        self.assertTrue(say("codex", ".codex").endswith("跑 codex login"))
+        self.assertIn("CODEX_HOME=~/.codex-work codex login", say("codex", ".codex-work"))
+
+    @unittest.skipIf(os.name == "nt", "假的 codex 是 shell 腳本")
+    def test_codex_login_that_ended(self):
+        home = self.root / ".codex-work"
+        home.mkdir()
+        auth = home / "auth.json"
+        auth.write_text("{}")
+        acct = {"name": "codex-work", "kind": "codex", "home": str(home)}
+        fake, count = self.root / "codex", self.root / "asked"
+        said = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+        fake.write_text("#!/bin/sh\necho x >> '%s'\nread a; read b; read c\necho '%s'\n"
+                        % (count, json.dumps({"id": 2, "error": {"code": -32603, "message": said}})))
+        fake.chmod(0o755)
+        with mock.patch.object(quota.paths, "codex_bin", return_value=str(fake)), \
+                mock.patch.object(quota.subprocess, "run", side_effect=AssertionError):
+            got = quota.usage(acct)
+            self.assertIn("登入到期", got["error"])
+            self.assertIn("CODEX_HOME=~/.codex-work codex login", got["error"])
+            quota.usage(acct)
+            quota.usage(acct)
+            self.assertEqual(len(count.read_text().split()), 1)          # 登入檔沒改：不再問
+            os.utime(auth, ns=(10**9, 10**9))
+            quota.usage(acct)
+            self.assertEqual(len(count.read_text().split()), 2)
 
 
 class MacTest(unittest.TestCase):

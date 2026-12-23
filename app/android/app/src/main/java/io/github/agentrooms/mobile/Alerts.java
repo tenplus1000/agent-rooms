@@ -16,6 +16,7 @@ import android.widget.ArrayAdapter;
 import android.widget.RadioGroup;
 import android.widget.Spinner;
 import android.widget.Switch;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.net.Uri;
 import android.provider.Settings;
@@ -23,18 +24,27 @@ import java.util.Map;
 
 final class Alerts {
     static final int REQUEST = 433;
-    private static final String NORMAL = "rooms.general", URGENT = "rooms.urgent";
+    static final String NORMAL = "rooms.general", URGENT = "rooms.urgent", STATUS = "rooms.connection";
 
     static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("notifications", Context.MODE_PRIVATE);
     }
 
-    private static void channels(Context context) {
+    /** Creating an existing channel again only renames it. The user's own channel settings stay. */
+    static void channels(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(NORMAL, context.getString(R.string.normal),
+        Context text = Lang.wrap(context);
+        manager.createNotificationChannel(new NotificationChannel(NORMAL, text.getString(R.string.normal),
             NotificationManager.IMPORTANCE_DEFAULT));
-        manager.createNotificationChannel(new NotificationChannel(URGENT, context.getString(R.string.urgent),
+        manager.createNotificationChannel(new NotificationChannel(URGENT, text.getString(R.string.urgent),
             NotificationManager.IMPORTANCE_HIGH));
+        if (manager.getNotificationChannel(STATUS) != null) statusChannel(context);
+    }
+
+    /** Only phones that have used the persistent connection get this one. */
+    static void statusChannel(Context context) {
+        context.getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(STATUS,
+            Lang.wrap(context).getString(R.string.live), NotificationManager.IMPORTANCE_MIN));
     }
 
     static boolean enabled(Context context) {
@@ -44,6 +54,16 @@ final class Alerts {
 
     static boolean fcm(Context context) {
         return Messaging.available() && prefs(context).getBoolean("fcm", false);
+    }
+
+    /** Clipboard sync on this phone, on by default. */
+    static boolean clipboard(Context context) {
+        return prefs(context).getBoolean("clipboard", true);
+    }
+
+    static void clipboard(MainActivity activity, boolean on) {
+        prefs(activity).edit().putBoolean("clipboard", on).apply();
+        if (enabled(activity) && !fcm(activity)) update(activity);
     }
 
     static void disconnect(Context context) {
@@ -78,7 +98,7 @@ final class Alerts {
         if (enabled(activity)) update(activity);
         if (!fcm(activity) && !prefs(activity).getBoolean("explained", false)) {
             prefs(activity).edit().putBoolean("explained", true).apply();
-            new AlertDialog.Builder(activity).setTitle(R.string.power_title).setMessage(R.string.power_hint)
+            new AlertDialog.Builder(Lang.dialog(activity)).setTitle(R.string.power_title).setMessage(R.string.power_hint)
                 .setPositiveButton(R.string.battery, (dialog, which) -> battery(activity))
                 .setNegativeButton(R.string.later, null).show();
         }
@@ -92,7 +112,8 @@ final class Alerts {
     static void settings(MainActivity activity) {
         SharedPreferences options = prefs(activity);
         boolean firebase = fcm(activity);
-        View panel = activity.getLayoutInflater().inflate(R.layout.notifications, null);
+        Context text = Lang.dialog(activity);
+        View panel = LayoutInflater.from(text).inflate(R.layout.notifications, null);
         Switch on = panel.findViewById(R.id.enabled);
         on.setText(firebase ? R.string.push : R.string.live);
         on.setChecked(options.getInt("mode", 0) != 0);
@@ -101,17 +122,20 @@ final class Alerts {
         panel.findViewById(R.id.live_hint).setVisibility(firebase ? View.GONE : View.VISIBLE);
         panel.findViewById(R.id.sse).setVisibility(firebase ? View.GONE : View.VISIBLE);
         panel.findViewById(R.id.battery).setOnClickListener(view -> battery(activity));
+        Switch awake = panel.findViewById(R.id.awake);
+        awake.setChecked(options.getBoolean("awake", true));
         Spinner heartbeat = panel.findViewById(R.id.heartbeat);
         Integer[] intervals = {1, 2, 3, 5, 10, 15};
-        heartbeat.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item, intervals));
+        heartbeat.setAdapter(new ArrayAdapter<>(text, android.R.layout.simple_spinner_dropdown_item, intervals));
         heartbeat.setSelection(java.util.Arrays.asList(intervals).indexOf(options.getInt("minutes", 2)));
-        new AlertDialog.Builder(activity).setTitle(R.string.options).setView(panel)
+        new AlertDialog.Builder(text).setTitle(R.string.options).setView(panel)
             .setNeutralButton(R.string.edit, (dialog, which) -> activity.connect(false))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.apply, (dialog, which) -> {
                 int selected = mode.getCheckedRadioButtonId() == R.id.urgent ? 2 : 1;
                 options.edit().putInt("mode", on.isChecked() ? selected : 0)
-                    .putInt("minutes", (Integer) heartbeat.getSelectedItem()).apply();
+                    .putInt("minutes", (Integer) heartbeat.getSelectedItem())
+                    .putBoolean("awake", awake.isChecked()).apply();
                 if (on.isChecked() && Build.VERSION.SDK_INT >= 33 &&
                     activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST);
@@ -124,7 +148,7 @@ final class Alerts {
     static void update(MainActivity activity) {
         boolean receive = enabled(activity);
         if (!receive && prefs(activity).getInt("mode", 0) != 0) {
-            Toast.makeText(activity, R.string.disabled, Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, Lang.wrap(activity).getString(R.string.disabled), Toast.LENGTH_LONG).show();
             prefs(activity).edit().putInt("mode", 0).apply();
         }
         Intent service = new Intent(activity, NotificationService.class);
@@ -133,13 +157,28 @@ final class Alerts {
         else if (receive) activity.startForegroundService(service);
     }
 
-    static void show(Context context, Map<String, String> data) {
-        if (!enabled(context)) return;
+    /** The core cannot send alerts. Say so once instead of silently staying quiet. */
+    static void outdated(Context context) {
+        channels(context);
+        Context text = Lang.wrap(context);
+        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
+            PendingIntent.FLAG_IMMUTABLE);
+        String message = text.getString(R.string.old_alerts);
+        context.getSystemService(NotificationManager.class).notify("old-core", 1,
+            new Notification.Builder(context, NORMAL).setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(text.getString(R.string.old_title)).setContentText(message)
+                .setStyle(new Notification.BigTextStyle().bigText(message))
+                .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
+    }
+
+    /** Returns whether Android accepted the alert on a channel the user has not blocked. */
+    static boolean show(Context context, Map<String, String> data) {
+        if (!enabled(context)) return false;
         String room = data.get("room");
-        if (room == null || !room.matches("[RD][0-9]+")) return;
+        if (room == null || !room.matches("[RD][0-9]+")) return false;
         try {
             CoreStore.Core core = new CoreStore(context).active();
-            if (core == null || !core.id().equals(data.get("device"))) return;
+            if (core == null || !core.id().equals(data.get("device"))) return false;
             channels(context);
             String channel = prefs(context).getInt("mode", 0) == 2 ? URGENT : NORMAL;
             Intent target = new Intent(context, MainActivity.class)
@@ -150,7 +189,11 @@ final class Alerts {
                 .setSmallIcon(R.drawable.ic_notify).setContentTitle(data.get("title"))
                 .setContentText(data.get("body")).setContentIntent(tap).setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE).build();
-            context.getSystemService(NotificationManager.class).notify(data.get("tag"), 1, alert);
-        } catch (Exception ignored) { /* Key unavailable, or permission withdrawn. */ }
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            manager.notify(data.get("tag"), 1, alert);
+            return manager.getNotificationChannel(channel).getImportance() != NotificationManager.IMPORTANCE_NONE;
+        } catch (Exception ignored) { /* Key unavailable, or permission withdrawn. */
+            return false;
+        }
     }
 }

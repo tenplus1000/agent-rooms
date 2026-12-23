@@ -310,6 +310,7 @@ def resume(row, home, execute=os.execvpe, out=print):
         out(tr("切到 {0}", cwd))
     if not got["same_account"]:
         out(tr("換了帳號：Remote Control 沒有自動打開，要用的話在對話裡打 /remote-control。"))
+    args = dispatch.wrapped(args)                    # 包輸入外殼：房間的「立刻送」才打得進這個視窗
     execute(args[0], args, env)
     return 0
 

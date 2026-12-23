@@ -8,7 +8,7 @@ const auth = readFileSync(new URL("../app/android/app/src/main/assets/auth.js", 
 function start(main = true) {
   const window = { fetch: (url, options) => ({url, options}) };
   const location = new URL("https://rooms.example.org:444/");
-  vm.runInNewContext(auth + '("test-key");', {window, location, URL, Headers, top: main ? window : {}});
+  vm.runInNewContext(auth + '("test-key",3);', {window, location, URL, Headers, top: main ? window : {}});
   return window;
 }
 
@@ -30,4 +30,5 @@ test("the token stays on the configured API, including uploads and SSE", async (
   }
   assert.equal(win.fetch("https://tools.example.org/").options.headers, undefined);
   assert.equal(start(false).roomsAndroid, undefined);
+  assert.equal(win.roomsAndroid.version, 3);
 });

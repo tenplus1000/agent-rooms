@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from rooms import dispatch, doing, tool_proxy
+from rooms import dispatch, doing, tool_proxy, windows
 
 
 def user(text, prompt="p1", **more):
@@ -140,6 +140,57 @@ class CodexTest(Base):
                          reply("message", role="assistant", content=[{"type": "output_text", "text": "看完了"}]),
                          reply("function_call", name="wait", call_id="2", arguments="{}")], "codex")
         self.assertEqual(self.brief(got), [("tool", "shell", "ls", "done"), ("text", "", "看完了", "done"), ("tool", "wait", "", "run")])
+
+
+class BusyTest(Base):
+    """「正在做…」：此刻是不是在跑，不管誰叫醒的。"""
+
+    def busy(self, rows, kind="claude", status="busy"):
+        self.read(rows, kind)
+        with mock.patch.object(windows, "claude_status", return_value=status):
+            return doing.busy("s")["running"]
+
+    MID = [user("房間叫醒的"), said(use("a", "Bash", command="ls"))]
+
+    def test_claude_goes_by_its_own_status(self):
+        self.assertTrue(self.busy(self.MID))
+        for status in ("idle", "shell", None):                 # 被按掉、只剩背景指令、視窗關了：紀錄檔看起來都還在跑
+            self.assertTrue(self.read(self.MID)["running"])
+            self.assertFalse(self.busy(self.MID, status=status), status)
+
+    def test_old_claude_without_status_uses_the_record(self):
+        self.assertTrue(self.busy(self.MID, status=""))
+        self.assertFalse(self.busy(ClaudeTest.OLD, status=""))
+
+    def test_status_needs_a_living_program(self):
+        folder = os.path.join(self._tmp.name, "sessions")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "1.json"), "w") as fh:
+            json.dump({"pid": os.getpid(), "sessionId": "s", "status": "busy"}, fh)
+        self.assertEqual(windows.claude_status([self._tmp.name], "s"), "busy")
+        self.assertIsNone(windows.claude_status([self._tmp.name], "別的"))
+        with mock.patch.object(windows.procs, "alive", return_value=False):
+            self.assertIsNone(windows.claude_status([self._tmp.name], "s"))
+
+    def test_codex_from_start_to_end(self):
+        self.assertTrue(self.busy([event("task_complete"), event("task_started"), item("CommandExecution", command=["ls"])], "codex"))
+        for end in ("task_complete", "turn_aborted"):
+            self.assertFalse(self.busy([event("task_started"), event(end)], "codex"), end)
+
+    def test_codex_that_died_mid_turn_is_not_busy(self):
+        self.read([event("task_started")], "codex")
+        os.utime(self.path, (time.time() - 600,) * 2)
+        for pids, want in (([], False), ([12], True)):         # 安靜很久：還有程式開著紀錄檔才算（長指令）
+            doing._held.clear()
+            with mock.patch("rooms.procs.holding", return_value=pids):
+                self.assertEqual(doing.busy("s")["running"], want)
+
+    def test_phone_gets_only_yes_or_no(self):
+        self.assertTrue(tool_proxy._helper_allowed("GET", "/local/busy?session=abc-1"))
+        self.assertFalse(tool_proxy._helper_allowed("GET", "/local/busy?session=../x"))
+        self.assertEqual(tool_proxy._public_helper("/local/busy?session=a", {"running": True, "path": "/home/x"}), {"running": True})
+        with self.assertRaises(ValueError):
+            doing.busy("../x")
 
 
 class FindTest(Base):
