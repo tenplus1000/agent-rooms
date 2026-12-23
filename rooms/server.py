@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from rooms import i18n, sigauth
+from rooms import i18n, judge, sigauth
 from rooms.i18n import tr
 from rooms.core import USER, USER_NAME, Core, RoomError
 
@@ -48,7 +48,7 @@ SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 # 2：/api/notifications?clipboard=1 另外送 event: clipboard（剪貼簿同步）；沒帶這個參數的舊 App 收不到。
 API_HEADER, API = "X-Rooms-Api", 2
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard", "/api/notice")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
@@ -568,6 +568,8 @@ def make_handler(core, remote=False):
                 return core.ack(a["session"], a["room_id"], a["seq"], a.get("turn", ""))
             if method == "POST" and path == "/api/dm":
                 return core.open_dm(actor, a["session"])
+            if method == "POST" and path == "/api/notice":
+                return core.notify_user(actor, str(a.get("text", "")), str(a.get("once", "")))
             if method == "POST" and path == "/api/dm/viewing":
                 return core.dm_viewing(actor, a["session"], str(a.get("client", ""))[:64],
                                        a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0),
@@ -732,6 +734,7 @@ def make_handler(core, remote=False):
 
 def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
     core = Core(data_dir)
+    judge.on_key_refused = core.judge_key_refused
     if remote_port:
         remote = ThreadingHTTPServer((host, remote_port), make_handler(core, remote=True))
         remote.daemon_threads = True

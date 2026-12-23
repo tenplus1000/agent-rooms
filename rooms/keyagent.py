@@ -61,7 +61,13 @@ def var_value(text, name):
     return ""
 
 
-def apply_file(target, active, keys):
+def backup_of(keys, active):
+    """備用放哪一把：清單裡第一把不是選的那把。"""
+    return next((k for k in keys if k != active), active)
+
+
+def apply_file(target, active, keys, old=()):
+    """old：換掉的舊 key；檔案裡看到也要換，但不會再寫出去。"""
     path = os.path.expanduser(target["path"])
     if target.get("mode") == "raw":              # 整個檔就是一把 key
         write_atomic(path, active + "\n")
@@ -71,21 +77,21 @@ def apply_file(target, active, keys):
             text = fh.read()
         wanted = {target["var"]: active}
         if target.get("backup_var"):
-            others = [k for k in keys if k != active]
-            wanted[target["backup_var"]] = others[0] if others else active
+            wanted[target["backup_var"]] = backup_of(keys, active)
         write_atomic(path, set_vars(text, wanted))
         return
     with open(path, encoding="utf-8") as fh:     # 換掉檔案裡出現的 key1／key2，其他內容不動
         text = fh.read()
-    if not any(k in text for k in keys):
+    seen = [*keys, *old]
+    if not any(k in text for k in seen):
         raise ValueError("檔案裡沒有認得的 key")
-    for k in keys:
+    for k in seen:
         if k != active:
             text = text.replace(k, active)
     write_atomic(path, text)
 
 
-def proc_tails(needle, var):
+def proc_values(needle, var):
     out = set()
     for env in glob.glob("/proc/[0-9]*/environ"):
         pid = env.split("/")[2]
@@ -97,10 +103,29 @@ def proc_tails(needle, var):
             with open(env, "rb") as fh:
                 for item in fh.read().split(b"\0"):
                     if item.startswith(var.encode() + b"="):
-                        out.add(tail(item.split(b"=", 1)[1].decode("utf-8", "replace")))
+                        out.add(item.split(b"=", 1)[1].decode("utf-8", "replace"))
         except OSError:
             continue
-    return sorted(out)
+    return out
+
+
+def proc_tails(needle, var):
+    return sorted({tail(v) for v in proc_values(needle, var)})
+
+
+def backup_stale(target, backup):
+    """備用那一行、或執行中的程式帶著的備用，還不是現在這把。只換備用時優先那把沒變，看它看不出來。"""
+    var = target.get("backup_var")
+    if not var or not target.get("var"):
+        return False
+    try:
+        with open(os.path.expanduser(target["path"]), encoding="utf-8") as fh:
+            if var_value(fh.read(), var) != backup:
+                return True
+    except OSError:
+        return False                                 # 讀不到由 look 報
+    needle = (target.get("verify") or {}).get("proc")
+    return bool(needle) and any(v != backup for v in proc_values(needle, var))
 
 
 def docker_tail(name, var):
@@ -144,16 +169,17 @@ def look(target, keys):
 
 
 def main(payload):
-    keys, active = payload["keys"], payload.get("active")
+    keys, active, old = payload["keys"], payload.get("active"), payload.get("old") or []
+    known, backup = [*keys, *old], backup_of(keys, active)
     out = []
     for target in payload["targets"]:
         row = {"id": target["id"]}
         if payload["op"] == "apply":
             try:
                 if target.get("path"):
-                    apply_file(target, active, keys)
+                    apply_file(target, active, keys, old)
             except Exception as exc:
-                row["error"] = scrub(f"{type(exc).__name__}: {exc}", keys)
+                row["error"] = scrub(f"{type(exc).__name__}: {exc}", known)
         out.append(row)
     if payload["op"] == "apply":                 # 檔案都寫完才重啟：同一個服務可能讀好幾個檔
         ran = {}
@@ -161,13 +187,16 @@ def main(payload):
             cmd = target.get("restart")
             if not cmd or row.get("error"):
                 continue
-            if target.get("verify") and look(target, keys)[0] == [tail(active)]:
+            if target.get("verify") and look(target, known)[0] == [tail(active)] and not backup_stale(target, backup):
                 continue                                 # 已經是這把了：不用打斷它
             if cmd not in ran:
                 got = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=180)
-                ran[cmd] = "" if got.returncode == 0 else scrub(f"重啟沒做或失敗：{got.stdout}{got.stderr}", keys)
+                ran[cmd] = "" if got.returncode == 0 else scrub(f"重啟沒做或失敗：{got.stdout}{got.stderr}", known)
             if ran[cmd]:
                 row["error"] = ran[cmd]
     for target, row in zip(payload["targets"], out):
-        row["tails"], row["problems"] = look(target, keys)
+        row["tails"], row["problems"] = look(target, known)
+        if active and backup_stale(target, backup):
+            row["stale_backup"] = True
+            row["problems"].append("備用那把還是舊的")
     print(json.dumps(out, ensure_ascii=False))

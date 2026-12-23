@@ -264,7 +264,7 @@ class KeyScan(unittest.TestCase):
     """換 OpenRouter key 的工具在各台機器上找「哪個執行中的程式帶著哪把 key」：Linux／WSL 讀 /proc，macOS 沒有就略過。"""
     KEY = "sk-or-v1-" + "0" * 61 + "abc"
 
-    @covers("rooms.keyagent.proc_tails", "rooms.keyscan.main", os="darwin")
+    @covers("rooms.keyagent.proc_values", "rooms.keyscan.main", os="darwin")
     def test_mac_has_no_proc_and_just_finds_nothing(self):
         from rooms import keyagent, keyscan
         real = __import__("glob").glob
@@ -278,7 +278,7 @@ class KeyScan(unittest.TestCase):
             self.assertEqual(json.loads(out.getvalue())["procs"], {})
 
     @unittest.skipUnless(HAS_PROC, "這台沒有 /proc")
-    @covers("rooms.keyagent.proc_tails", "rooms.keyscan.main", os=("wsl", "linux"))
+    @covers("rooms.keyagent.proc_values", "rooms.keyscan.main", os=("wsl", "linux"))
     def test_linux_and_wsl_find_the_key_a_running_program_holds(self):
         from rooms import keyagent, keyscan
         child = subprocess.Popen(["sleep", "30"], env=dict(os.environ, OPENROUTER_API_KEY=self.KEY))

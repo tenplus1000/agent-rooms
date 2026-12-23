@@ -2137,6 +2137,42 @@ class Core:
             return dict(event, notice=tr("{0} 已下線，訊息留著；按「對話」把它叫回來。", self.name_of(room['dm'])))
         return event
 
+    def _notice_sender(self):
+        """自動通知掛在誰的私訊頻道：維修，沒有就其他全域角色，再來是負責房間的；同一級先挑在線上的。"""
+        found = self._globals()
+        hosts = {r.get("owner") for r in self.state["rooms"].values() if not r.get("dm")}
+        able = [s for s, a in self.state["agents"].items() if (s in found or s in hosts) and a["kind"] in ("claude", "codex", "")]
+        return min(able, default=None, key=lambda s: (
+            0 if found.get(s, {}).get("kind") == "maintainer" else 1 if s in found else 2, bool(self.state["agents"][s].get("off"))))
+
+    def notify_user(self, actor, text, once, every=0):
+        """房間工具自己要告訴使用者的事（key 快到期、判官的 key 不能用）：私訊他，跟成員主動私訊同一條路。
+        once：這件事的代號，發過就不再發；every 秒數大於 0 時，隔這麼久才可以再發。沒有人能掛就不發、也不記成發過。"""
+        if actor != USER:
+            raise RoomError(tr("只有本機程式能發自動通知"), 403)
+        if not text.strip() or not once:
+            raise RoomError(tr("訊息不能是空的"))
+        with self.cond:
+            sent, now = self.state.setdefault("notices", {}), time.time()
+            if once in sent and (not every or now - sent[once] < every):
+                return {"sent": False, "why": "already"}
+            who = self._notice_sender()
+            if not who:
+                return {"sent": False, "why": "no_sender"}
+            for old in [k for k, at in sent.items() if now - at > 400 * 86400]:
+                del sent[old]
+            sent[once] = now
+            room = self._dm_room(who) or self._new_dm(who)
+            event = self._post_dm(room, who, tr("〔房間工具自動通知〕{0}", text), [], "")
+            return {"sent": True, "room_id": room["room_id"], "seq": event["seq"]}
+
+    def judge_key_refused(self, code, key):
+        """判官的 key 被 OpenRouter 退回：私訊使用者，同一把一天最多一次。只寫尾三碼，記錄用雜湊。"""
+        why = tr("這把 key 不認得或到期了") if code == 401 else tr("餘額或這把 key 的額度用完了")
+        text = tr("判官叫不動：OpenRouter 退回 key …{0}（{1}，{2}）。修好之前，沒 @ 的訊息改叫主持，要判官點頭的申請（當主持、開成員）會被擋。"
+                  "到左邊「管理 key」換一把，或到 OpenRouter 加額度。", key[-3:], code, why)
+        return self.notify_user(USER, text, "judge-key:" + hashlib.sha256(key.encode()).hexdigest()[:16], every=86400)
+
     def _dm_delivered(self, room_id, seq, turn=""):
         """游標推過了使用者的私訊：那幾則送進去了，等那一輪的回答（拿著鎖時呼叫）。不是私訊、沒有新的就不動。"""
         room = self.state["rooms"].get(room_id)

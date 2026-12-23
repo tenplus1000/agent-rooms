@@ -28,7 +28,7 @@ HELPER_GET = {"/local/accounts": "force", "/local/keys": "check", "/local/caps":
               "/local/clipboard/sync": ""}
 TOOL_ACTIONS = {"/local/tools/start", "/local/tools/stop", "/local/tools/restart"}
 HELPER_POST = TOOL_ACTIONS | {"/local/accounts", "/local/accounts/remove", "/local/keys/add",
-                              "/local/keys/switch", "/local/keys/scan", "/local/open",
+                              "/local/keys/switch", "/local/keys/replace", "/local/keys/scan", "/local/open",
                               "/local/open_after", "/local/chat", "/local/windows", "/local/folder", "/local/decide",
                               "/local/clipboard", "/local/clipboard/sync"}
 
@@ -209,13 +209,13 @@ def _public_helper(path, data):
         return [_public_account(row) for row in data]
     if path == "/local/keys/scan":
         return {"started": data.get("started") is True}
-    if path not in ("/local/keys", "/local/keys/add", "/local/keys/switch"):
+    if path not in ("/local/keys", "/local/keys/add", "/local/keys/switch", "/local/keys/replace"):
         raise ValueError(tr("未知的回應"))
     out = _fields(data, "configured active switched_at checked")
     if not out.get("configured"):
         return {"configured": False}
     out["pending"] = _strings(data.get("pending"))
-    out["keys"] = [{**_fields(k, "slot name"), "tail": str(k.get("tail", ""))[-3:]}
+    out["keys"] = [{**_fields(k, "slot name expires_at limit remaining reset used_week checked_at refused failed"), "tail": str(k.get("tail", ""))[-3:]}
                    for k in data.get("keys", [])]
     out["targets"] = []
     for row in data.get("targets", []):

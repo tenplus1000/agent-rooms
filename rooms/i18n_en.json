@@ -1250,5 +1250,16 @@
 "私訊還沒打進視窗：{0}": "The direct message has not been typed into the window yet: {0}",
 "這台電腦看不到剪貼簿：Wayland 要裝 wl-clipboard，X11 要裝 xclip，而且小幫手要在桌面環境裡執行": "Cannot see the clipboard of this computer. Install wl-clipboard on Wayland or xclip on X11, and run the local helper inside the desktop session",
 "開關只收開或關": "The switch is either on or off",
-"只有{0}的電腦能同步剪貼簿": "Only the computer of {0} can sync its clipboard"
+"只有{0}的電腦能同步剪貼簿": "Only the computer of {0} can sync its clipboard",
+"只有本機程式能發自動通知": "Only local programs can send automatic notices",
+"〔房間工具自動通知〕{0}": "[Automatic notice from Agent Rooms] {0}",
+"OpenRouter key「{0}」（…{1}）已經到期（{2}）。到左邊「管理 key」換一把。": "The OpenRouter key \"{0}\" (…{1}) has expired ({2}). Change it under \"Manage keys\" on the left.",
+"OpenRouter key「{0}」（…{1}）剩 {2} 天到期（{3}）。到左邊「管理 key」換一把。": "The OpenRouter key \"{0}\" (…{1}) expires in {2} days ({3}). Change it under \"Manage keys\" on the left.",
+"備用那把還是舊的": "the backup key is still the old one",
+"OpenRouter 不認這把 key，沒有更換": "OpenRouter does not accept this key; nothing was replaced",
+"還沒選過用哪一把。先點一把切換，再更換": "No key has been chosen yet. Click one to switch to it first, then replace",
+"這把的尾三碼跟現有或換下來的 key 一樣，分不出各處換了沒。請在 OpenRouter 重新產生一把": "This key ends in the same three characters as a current or replaced one, so there is no telling whether each place has changed. Create another one on OpenRouter",
+"這把 key 不認得或到期了": "the key is unknown or has expired",
+"餘額或這把 key 的額度用完了": "the balance or this key's limit is used up",
+"判官叫不動：OpenRouter 退回 key …{0}（{1}，{2}）。修好之前，沒 @ 的訊息改叫主持，要判官點頭的申請（當主持、開成員）會被擋。到左邊「管理 key」換一把，或到 OpenRouter 加額度。": "The judge is not working: OpenRouter refused the key …{0} ({1}, {2}). Until this is fixed, messages without an @ go to the lead, and requests that need the judge's approval (becoming lead, opening a member) are blocked. Change the key under \"Manage keys\" on the left, or add credit on OpenRouter."
 }

@@ -3493,7 +3493,12 @@ try:
         {"id": "raw", "project": "判官甲", "path": raw, "mode": "raw", "note": "每一發重讀"},
         {"id": "env", "project": "主站乙", "host": "", "path": far, "var": "P", "backup_var": "Q"}]}))
     open(scan_tree + "/new.env", "w").write(f"X={KB}\n")
-    fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir, OPENED_FILE=opened_file),
+    # 假的 OpenRouter 和這次測試的核心：小幫手不能拿假 key 去問真的，也不能私訊到真的房間
+    from tests.fakes import FakeOpenRouter
+    router = FakeOpenRouter({KA: {"limit": 10, "limit_remaining": 7.5, "limit_reset": "weekly", "usage_weekly": 2.5,
+                                  "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 40 * 86400))},
+                             KB: {"limit": None, "usage_weekly": 1.25, "expires_at": None}})
+    fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_URL=BASE, ROOMS_OPENROUTER_URL=router.url, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir, OPENED_FILE=opened_file),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):                                 # 假的小幫手是另一支程式：等它真的開始收連線，頁面重載才找得到它
         try:
@@ -3926,6 +3931,9 @@ try:
     check("還沒切過時標出來", "還沒切過" in (js("document.querySelector('[data-keycard]').innerText") or ""))
     js("document.querySelector('[data-keycard]').click()"); settle(1.2)
     check("清單列出每個地方與實際尾碼", all(t in (js("document.querySelector('.keyp').innerText") or "") for t in ("判官甲", "主站乙", "…aaa")))
+    cell = "(document.querySelector('.keyp [data-keycell=\"%s\"]') || {}).innerText || ''"
+    check("每一格寫本週剩多少和到期日", all(t in js(cell % 1) for t in ("本週剩 $7.50／$10.00", "到期（剩 40 天）")))
+    check("沒上限、沒到期日的照樣寫用了多少", all(t in js(cell % 2) for t in ("沒設額度上限", "$1.25", "沒有到期日")))
     shot("key清單切換前")
     js("document.querySelector('.keyp [data-key=\"2\"]').click()"); settle(0.5)
     check("切之前先確認", "全部換成 key2 …bbb" in (js("document.querySelector('.dialog:last-of-type h3') && [...document.querySelectorAll('.dialog h3')].pop().innerText") or ""))
@@ -3964,6 +3972,24 @@ try:
     check("同一把 key 再加會被擋、表單留著", js("!!document.querySelector('[data-keyform]')") and not os.path.exists(keys_dir + "/key4"))
     key("Escape"); settle(0.3)
     shot("加key之後")
+    # 更換這把 key：key2 正在用，換成 KD，檔案跟著換、舊的另存；換 key1（備用）只動備用那行
+    KD, KE = "sk-or-v1-" + "d" * 61 + "ddd", "sk-or-v1-" + "e" * 61 + "eee"
+    router.rows.update({KD: {"limit": 5, "limit_remaining": 5, "limit_reset": "weekly"}, KE: {"limit": None}})
+    js("document.querySelector('[data-keycard]').click()"); settle(1.2)
+    for slot, fresh in ((2, KD), (1, KE)):
+        js(f"(document.querySelector('.keyp [data-keyreplace=\"{slot}\"]') || document.body).click()"); settle(0.4)
+        if slot == 2:
+            check("按「更換」跳出表單，key 是密碼欄", js("(document.querySelector('[data-keyreplaceform] [data-keysecret]') || {}).type") == "password")
+            shot("更換key表單")
+        js("(document.querySelector('[data-keyreplaceform] [data-keysecret]') || document.body).focus()"); type_text(fresh)
+        js("(document.querySelector('[data-keyreplaceform] [data-keysend]') || document.body).click()"); settle(2)
+    check("更換後各處換成新的、備用也換", open(raw).read().strip() == KD and f"P={KD}" in open(far).read() and f"Q={KE}" in open(far).read())
+    check("舊的兩把另存、權限 600", sorted(n[:12] for n in os.listdir(keys_dir) if n.startswith("replaced-")) == ["replaced-aaa", "replaced-bbb"]
+          and all(os.stat(os.path.join(keys_dir, n)).st_mode & 0o777 == 0o600 for n in os.listdir(keys_dir) if n.startswith("replaced-")))
+    check("格子換成新尾碼與新額度，頁面沒有完整 key", all(t in js(cell % 2) for t in ("…ddd", "本週剩 $5.00／$5.00")) and "…eee" in js(cell % 1)
+          and "sk-or-v1" not in (js("document.documentElement.outerHTML") or ""))
+    shot("更換key之後")
+    key("Escape"); settle(0.3)
     js("document.querySelector('[data-keyfold]').click()"); settle(0.4)
     check("按卡上的箭頭收回「管理 key」", js("!document.querySelector('[data-keycard]') && !!document.querySelector('[data-keytoggle]') && store.get('keysOpen', true) === false"))
     check("「管理 key」鈕撐滿左欄、文字置中", js("""(() => { const b = document.querySelector('[data-keytoggle]'), p = document.querySelector('.mebtn'); if (!b || !p) return false;

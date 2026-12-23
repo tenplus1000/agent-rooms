@@ -18,7 +18,9 @@ import datetime
 import json
 import os
 import re
+import threading
 import time
+import urllib.error
 import urllib.request
 
 from rooms.identity import USER_NAME
@@ -63,6 +65,35 @@ def _key():
     return os.environ.get("ROOMS_JUDGE_KEY", "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
 
 
+# OpenRouter 不收這把 key 時叫誰：核心啟動時設成 (HTTP 代碼, key) 的函式（見 server.serve）；沒設就只留在 judge.jsonl。
+on_key_refused = None
+
+
+def _key_refused(exc):
+    """401 不認得或到期、402 沒錢或額度用完。OpenRouter 的文件對「key 自己的上限用完」寫了 402 和 403 兩種，
+    403 也用在內容審查，所以只有內文說是額度上限的才算。"""
+    if exc.code in (401, 402):
+        return True
+    if exc.code != 403:
+        return False
+    try:
+        error = json.loads(exc.read().decode("utf-8"))["error"]
+        return bool((error.get("metadata") or {}).get("limit_source")) or "limit exceeded" in str(error.get("message")).lower()
+    except Exception:
+        return False
+
+
+def _open(req, timeout):
+    """每一種判官問題都從這裡送出。key 被退就通知，錯誤照樣往外丟，呼叫端的退回行為不變。"""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        key = (req.get_header("Authorization") or "").removeprefix("Bearer ")     # 真的送出去的那把，不重讀檔案
+        if key and on_key_refused and _key_refused(exc):
+            threading.Thread(target=on_key_refused, args=(exc.code, key), name="judge_key_refused", daemon=True).start()     # 不拖慢判官
+        raise
+
+
 def state_of(room_name, roles, speaker, text, mentioned=(), context=()):
     """roles：[(名字, 在做什麼)]，說話的人也列在裡面（模型要知道誰是誰）。
     context：[(誰, 說了什麼)]，這則之前最近的幾則；mentioned：這則 @ 了誰。"""
@@ -95,7 +126,7 @@ def addressees(log_path, room_name, roles, speaker, text, targets, mentioned=(),
             headers["Authorization"] = f"Bearer {_key()}"
         body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         answers = got["answers"]
         probs = {x: max(float(answers[f"q{i}"]["noul"]), float(answers[f"i{i}"]["noul"]))
@@ -141,7 +172,7 @@ def expects_reply(log_path, speaker, text, x):
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
         req = urllib.request.Request(_url(), data=request_body(model, state, questions), method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         prob = float(got["answers"]["reply"]["noul"])
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
@@ -172,7 +203,7 @@ def rights(log_path, speaker, text):
             headers["Authorization"] = f"Bearer {_key()}"
         body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         prob = float(got["answers"]["warn"]["noul"])
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
@@ -208,7 +239,7 @@ def shelve_hint(log_path, state):
             headers["Authorization"] = f"Bearer {_key()}"
         body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         probs = {k: float(got["answers"][k]["noul"]) for k in questions}
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
@@ -255,7 +286,7 @@ def relay_rooms(log_path, state, rooms, meta):
             headers["Authorization"] = f"Bearer {_key()}"
         body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8")) * 2) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8")) * 2) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         probs = {k: float(got["answers"][k]["noul"]) for k in questions}
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
@@ -304,7 +335,7 @@ def host(log_path, state, x, room, rid, take):
             headers["Authorization"] = f"Bearer {_key()}"
         body = request_body(model, state, questions)
         req = urllib.request.Request(_url(), data=body, method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         prob = float(got["answers"]["host"]["noul"])
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
@@ -361,7 +392,7 @@ def spawn(log_path, state, x, room_id):
         if _key() and "openrouter.ai" in _url():
             headers["Authorization"] = f"Bearer {_key()}"
         req = urllib.request.Request(_url(), data=request_body(model, state, questions), method="POST", headers=headers)
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
             got = json.loads(resp.read().decode("utf-8"))
         prob = min(float(got["answers"][k]["noul"]) for k in questions)
         row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))

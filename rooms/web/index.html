@@ -348,8 +348,12 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .keybtns { display: flex; gap: 4px; }
 .keybtn { flex: 1; padding: 2px 4px; font-size: 11px; white-space: nowrap; }
 .qcard .keybtns { flex-direction: column; }
-.keyp .keybtns { gap: 8px; margin-bottom: 6px; }
-.keyp .keybtn { font-size: 14px; padding: 6px; }
+.keyp .keybtns { gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.keycell { flex: 1 1 150px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.keyswap { padding: 2px 6px; font-size: 12px; color: var(--dim); }
+.keycell small { color: var(--dim); font-size: 12px; }
+.keycell small.err { color: #f47067; }
+.keyp .keybtn { flex: none; font-size: 14px; padding: 6px; }
 .keytoggle { display: flex; align-items: center; justify-content: center; gap: 6px; align-self: stretch; width: 100%; padding: 5px 9px; font-size: 12px;
   background: rgba(20,24,31,0.88); border-radius: 8px; color: var(--dim); }
 .keyhead { display: flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12px; white-space: nowrap; margin-bottom: 4px; }
@@ -5029,13 +5033,31 @@ function keyButtons() {
   return (S.keys.keys || []).map(k => el("button", { class: "keybtn" + (String(S.keys.active) === k.slot ? " on" : ""), "data-key": k.slot,
     text: `${k.name || "key" + k.slot} …${k.tail}`, on: { click: e => { e.stopPropagation(); switchKey(k.slot); } } }));
 }
+function keyDays(k) { return k.expires_at ? (new Date(k.expires_at) - Date.now()) / 86400000 : Infinity; }
+// 每一格下面兩行：額度、到期日
+function keyFacts(k) {
+  const usd = n => "$" + Number(n).toFixed(2), days = keyDays(k);
+  if (k.refused) return [el("small", { class: "err", text: "OpenRouter 不認這把 key" })];
+  if (!k.checked_at) return [el("small", { text: k.failed ? "查不到額度" : "還沒查過額度" })];
+  const span = { daily: "今天", weekly: "本週", monthly: "本月" }[k.reset] || "總共";
+  const money = k.limit == null ? "沒設額度上限" + (k.used_week == null ? "" : `，本週用了 ${usd(k.used_week)}`)
+    : `${span}剩 ${usd(k.remaining)}／${usd(k.limit)}`;
+  const end = !k.expires_at ? "沒有到期日" : days <= 0 ? "已經到期" : `${new Date(k.expires_at).toLocaleDateString()} 到期（剩 ${Math.max(1, Math.round(days))} 天）`;
+  return [el("small", { class: k.limit != null && k.remaining <= 0 ? "err" : "", text: money }), el("small", { class: days <= 14 ? "err" : "", text: end }),
+    k.failed ? el("small", { text: `這次查不到，上次是 ${new Date(k.checked_at * 1000).toLocaleString()}` }) : null];
+}
+function keyCells() {
+  const buttons = keyButtons();
+  return (S.keys.keys || []).map((k, i) => el("div", { class: "keycell", "data-keycell": k.slot }, buttons[i], ...keyFacts(k),
+    el("button", { class: "keyswap", "data-keyreplace": k.slot, text: "更換", title: "換掉這一格的 key", on: { click: () => keyReplaceForm(k.slot) } })));
+}
 // 平時只留一顆小的「管理 key」：key 不常換，整張清單一直攤著太佔左欄；有問題時小鈕上掛數字或「!」、整顆變紅，
 // 不展開也知道要處理。展開或收起記在這台瀏覽器。
 function keyCard() {
   const bad = (S.keys.targets || []).filter(t => !t.ok).length, out = ((S.keys.scan || {}).outside || []).length;
-  const pend = (S.keys.pending || []).length;
+  const pend = (S.keys.pending || []).length, ending = (S.keys.keys || []).find(k => keyDays(k) <= 14);
   const [warn, mark] = S.keys.checked && !S.keys.active ? ["還沒切過", "!"] : pend ? [`待補 ${S.keys.pending.join("、") || "這台"}`, String(pend)]
-    : S.keys.checked && bad ? [`${bad} 處沒對上`, String(bad)] : out ? [`名單外 ${out} 處`, String(out)] : ["", ""];
+    : S.keys.checked && bad ? [`${bad} 處沒對上`, String(bad)] : ending ? [`${ending.name} …${ending.tail} 快到期或已到期`, "!"] : out ? [`名單外 ${out} 處`, String(out)] : ["", ""];
   const open = store.get("keysOpen", false);
   const toggle = el("button", { class: "keytoggle" + (warn ? " hot" : ""), "data-keytoggle": "1",
     title: (warn || "key 都對上了") + (S.keys.active ? `\n現在用 ${keyName(S.keys.active)} …${keyTail(S.keys.active)}` : ""),
@@ -5077,6 +5099,33 @@ function keyAddForm() {
   const id = pushLayer(done);
   if (!mobileLayout()) name.focus();
 }
+function keyReplaceForm(slot) {
+  const secret = el("input", { type: "password", autocomplete: "off", placeholder: "新的 OpenRouter key（sk-or- 開頭）", "data-keysecret": "1" });
+  const live = String(S.keys.active) === String(slot);
+  const go = el("button", { text: "更換", "data-keysend": "1", on: { click: () => send() } });
+  const box = el("div", { class: "dialog", "data-keyreplaceform": "1" }, el("h3", { text: `更換 ${keyName(slot)} …${keyTail(slot)}` }), secret,
+    el("div", { style: "color:var(--dim);font-size:12px;margin-top:6px", text: live ? "這把正在用：換完會推到所有用到的地方，要重啟的服務等沒人在用才重啟。舊的另存在同一個資料夾。"
+      : "這把沒在用：換完只更新各處的備用，用的還是原來那把。舊的另存在同一個資料夾。" }));
+  const done = () => { secret.value = ""; layer.remove(); removeLayer(id); };
+  const send = async () => {
+    if (go.disabled) return;
+    go.disabled = true; toast("更換中…");
+    try { S.keys = await local("POST", "/local/keys/replace", { slot: String(slot), key: secret.value.trim() }); }
+    catch (e) { go.disabled = false; return toast("沒換成：" + e.message); }
+    done(); drawQuota();
+    const bad = (S.keys.targets || []).filter(t => !t.ok).length;
+    toast(bad ? `換成 …${keyTail(slot)}，${bad} 處還沒對上，看清單` : `${keyName(slot)} 換成 …${keyTail(slot)} 了`);
+    if (S.keyPanelOpen) closeTop();
+    keyPanel(true);
+  };
+  secret.addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+  box.append(el("div", { class: "row" }, el("button", { text: "取消", on: { click: () => done() } }), go));
+  const layer = el("div", { class: "layer" }, box);
+  layer.addEventListener("pointerdown", e => { if (e.target === layer) done(); });
+  document.body.append(layer);
+  const id = pushLayer(done);
+  if (!mobileLayout()) secret.focus();
+}
 async function switchKey(slot) {
   const n = (S.keys.targets || []).length;
   const yes = await dialog({ title: `全部換成 ${keyName(slot)} …${keyTail(slot)}？`, ok: "換", pre: true,
@@ -5115,7 +5164,7 @@ async function keyPanel(noCheck) {
       el("span", { class: t.ok ? "keyok" : "keybad", text: state, title: S.keys.active ? `應該是 …${want}` : "還沒切過" }));
   }
   function draw() {
-    head.replaceChildren(...keyButtons());
+    head.replaceChildren(...keyCells());
     const scan = S.keys.scan || {}, rows = S.keys.targets || [];
     body.replaceChildren(el("h4", { text: `用到 key 的地方（${rows.length}）` }), ...rows.map(row));
     if ((S.keys.pending || []).length) body.append(el("div", { class: "box ask", text: `還沒補上：${S.keys.pending.map(h => h || "這台").join("、")}。連得上、沒人在用就會自動補，每 5 分鐘試一次。` }));
@@ -6145,7 +6194,7 @@ const TOUR_TOPICS = [
     { sel: () => document.querySelector("[data-keycard]") || document.querySelector("[data-keytoggle]"), where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：切換",
       text: "按左邊的「管理 key」展開整張卡，按卡標題右邊的 ▾ 收回。鈕上有警告時會變紅，顯示數字或驚嘆號。<p>卡上列出每把 key 的名字和尾三碼，亮著的是目前在用的。按最底下的「＋」新增 key，會存到本機小幫手的 key 資料夾。</p><p>點其中一把，確認「全部換成 keyN？」後，所有用到 OpenRouter key 的專案會一起換。需要重啟的服務會等到沒人在用才重啟，每 5 分鐘再試一次。</p>" },
     { sel: () => document.querySelector("[data-keycard]") || document.querySelector("[data-keytoggle]"), where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", title: "OpenRouter key：清單與警告",
-      text: "點卡片本身（不是 key 按鈕）打開清單，列出每個用到 key 的地方、實際讀到的尾碼，打勾是跟選的 key 一致、打叉是還沒換過去，也有「重查」和「再掃一次全部機器」。卡上的紅字：「還沒切過」是還沒選過哪一把；「待補 …」是有機器連不上、之後自動補；「N 處沒對上」是那些地方還沒換成選的 key；「名單外 N 處」是掃描在名單以外的地方發現了 key。" },
+      text: "點卡片本身（不是 key 按鈕）打開清單，列出每個用到 key 的地方、實際讀到的尾碼，打勾是跟選的 key 一致、打叉是還沒換過去，也有「重查」和「再掃一次全部機器」。上面每一格寫那把 key 剩多少額度、哪天到期；到期前 14 天和 3 天會各私訊你一次。按「更換」貼上新的 key，會推到所有地方，舊的另存在 key 資料夾。卡上的紅字：「還沒切過」是還沒選過哪一把；「待補 …」是有機器連不上、之後自動補；「N 處沒對上」是那些地方還沒換成選的 key；「名單外 N 處」是掃描在名單以外的地方發現了 key。" },
     { sel: "#quota", where: "（本機小幫手開著才有左邊的額度欄）", title: "每個帳號的額度",
       text: "左邊列出這台電腦上每個 Claude、Codex 帳號的 5 小時與 7 天用量，以及什麼時候重置，在跑的成員數也寫在卡上。開新成員時，會挑還有額度的帳號。用量到提醒線時卡片變紅；成員的上下文用到七成，轉送程式會提醒負責人換人。" },
     { sel: "#quota", where: "（本機小幫手開著才有左邊的額度欄）", title: "新增、修改、收起來",

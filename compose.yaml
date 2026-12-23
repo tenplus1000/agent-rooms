@@ -7,9 +7,9 @@ services:
     env_file:
       - path: local.env
         required: false
-    # 判官：金鑰從啟動時的 shell 帶進來；ROOMS_JUDGE=off 可關掉
+    # 判官：金鑰放檔案，在 local.env 用 ROOMS_JUDGE_KEY_FILE 指過去（README「判官的鑰匙」）。不從啟動時的 shell 帶：
+    # 那會是建容器當下的舊 key，換 key 也不會更新。ROOMS_JUDGE=off 可關掉
     environment:
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ROOMS_JUDGE: ${ROOMS_JUDGE:-}
       ROOMS_JUDGE_URL: ${ROOMS_JUDGE_URL:-}
       ROOMS_JUDGE_MODEL: ${ROOMS_JUDGE_MODEL:-}

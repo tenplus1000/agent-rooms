@@ -32,7 +32,16 @@ if not CHROME:
     sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
 data = tempfile.mkdtemp(prefix="rooms-ui-en-")
 print("暫存資料與截圖：", data)
-env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(PORT + 1), ROOMS_JUDGE="off", ROOMS_LANG="zh",
+# key 總開關用假 key、假的 OpenRouter：頁面一載入就會問額度，不能讀到這台真的 key
+from tests.fakes import FakeOpenRouter  # noqa: E402
+KEYS = ["sk-or-v1-" + c * 64 for c in "ab"]
+router = FakeOpenRouter({KEYS[0]: {"limit": 10, "limit_remaining": 7.5, "limit_reset": "weekly", "expires_at": "2099-01-01T00:00:00Z"},
+                         KEYS[1]: {"limit": None, "usage_weekly": 1.25}})
+keys_dir = tempfile.mkdtemp(prefix="rooms-ui-en-keys-")
+for name, text in (("key1", KEYS[0]), ("key2", KEYS[1]), ("targets.json", '{"hosts": {}, "targets": []}'), ("state.json", '{"active": "1", "pending": []}')):
+    with open(os.path.join(keys_dir, name), "w", encoding="utf-8") as fh:
+        fh.write(text)
+env = dict(os.environ, ROOMS_KEYS_DIR=keys_dir, ROOMS_OPENROUTER_URL=router.url, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(PORT + 1), ROOMS_JUDGE="off", ROOMS_LANG="zh",
            ROOMS_USER_ID="user", ROOMS_USER_NAME="Alex", ROOMS_OWNER_LABEL="", PYTHONPATH=ROOT, ROOMS_URL=BASE,
            ROOMS_LOCAL_ORIGINS=BASE)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -262,17 +262,20 @@ class ToolProxyTest(unittest.TestCase):
         self.helper_login()
         secret = "sk-or-v1-" + "a" * 61 + "987"
         result = {"configured": True, "active": "1", "keys": [
-            {"slot": "1", "name": "A", "tail": secret, "key": secret, "private": "forbidden"}],
+            {"slot": "1", "name": "A", "tail": secret, "key": secret, "private": "forbidden",
+             "remaining": 7.5, "expires_at": "2030-01-01T00:00:00Z"}],
             "targets": [{"id": "example", "note": "備註 " + secret, "tails": [secret],
                          "problems": ["forbidden"], "error": secret}],
             "scan": {"procs": {"forbidden": secret}, "outside": [{"where": secret, "tails": [secret]}]}}
         view = self.mock("rooms.keyswitch.view", return_value=result)
         add = self.mock("rooms.keyswitch.add", return_value=result)
         switch = self.mock("rooms.keyswitch.switch", return_value=result)
+        replace = self.mock("rooms.keyswitch.replace", return_value=result)
         scanned = threading.Event()
         self.mock("rooms.keyswitch.scan", side_effect=scanned.set)
         for path, body in (("keys?check=1", None), ("keys/add", json.dumps({"name": "A", "key": secret})),
-                           ("keys/switch", '{"slot":"1"}'), ("keys/scan", "{}")):
+                           ("keys/switch", '{"slot":"1"}'),
+                           ("keys/replace", json.dumps({"slot": "1", "key": secret})), ("keys/scan", "{}")):
             status, headers, data = self.request(self.bridge, "/local/" + path, body, self.room_headers)
             self.assertEqual(status, 200)
             self.assertEqual(headers["Cache-Control"], "no-store")
@@ -282,11 +285,13 @@ class ToolProxyTest(unittest.TestCase):
             if path == "keys/scan":
                 self.assertTrue(response["started"])
             else:
-                self.assertEqual(response["keys"], [{"name": "A", "slot": "1", "tail": "987"}])
+                self.assertEqual(response["keys"], [{"name": "A", "slot": "1", "tail": "987", "remaining": 7.5,
+                                                      "expires_at": "2030-01-01T00:00:00Z"}])
                 self.assertEqual(response["targets"][0]["tails"], ["987"])
         view.assert_called_once_with(True)
         add.assert_called_once_with("A", secret)
         switch.assert_called_once_with("1")
+        replace.assert_called_once_with("1", secret)
         self.assertTrue(scanned.wait(2))
         for error, expected in ((ValueError(secret), 400), (RuntimeError(secret), 502)):
             add.side_effect = error
