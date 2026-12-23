@@ -56,6 +56,17 @@ class BigUploadTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256(resp.read()).digest(), hashlib.sha256(blob).digest())
         self.assertFalse([p for p in os.listdir(os.path.join(self.core.data, "files", self.room)) if p.endswith(".part")])
 
+    def test_apk_is_served_as_an_android_package(self):
+        # 手機下載安裝檔要這個型別才會當成可以安裝的 App；容器裡的 mimetypes 不認得 .apk
+        path = os.path.join(self._tmp.name, "App.apk")
+        with open(path, "wb") as fh:
+            fh.write(b"PK\x03\x04apk")
+        with mock.patch.object(cli, "BASE", self.base):
+            meta = cli.upload_file(self.room, "s-a", path)
+        with mock.patch("mimetypes.guess_type", return_value=(None, None)), \
+                urllib.request.urlopen(f"{self.base}/api/files/{urllib.request.quote(meta['rel'])}?as={USER}") as resp:
+            self.assertEqual(resp.headers["Content-Type"], "application/vnd.android.package-archive")
+
     def test_limits_and_who_may_stream(self):
         with mock.patch.object(Core, "LOCAL_FILE_LIMIT", 10):
             with self.assertRaises(RoomError):

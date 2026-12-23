@@ -1633,6 +1633,8 @@ class Core:
         kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if path.suffix.lower() in (".md", ".markdown"):
             kind = "text/plain"
+        elif path.suffix.lower() == ".apk":      # 容器的 mimetypes 不認得；手機要這個型別才當成安裝檔
+            kind = "application/vnd.android.package-archive"
         if kind.startswith("text/") or kind in ("application/json",):
             kind += "; charset=utf-8"
         return path, kind
