@@ -1156,5 +1156,16 @@
 "更換中…": "Replacing…",
 "沒換成：": "Couldn't replace it: ",
 "換成 …{0}，{1} 處還沒對上，看清單": "Replaced with …{0}; {1} still not matching, see the list",
-"{0} 換成 …{1} 了": "{0} is now …{1}"
+"{0} 換成 …{1} 了": "{0} is now …{1}",
+"切換核心": "Switch core",
+"使用中": "In use",
+"核心名稱": "Core name",
+"例如筆電、雲端": "For example, Laptop or Cloud",
+"核心網址": "Core URL",
+"新增核心": "Add a core",
+"移除捷徑": "Remove shortcut",
+"請輸入不含路徑的 HTTPS 網址": "Enter an HTTPS address without a path",
+"已有這個網址": "This URL is already saved",
+"點名稱開啟另一套核心。第一次請在該站輸入鑰匙，也可以各自加到主畫面。這裡只管理本站的捷徑，不會更動其他站的鑰匙或通知。": "Tap a name to open another core. Enter its key there on your first visit. You can add each site to your home screen. These shortcuts are local to this site. Changes here leave other sites’ keys and notifications alone.",
+"瀏覽器無法儲存捷徑": "The browser could not save these shortcuts"
 }

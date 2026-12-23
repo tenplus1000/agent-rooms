@@ -1,4 +1,19 @@
 <resources>
+    <string name="cores">切換核心</string>
+    <string name="current_core">使用中</string>
+    <string name="add_core">新增核心</string>
+    <string name="name">核心名稱</string>
+    <string name="name_hint">例如筆電、雲端</string>
+    <string name="key_keep">不換鑰匙請留空</string>
+    <string name="edit_hint">換網址請新增核心。填入新鑰匙後會先驗證再儲存。</string>
+    <string name="duplicate">已有這個網址，請從「修改連線」換鑰匙。</string>
+    <string name="remove_title">移除「%1$s」？</string>
+    <string name="remove_hint">只刪除這支手機上的鑰匙和通知設定，原鑰匙仍然有效。</string>
+    <string name="alerts_on">通知已開</string>
+    <string name="alerts_off">通知已關</string>
+    <string name="choose_hint">點名稱即可切換。通知每套分開設定，剪貼簿只跟使用中的核心同步。</string>
+    <string name="choose_back">回核心清單</string>
+    <string name="sync_target">剪貼簿同步 · %1$s</string>
     <string name="address">核心網址</string>
     <string name="example">https://&lt;機器&gt;.ts.net/</string>
     <string name="key">使用者鑰匙</string>

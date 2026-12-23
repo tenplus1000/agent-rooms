@@ -5,6 +5,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
@@ -27,11 +28,11 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class NotificationService extends Service {
     private static final int ID = 117;
     private static final long ALERT_MS = 15000;
-    private volatile Thread reader;
-    private volatile HttpsURLConnection active;
-    private int minutes;
-    private boolean shown, clipboard, text;
-    private PowerManager.WakeLock awake, alerting;
+    private record Stream(CoreStore.Core core, int minutes, boolean clips, boolean texts, boolean awake) {}
+    private final Map<String, Reader> readers = new HashMap<>();
+    private CoreStore.Core clipboard;
+    private boolean shown;
+    private PowerManager.WakeLock alerting;
     // SharedPreferences only keeps a weak reference to its listeners.
     private final SharedPreferences.OnSharedPreferenceChangeListener language = (prefs, origin) -> translate();
 
@@ -40,17 +41,9 @@ public final class NotificationService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         PowerManager power = getSystemService(PowerManager.class);
-        awake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agent-rooms:connection");
-        awake.setReferenceCounted(false);
         alerting = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agent-rooms:alert");
         alerting.setReferenceCounted(false);
         Lang.prefs(this).registerOnSharedPreferenceChangeListener(language);
-    }
-
-    /** A foreground service keeps its process, not the CPU. Asleep, neither the read, its timeout nor the retry delay runs. */
-    private synchronized void keepAwake(boolean wanted) {
-        if (wanted && Alerts.prefs(this).getBoolean("awake", true)) awake.acquire();
-        else if (awake.isHeld()) awake.release();
     }
 
     private static long asleep() { return SystemClock.elapsedRealtime() - SystemClock.uptimeMillis(); }
@@ -63,10 +56,11 @@ public final class NotificationService extends Service {
             .setSmallIcon(R.drawable.ic_notify).setContentTitle(getString(R.string.app_name))
             .setContentText(Lang.wrap(this).getString(R.string.connected))
             .setOnlyAlertOnce(true).setContentIntent(open).setCategory(Notification.CATEGORY_SERVICE);
-        if (Alerts.clipboard(this)) {
+        if (clipboard != null) {
+            status.setSubText(Lang.wrap(this).getString(R.string.sync_target, clipboard.name()));
             // Android 10+: a background app cannot read the clipboard, so the text goes to the computer when tapped.
             PendingIntent send = PendingIntent.getActivity(this, 1, new Intent(this, ToComputer.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
+                .setAction(clipboard.id()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
             status.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notify),
                 Lang.wrap(this).getString(R.string.to_computer), send).build());
         }
@@ -81,53 +75,53 @@ public final class NotificationService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!Alerts.enabled(this) || Alerts.fcm(this)) {
+        CoreStore store = new CoreStore(this);
+        Map<String, Stream> wanted = new HashMap<>();
+        CoreStore.Core previous = clipboard;
+        clipboard = null;
+        for (CoreStore.Core core : store.all()) {
+            String id = core.id();
+            if (!Alerts.enabled(this, id) || Alerts.fcm(this, id)) continue;
+            SharedPreferences prefs = store.options(this, id);
+            boolean clips = id.equals(store.activeId()) && prefs.getBoolean("clipboard", true);
+            if (clips) clipboard = core;
+            wanted.put(id, new Stream(core, prefs.getInt("minutes", 2), clips,
+                prefs.getBoolean("text", false), prefs.getBoolean("awake", true)));
+        }
+        readers.entrySet().removeIf(entry -> {
+            Reader reader = entry.getValue();
+            if (reader.stream.equals(wanted.get(entry.getKey()))) return false;
+            reader.close();
+            return true;
+        });
+        if (wanted.isEmpty()) {
             stopSelf();
             return START_NOT_STICKY;
         }
-        int interval = Alerts.prefs(this).getInt("minutes", 2);
-        keepAwake(true);
-        boolean clips = Alerts.clipboard(this);
-        boolean texts = Alerts.text(this);
-        if (reader != null && minutes == interval && clipboard == clips && text == texts) return START_STICKY;
-        stopReading();
-        if (shown && clipboard != clips) translate();
-        minutes = interval;
-        clipboard = clips;
-        text = texts;
         if (!shown) {
             Alerts.statusChannel(this);
             startForeground(ID, status());
             shown = true;
+        } else if (!java.util.Objects.equals(previous, clipboard)) translate();
+        for (Stream stream : wanted.values()) {
+            if (readers.containsKey(stream.core().id())) continue;
+            Reader reader = new Reader(stream);
+            readers.put(stream.core().id(), reader);
+            reader.start();
         }
-        reader = new Thread(() -> listen(interval, clips, texts), "rooms-notifications");
-        reader.start();
         return START_STICKY;
-    }
-
-    private void stopReading() {
-        Thread previous = reader;
-        reader = null;
-        if (previous != null) previous.interrupt();
-        HttpsURLConnection conn = active;
-        active = null;
-        if (conn != null) new Thread(conn::disconnect, "close-notifications").start();
     }
 
     @Override public void onDestroy() {
         Lang.prefs(this).unregisterOnSharedPreferenceChangeListener(language);
-        stopReading();
-        keepAwake(false);
+        readers.values().forEach(Reader::close);
+        readers.clear();
         super.onDestroy();
     }
 
-    private boolean running() {
-        return reader == Thread.currentThread() && !Thread.currentThread().isInterrupted();
-    }
-
     /** Lets the core log when this phone handled the alert and if it was asleep. Best effort, never delays the next one. */
-    private void report(CoreStore.Core core, String event, boolean shown, long slept) {
-        boolean screen = getSystemService(PowerManager.class).isInteractive(), held = awake.isHeld();
+    private void report(CoreStore.Core core, String event, boolean shown, long slept, boolean held) {
+        boolean screen = getSystemService(PowerManager.class).isInteractive();
         new Thread(() -> {
             HttpsURLConnection conn = null;
             try {
@@ -157,78 +151,119 @@ public final class NotificationService extends Service {
         } catch (RuntimeException ignored) { /* Too large for the system, or no clipboard. Never log the text. */ }
     }
 
-    private void listen(int interval, boolean clips, boolean texts) {
-        int delay = 2;
-        String cursor = "";
-        while (running() && Alerts.enabled(this) && !Alerts.fcm(this)) {
-            HttpsURLConnection conn = null;
-            try {
-                CoreStore.Core core = new CoreStore(this).active();
-                if (core == null) break;
-                keepAwake(true);
-                conn = (HttpsURLConnection) new URL(core.origin() + "/api/notifications?heartbeat=" + interval
-                    + (clips ? "&clipboard=1" : "") + (texts ? "&text=1" : "")).openConnection();
-                if (!running()) return;
-                active = conn;
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout((interval * 60 + 40) * 1000);
-                conn.setUseCaches(false);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("Authorization", "Bearer " + core.token());
-                conn.setRequestProperty("Accept", "text/event-stream");
-                conn.setRequestProperty("Accept-Encoding", "identity");
-                if (!cursor.isEmpty()) conn.setRequestProperty("Last-Event-ID", cursor);
-                int code = conn.getResponseCode();
-                if (code == 401 || code == 403) break;
-                // A core without this route, for example after going back to an old version. Retrying cannot help.
-                if (code == 404 && conn.getHeaderField("X-Rooms-Lang") != null) {
-                    Alerts.outdated(this);
-                    break;
-                }
-                if (code != 200 || conn.getContentType() == null ||
-                    !conn.getContentType().startsWith("text/event-stream")) throw new IOException();
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), UTF_8))) {
-                    String id = "", kind = "", data = null, lang = conn.getHeaderField("X-Rooms-Lang");
-                    if (lang != null) Lang.save(this, core.origin(), "en".equals(lang));
-                    String line;
-                    long slept = asleep();
-                    while (running() && (line = in.readLine()) != null) {
-                        if (!running()) return;
-                        if (line.startsWith("id:")) id = line.substring(3).trim();
-                        else if (line.startsWith("event:")) kind = line.substring(6).trim();
-                        else if (line.startsWith("data:")) data = line.substring(5).trim();
-                        else if (line.isEmpty()) {
-                            if (data != null && "clipboard".equals(kind)) copy(new JSONObject(data).getString("text"));
-                            else if (data != null && kind.isEmpty() && !id.equals(cursor)) {
-                                JSONObject event = new JSONObject(data);
-                                Map<String, String> fields = new HashMap<>();
-                                for (String k : new String[]{"title", "body", "tag", "room"}) fields.put(k, event.getString(k));
-                                fields.put("text", event.optString("text"));
-                                fields.put("device", core.id());
-                                // A packet wakes the CPU only briefly. Stay awake until the alert is up and reported.
-                                alerting.acquire(ALERT_MS);
-                                report(core, id, Alerts.show(this, fields), asleep() - slept);
+    /** Independent retry, cursor, network connection and power policy for each enabled core. */
+    private final class Reader extends Thread {
+        final Stream stream;
+        final PowerManager.WakeLock awake;
+        private volatile HttpsURLConnection active;
+        private volatile boolean closed;
+
+        Reader(Stream stream) {
+            super("rooms-notifications");
+            this.stream = stream;
+            awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agent-rooms:connection");
+            awake.setReferenceCounted(false);
+        }
+
+        private boolean running() { return !closed && !isInterrupted(); }
+
+        void close() {
+            closed = true;
+            interrupt();
+            keepAwake(false);
+            HttpsURLConnection conn = active;
+            if (conn != null) new Thread(conn::disconnect, "close-notifications").start();
+        }
+
+        /** A foreground service keeps its process, not the CPU. Asleep, neither the read, its timeout nor the retry delay runs. */
+        private synchronized void keepAwake(boolean wanted) {
+            if (wanted && stream.awake() && running()) awake.acquire();
+            else if (awake.isHeld()) awake.release();
+        }
+
+        @Override public void run() {
+            try { listen(stream.core(), stream.minutes(), stream.clips(), stream.texts()); }
+            finally {
+                keepAwake(false);
+                new android.os.Handler(getMainLooper()).post(() -> {
+                    if (readers.remove(stream.core().id(), this) && readers.isEmpty()) stopSelf();
+                });
+            }
+        }
+
+        private void listen(CoreStore.Core core, int interval, boolean clips, boolean texts) {
+            int delay = 2;
+            String cursor = "";
+            while (running()) {
+                HttpsURLConnection conn = null;
+                try {
+                    keepAwake(true);
+                    conn = (HttpsURLConnection) new URL(core.origin() + "/api/notifications?heartbeat=" + interval
+                        + (clips ? "&clipboard=1" : "") + (texts ? "&text=1" : "")).openConnection();
+                    active = conn;
+                    if (!running()) return;
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout((interval * 60 + 40) * 1000);
+                    conn.setUseCaches(false);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty("Authorization", "Bearer " + core.token());
+                    conn.setRequestProperty("Accept", "text/event-stream");
+                    conn.setRequestProperty("Accept-Encoding", "identity");
+                    if (!cursor.isEmpty()) conn.setRequestProperty("Last-Event-ID", cursor);
+                    int code = conn.getResponseCode();
+                    if (code == 401 || code == 403) break;
+                    // A core without this route, for example after going back to an old version. Retrying cannot help.
+                    if (code == 404 && conn.getHeaderField("X-Rooms-Lang") != null) {
+                        Alerts.outdated(NotificationService.this, core);
+                        break;
+                    }
+                    if (code != 200 || conn.getContentType() == null ||
+                        !conn.getContentType().startsWith("text/event-stream")) throw new IOException();
+                    try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream(), UTF_8))) {
+                        String id = "", kind = "", data = null, lang = conn.getHeaderField("X-Rooms-Lang");
+                        if (lang != null) Lang.save(NotificationService.this, core.origin(), "en".equals(lang));
+                        String line;
+                        long slept = asleep();
+                        while (running() && (line = in.readLine()) != null) {
+                            if (!running()) return;
+                            if (line.startsWith("id:")) id = line.substring(3).trim();
+                            else if (line.startsWith("event:")) kind = line.substring(6).trim();
+                            else if (line.startsWith("data:")) data = line.substring(5).trim();
+                            else if (line.isEmpty()) {
+                                if (data != null && "clipboard".equals(kind)) {
+                                    Context app = NotificationService.this;
+                                    if (clips && core.id().equals(new CoreStore(app).activeId()) && Alerts.clipboard(app))
+                                        copy(new JSONObject(data).getString("text"));
+                                } else if (data != null && kind.isEmpty() && !id.equals(cursor)) {
+                                    JSONObject event = new JSONObject(data);
+                                    Map<String, String> fields = new HashMap<>();
+                                    for (String k : new String[]{"title", "body", "tag", "room"}) fields.put(k, event.getString(k));
+                                    fields.put("text", event.optString("text"));
+                                    fields.put("device", core.id());
+                                    // A packet wakes the CPU only briefly. Stay awake until the alert is up and reported.
+                                    alerting.acquire(ALERT_MS);
+                                    report(core, id, Alerts.show(NotificationService.this, fields), asleep() - slept, awake.isHeld());
+                                }
+                                if (!id.isEmpty()) cursor = id;
+                                if (data != null || id.isEmpty()) delay = 2;
+                                data = null;
+                                id = kind = "";
+                                slept = asleep();
                             }
-                            if (!id.isEmpty()) cursor = id;
-                            if (data != null || id.isEmpty()) delay = 2;
-                            data = null;
-                            id = kind = "";
-                            slept = asleep();
                         }
                     }
+                } catch (Exception ignored) {
+                    // Losing the network or the core is routine. Never log the authenticated request.
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    if (running()) active = null;
                 }
-            } catch (Exception ignored) {
-                // Losing the network or the core is routine. Never log the authenticated request.
-            } finally {
-                if (conn != null) conn.disconnect();
-                if (running()) active = null;
+                if (!running()) return;
+                if (delay == 120) keepAwake(false);     // No network for minutes: let the phone sleep between tries.
+                try { Thread.sleep(delay * 1000L); }
+                catch (InterruptedException stopped) { return; }
+                delay = Math.min(120, delay * 2);
             }
-            if (!running()) return;
-            if (delay == 120) keepAwake(false);     // No network for minutes: let the phone sleep between tries.
-            try { Thread.sleep(delay * 1000L); }
-            catch (InterruptedException stopped) { return; }
-            delay = Math.min(120, delay * 2);
         }
-        if (running()) stopSelf();
     }
 }

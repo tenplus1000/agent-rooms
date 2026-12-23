@@ -23,20 +23,17 @@ public final class Messaging extends FirebaseMessagingService {
     static boolean available() { return true; }
 
     @Override public void onMessageReceived(RemoteMessage message) {
-        if (Alerts.fcm(this)) Alerts.show(this, message.getData());
+        if (Alerts.fcm(this, message.getData().get("device"))) Alerts.show(this, message.getData());
     }
 
     @Override public void onNewToken(String token) {
-        if (Alerts.fcm(this) && Alerts.enabled(this)) sync(this, true);
+        for (CoreStore.Core core : new CoreStore(this).all()) {
+            if (Alerts.fcm(this, core.id()) && Alerts.enabled(this, core.id())) sync(this, core, true);
+        }
     }
 
-    static void sync(Context context, boolean enabled) {
+    static void sync(Context context, CoreStore.Core core, boolean enabled) {
         Context app = context.getApplicationContext();
-        CoreStore.Core core;
-        try {
-            core = new CoreStore(app).active();
-            if (core == null) return;
-        } catch (Exception error) { return; }
         worker.execute(() -> {
             try {
                 String token = enabled ? Tasks.await(FirebaseMessaging.getInstance().getToken(), 20, TimeUnit.SECONDS) : "";
@@ -51,7 +48,7 @@ public final class Messaging extends FirebaseMessagingService {
                     conn.setRequestProperty("Content-Type", "application/json");
                     try (OutputStream out = conn.getOutputStream()) {
                         out.write(new JSONObject().put("token", token).put("device", core.id())
-                            .put("text", Alerts.text(app)).toString().getBytes(UTF_8));
+                            .put("text", Alerts.prefs(app, core.id()).getBoolean("text", false)).toString().getBytes(UTF_8));
                     }
                     if (conn.getResponseCode() != 200) throw new java.io.IOException();
                 } finally {

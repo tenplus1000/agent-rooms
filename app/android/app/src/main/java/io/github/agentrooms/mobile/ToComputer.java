@@ -36,8 +36,13 @@ public final class ToComputer extends Activity {
         done = true;
         Intent intent = getIntent();
         boolean alias = !getClass().getName().equals(getComponentName().getClassName());
+        String id = new CoreStore(this).activeId();
+        if (!alias && (id == null || !id.equals(intent.getAction()))) {
+            finish();
+            return;
+        }
         CharSequence text = alias ? intent.getCharSequenceExtra(Intent.EXTRA_TEXT) : copied();
-        send(getApplicationContext(), text == null ? "" : text.toString());
+        send(getApplicationContext(), id, text == null ? "" : text.toString());
         finish();
     }
 
@@ -46,7 +51,7 @@ public final class ToComputer extends Activity {
         return clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
     }
 
-    private static void send(Context app, String text) {
+    private static void send(Context app, String id, String text) {
         if (text.trim().isEmpty()) {
             say(app, Lang.wrap(app).getString(R.string.nothing_copied));
             return;
@@ -55,7 +60,7 @@ public final class ToComputer extends Activity {
             String result;
             try {
                 CoreStore.Core core = new CoreStore(app).active();
-                if (core == null) result = Lang.wrap(app).getString(R.string.not_connected);
+                if (core == null || !core.id().equals(id)) result = Lang.wrap(app).getString(R.string.not_connected);
                 else {
                     byte[] body = new JSONObject().put("text", text).toString().getBytes(UTF_8);
                     if (body.length > LIMIT) result = Lang.wrap(app).getString(R.string.too_long);

@@ -4,6 +4,21 @@
     <string name="title_activity_main" translatable="false">Agent Rooms</string>
     <string name="package_name" translatable="false">io.github.agentrooms.mobile</string>
     <string name="custom_url_scheme" translatable="false">io.github.agentrooms.mobile</string>
+    <string name="cores">Switch core</string>
+    <string name="current_core">In use</string>
+    <string name="add_core">Add a core</string>
+    <string name="name">Core name</string>
+    <string name="name_hint">For example, Laptop or Cloud</string>
+    <string name="key_keep">Leave blank to keep your key</string>
+    <string name="edit_hint">To change the URL, add a new core. A new key is verified before saving.</string>
+    <string name="duplicate">This URL is already saved. Edit the connection to replace its key.</string>
+    <string name="remove_title">Forget %1$s?</string>
+    <string name="remove_hint">This removes its key and notification settings from this phone. It does not revoke the key.</string>
+    <string name="alerts_on">Notifications on</string>
+    <string name="alerts_off">Notifications off</string>
+    <string name="choose_hint">Tap a core to switch. Notifications are set separately. Clipboard sync follows the core in use.</string>
+    <string name="choose_back">Back to cores</string>
+    <string name="sync_target">Clipboard · %1$s</string>
     <string name="address">Core URL</string>
     <string name="example">https://&lt;machine&gt;.ts.net/</string>
     <string name="key">User key</string>

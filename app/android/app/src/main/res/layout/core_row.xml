@@ -1,0 +1,18 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:layout_marginTop="14dp" android:background="#1a222e">
+    <LinearLayout android:id="@+id/select_core" android:orientation="vertical"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:padding="14dp" android:background="?android:attr/selectableItemBackground">
+        <TextView android:id="@+id/core_name" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#edf4ff" android:textSize="18sp" android:textStyle="bold"/>
+        <TextView android:id="@+id/core_url" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" android:textColor="#a8b6cb" android:textSize="14sp"/>
+        <TextView android:id="@+id/core_state" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:textColor="#6cb6ff" android:textSize="14sp"/>
+    </LinearLayout>
+    <Button android:id="@+id/edit_core" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:minHeight="48dp" android:maxWidth="112dp" android:text="@string/edit"
+        style="?android:attr/borderlessButtonStyle" android:textColor="#6cb6ff" android:textAllCaps="false"/>
+</LinearLayout>

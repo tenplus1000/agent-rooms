@@ -609,6 +609,10 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   background: #4a2a12; color: #ffd8a8; border-bottom: 1px solid #c77a2e; padding: 2px 8px; text-align: center;
   z-index: 1001; display: none; font-size: 12px; line-height: 1.4; pointer-events: none; }
 #linkbar.on { display: block; }
+#linkbar button { pointer-events: auto; margin-left: 8px; font-size: 13px; min-height: 32px; padding: 2px 8px; }
+.coreList .line a { color: var(--accent); text-decoration: none; }
+.coreList label { display: block; margin: 12px 0; }
+.coreList label input { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
 #pullhint { position: fixed; left: 50%; top: 0; z-index: 60; transform: translate(-50%, -60px); opacity: 0; pointer-events: none;
   padding: 6px 14px; border-radius: 16px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; }
 #pullhint.on { opacity: 1; }
@@ -1256,7 +1260,11 @@ function linkText(host = location.hostname, gateway = false) {
 function paintLink() {
   const bar = $("linkbar"); if (!bar) return;
   const text = !link.down ? "" : link.stuck ? linkText(location.hostname, link.gateway) : LINK_LOST;
-  if (bar.textContent !== text) bar.textContent = text;           // role=alert：字沒變就不重寫，報讀器才不會一直唸
+  if (bar.dataset.message !== text) {
+    bar.dataset.message = text;
+    bar.textContent = text;
+    if (text && canSwitchCore()) bar.append(coreButton());
+  }
   bar.classList.toggle("on", link.down);
   document.body.classList.toggle("linkdown", link.down);
 }
@@ -5430,6 +5438,77 @@ let compactBar = store.get("compactBar", false);
 bindTouchClick($("mobileSettings"));
 $("mobileSettings").onclick = () => openSettings();
 $("deskSettings").onclick = () => openSettings();
+// PWA 清單只放捷徑。登入和推播在每個來源各自處理，網址不帶鑰匙或房號。
+function coreOrigin(value) {
+  try {
+    if (typeof value !== "string" || !/^https:\/\/[^/?#\\\s]+\/?$/i.test(value.trim())) return "";
+    const url = new URL(value);
+    if (!url.username && !url.password && url.port !== "0") return url.origin;
+  } catch {}
+  return "";
+}
+const canSwitchCore = () => apk ? !!apk.coreName : location.protocol === "https:";
+function coreButton() {
+  return el("button", { text: "切換核心", "data-cores": 1, on: { click: () => {
+    if (apk) apkCall("settings", { connection: true });
+    else openCores();
+  } } });
+}
+function coreLinks() {
+  const links = new Map([[location.origin, location.host]]);
+  const saved = store.get("cores", []);
+  if (Array.isArray(saved)) for (const row of saved) {
+    const url = coreOrigin(row?.url);
+    if (url && typeof row.name === "string" && row.name.trim()) links.set(url, row.name);
+  }
+  return links;
+}
+function openCores() {
+  const box = mobilePanel("切換核心");
+  box.classList.add("coreList");
+  let links = coreLinks();
+  const list = el("div");
+  const name = el("input", { placeholder: "例如筆電、雲端", maxlength: 48, autocomplete: "off" });
+  const address = el("input", { type: "url", placeholder: "https://…", autocomplete: "off", autocapitalize: "none" });
+  const status = el("small", { role: "alert" });
+  function save() {
+    store.set("cores", Array.from(links, ([url, name]) => ({ url, name })));
+    const saved = coreLinks();
+    const ok = saved.size === links.size && [...links].every(([url, name]) => saved.get(url) === name);
+    status.textContent = ok ? "" : "瀏覽器無法儲存捷徑";
+    links = saved;
+    const current = document.querySelector("[data-core-name]");
+    if (current) current.textContent = links.get(location.origin);
+    draw();
+    return ok;
+  }
+  function draw() {
+    list.replaceChildren();
+    for (const [url, title] of links) {
+      const here = url === location.origin;
+      const label = here ? el("b", { text: title + " · " + "使用中" }) :
+        el("a", { text: title + " ↗", href: url + "/", target: "_blank", rel: "noopener noreferrer" });
+      const rename = el("button", { text: "改名", on: { click: async () => {
+        const next = await dialog({ title: "改名", input: "核心名稱", value: title, ok: "儲存" });
+        if (next?.trim()) { links.set(url, next.trim().slice(0, 48)); save(); }
+      } } });
+      const remove = !here && el("button", { text: "移除", on: { click: async () => {
+        if (await dialog({ title: "移除捷徑", text: url, ok: "移除", danger: true })) { links.delete(url); save(); }
+      } } });
+      list.append(el("div", { class: "line" }, el("span", {}, label, el("small", { text: url })), rename, remove));
+    }
+  }
+  box.append(el("p", { text: "點名稱開啟另一套核心。第一次請在該站輸入鑰匙，也可以各自加到主畫面。這裡只管理本站的捷徑，不會更動其他站的鑰匙或通知。" }),
+    list, el("label", {}, document.createTextNode("核心名稱"), name), el("label", {}, document.createTextNode("核心網址"), address),
+    status, el("div", { class: "row" }, el("button", { text: "新增核心", on: { click: () => {
+      const url = coreOrigin(address.value);
+      if (!url) { status.textContent = "請輸入不含路徑的 HTTPS 網址"; return; }
+      if (links.has(url)) { status.textContent = "已有這個網址"; return; }
+      links.set(url, name.value.trim() || new URL(url).host);
+      if (save()) name.value = address.value = "";
+    } } })));
+  draw();
+}
 function openSettings() {
   const phone = mobileLayout();
   const was = compactBar;
@@ -5463,6 +5542,11 @@ function openSettings() {
     } } });
     box.append(el("div", { class: "line" },
       el("span", {}, document.createTextNode("這台的鑰匙"), el("small", { text: "複製後貼到另一個 App 登入；不會顯示出來" })), copyKey));
+  }
+  if (canSwitchCore()) {
+    const label = el("span", {}, el("span", { "data-core-name": 1, text: apk ? apk.coreName : coreLinks().get(location.origin) }),
+      el("small", { text: location.origin }));
+    box.append(el("div", { class: "line" }, label, coreButton()));
   }
   if (apk) apk.settingsLayer = S.layers.at(-1)?.id;
   if (apkCan("settings")) box.append(el("div", { class: "line" }, el("span", { text: "連線與通知" }),

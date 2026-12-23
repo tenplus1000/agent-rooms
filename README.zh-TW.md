@@ -427,9 +427,13 @@ bin/room on 工人1                     # 把下線的人叫回來
 
 ### 自己建 Android 版 Agent Rooms
 
-APK 裡沒有房間的網頁，每次打開都從你的核心載入，所以核心更新了網頁不用重建 APK。手機要有新版 Android System WebView，並能經可信的 HTTPS 網址連到需要鑰匙的核心入口（8776），例如下一節的 Tailscale Serve。第一次打開填網址和使用者鑰匙。還沒連上時，這頁照手機的語言：任何中文都顯示繁體中文，其他顯示英文。連上後，App 的每個畫面和通知頻道都跟著核心的語言（在頁面的「設定」裡換）。要改連線，到「設定 → 連線與通知」按「修改連線」，填新的資料，或按「移除這組連線」。第一版一次使用一套核心。
+APK 裡沒有房間的網頁，每次打開都從你的核心載入，所以核心更新了網頁不用重建 APK。手機要有新版 Android System WebView，並能經可信的 HTTPS 網址連到需要鑰匙的核心入口（8776），例如下一節的 Tailscale Serve。第一次打開填網址和使用者鑰匙。還沒連上時，這頁照手機的語言：任何中文都顯示繁體中文，其他顯示英文。連上後，App 的每個畫面和通知頻道都跟著核心的語言（在頁面的「設定」裡換）。
 
-先更新核心，再裝新版 APK。核心對這版 App 來說太舊、或連不上時，App 會說明原因，並給「重試」和「修改連線」。
+「設定 → 切換核心」能記住每套核心的名稱、HTTPS 網址和鑰匙。點名字切換，點「修改連線」可以改名、換鑰匙或「移除這組連線」。不換鑰匙就留空，換網址請新增一套。升級保留原有鑰匙和通知設定。想收到哪套的通知，就在那套開啟。點通知會進入送出通知的核心和對話。剪貼簿只跟使用中的核心同步。
+
+瀏覽器和 PWA 的 HTTPS 頁面也能用「切換核心」。每個站各自記捷徑，第一次到另一站要在那裡輸入鑰匙、設定通知。可以各自加到主畫面。
+
+先更新核心，再裝新版 APK。核心對這版 App 來說太舊、或連不上時，App 會說明原因，並給「重試」和「切換核心」。
 
 1. 安裝 Python 3、Node.js 24、JDK 21 和 [Android SDK 命令列工具](https://developer.android.com/studio#command-tools)。解壓後確認 SDK 目錄下有 `cmdline-tools/latest/bin/sdkmanager`。用 Android Studio 的話，在 SDK Manager 安裝 Android SDK Command-line Tools (latest)。
    - **Linux** 用 Linux 版工具，執行 `export ANDROID_HOME="$HOME/Android/Sdk"`，把 `JAVA_HOME` 設成 JDK 21 目錄。

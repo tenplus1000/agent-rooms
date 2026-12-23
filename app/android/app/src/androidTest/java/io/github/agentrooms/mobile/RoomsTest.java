@@ -100,6 +100,90 @@ public class RoomsTest {
         assertNull(store.active());
     }
 
+    @Test public void addingACoreKeepsTheOldEncryptedRecord() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences sandbox = app.getSharedPreferences("test-multi", 0);
+        CoreStore store = new CoreStore(sandbox);
+        try {
+            store.save(null, "https://a.example.org", "fake.first");
+            String first = store.activeId();
+            // Before multi-core the encrypted JSON had no name, and only the active pointer existed.
+            sandbox.edit().remove("first").commit();
+            String old = sandbox.getString("core." + first, "");
+            assertEquals("a.example.org", store.active().name());
+            String next = store.save(null, "https://b.example.org", "fake.second", "Cloud");
+            assertEquals(2, store.all().size());
+            assertEquals(old, sandbox.getString("core." + first, ""));
+            assertEquals("Cloud", new CoreStore(sandbox).active().name());
+            assertNotEquals(store.options(app, first), store.options(app, next));
+            assertEquals(app.getSharedPreferences("notifications", 0), store.options(app, first));
+            assertThrows(IllegalArgumentException.class, () ->
+                store.save(null, "https://A.example.org:443/", "fake.third"));
+            assertThrows(IllegalArgumentException.class, () ->
+                store.save(first, "https://other.example.org", "fake.first"));
+            store.save(first, store.get(first).origin(), "fake.first", "Offline rename");
+            assertEquals(next, store.activeId());
+            store.select(first);
+            assertEquals("fake.first", store.active().token());
+            store.save(first, store.active().origin(), "fake.changed", "Laptop");
+            assertEquals("fake.changed", store.get(first).token());
+            assertEquals("fake.second", store.get(next).token());
+            for (String secret : new String[]{"fake.", "Cloud", "Laptop", "example.org"})
+                assertFalse(sandbox.getAll().toString().contains(secret));
+            store.forget(first);
+            assertEquals(next, store.activeId());
+            assertThrows(java.io.IOException.class, () -> store.select(first));
+            assertNull(store.get(first));
+            store.forget(next);
+            assertNull(store.active());
+        } finally { sandbox.edit().clear().commit(); }
+    }
+
+    // A clean emulator with POST_NOTIFICATIONS granted. Both cores deliberately use the same tag and room.
+    @Test public void sameRoomOnTwoCoresGetsSeparateAlerts() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        CoreStore store = new CoreStore(app);
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        assumeTrue(store.activeId() == null && manager.areNotificationsEnabled());
+        String first = store.save(null, "https://127.0.0.1:8", "fake.one", "One");
+        SharedPreferences original = Alerts.prefs(app);
+        int mode = original.getInt("mode", 0);
+        original.edit().putInt("mode", 1).commit();
+        String second = store.save(null, "https://127.0.0.1:9", "fake.two", "Two");
+        try {
+            Map<String, String> data = new HashMap<>(Map.of("room", "R1", "title", "Test",
+                "body", "Hello", "tag", "same", "device", second));
+            assertFalse(Alerts.show(app, data));
+            data.put("device", first);
+            assertTrue(Alerts.show(app, data));
+            Alerts.prefs(app).edit().putInt("mode", 2).commit();
+            data.put("device", second);
+            assertTrue(Alerts.show(app, data));
+            Map<String, android.app.Notification> alerts = new HashMap<>();
+            for (int i = 0; i < 30 && alerts.size() < 2; i++) {
+                Thread.sleep(100);
+                for (StatusBarNotification item : manager.getActiveNotifications())
+                    if (item.getTag() != null && item.getTag().endsWith(":same"))
+                        alerts.put(item.getTag(), item.getNotification());
+            }
+            assertEquals(2, alerts.size());
+            android.app.Notification a = alerts.get(first + ":same"), b = alerts.get(second + ":same");
+            assertEquals(Alerts.NORMAL, a.getChannelId());
+            assertEquals(Alerts.URGENT, b.getChannelId());
+            assertNotEquals(a.contentIntent, b.contentIntent);
+            Alerts.prefs(app).edit().putInt("mode", 0).commit();
+            assertFalse(Alerts.show(app, data));
+            assertTrue(Alerts.enabled(app, first));
+        } finally {
+            manager.cancel(first + ":same", 1);
+            manager.cancel(second + ":same", 1);
+            store.options(app, second).edit().clear().commit();
+            original.edit().putInt("mode", mode).commit();
+            store.forget(second);
+            store.forget(first);
+        }
+    }
+
     @Test public void onlyTheCorePageStaysInTheApp() {
         String origin = "https://test.ts.net";
         for (String url : new String[]{"/", "/?room=R1", "/#x"}) assertTrue(url, MainActivity.page(origin, Uri.parse(origin + url)));
@@ -219,7 +303,7 @@ public class RoomsTest {
         data.put("body", "Maple");
         data.put("tag", "test-alert");
         data.put("device", core.id());
-        SharedPreferences prefs = app.getSharedPreferences("notifications", 0);
+        SharedPreferences prefs = Alerts.prefs(app);
         int original = prefs.getInt("mode", 0);
         try {
             for (int mode : new int[]{1, 2}) {
@@ -230,7 +314,7 @@ public class RoomsTest {
                 for (int i = 0; i < 30 && found == null; i++) {
                     Thread.sleep(100);
                     for (StatusBarNotification n : manager.getActiveNotifications()) {
-                        if ("test-alert".equals(n.getTag()) && channel.equals(n.getNotification().getChannelId())) found = n;
+                        if ((core.id() + ":test-alert").equals(n.getTag()) && channel.equals(n.getNotification().getChannelId())) found = n;
                     }
                 }
                 assertNotNull(found);
@@ -252,7 +336,7 @@ public class RoomsTest {
                         Thread.sleep(250);
                     }
                 }
-                manager.cancel("test-alert", 1);
+                manager.cancel(core.id() + ":test-alert", 1);
             }
         } finally {
             prefs.edit().putInt("mode", original).commit();
@@ -268,11 +352,11 @@ public class RoomsTest {
     }
 
     private static boolean alerted(NotificationManager manager, Context app, Map<String, String> data) throws Exception {
-        manager.cancel(data.get("tag"), 1);
+        manager.cancel(data.get("device") + ":" + data.get("tag"), 1);
         Alerts.show(app, data);
         for (int i = 0; i < 15; i++) {
             Thread.sleep(100);
-            for (StatusBarNotification n : manager.getActiveNotifications()) if (data.get("tag").equals(n.getTag())) return true;
+            for (StatusBarNotification n : manager.getActiveNotifications()) if ((data.get("device") + ":" + data.get("tag")).equals(n.getTag())) return true;
         }
         return false;
     }
@@ -288,17 +372,17 @@ public class RoomsTest {
         try {
             for (boolean wanted : new boolean[]{false, true}) {
                 prefs.edit().putInt("mode", 1).putBoolean("text", wanted).commit();
-                manager.cancel("test-text", 1);
+                manager.cancel(new CoreStore(app).activeId() + ":test-text", 1);
                 assertTrue(Alerts.show(app, new HashMap<>(Map.of("title", "Maple", "body", "Maple is talking to you", "text",
                     "The build is done", "tag", "test-text", "room", "D1", "device", new CoreStore(app).active().id()))));
                 Thread.sleep(500);
                 String seen = null;
                 for (StatusBarNotification n : manager.getActiveNotifications())
-                    if ("test-text".equals(n.getTag())) seen = n.getNotification().extras.getString(android.app.Notification.EXTRA_TEXT);
+                    if ((new CoreStore(app).activeId() + ":test-text").equals(n.getTag())) seen = n.getNotification().extras.getString(android.app.Notification.EXTRA_TEXT);
                 assertEquals(wanted ? "The build is done" : "Maple is talking to you", seen);
             }
         } finally {
-            manager.cancel("test-text", 1);
+            manager.cancel(new CoreStore(app).activeId() + ":test-text", 1);
             prefs.edit().putInt("mode", mode).putBoolean("text", text).commit();
         }
     }
@@ -316,7 +400,7 @@ public class RoomsTest {
             for (boolean wanted : new boolean[]{false, true}) {
                 prefs.edit().putInt("mode", 1).putBoolean("apart", wanted).commit();
                 for (String room : rooms) {
-                    manager.cancel("test-" + room, 1);
+                    manager.cancel(new CoreStore(app).activeId() + ":test-" + room, 1);
                     assertTrue(Alerts.show(app, new HashMap<>(Map.of("title", room, "body", "Maple", "tag", "test-" + room,
                         "room", room, "device", new CoreStore(app).active().id()))));
                 }
@@ -324,7 +408,7 @@ public class RoomsTest {
                 java.util.Set<String> groups = new java.util.HashSet<>();
                 int found = 0;
                 for (StatusBarNotification n : manager.getActiveNotifications())
-                    if (n.getTag() != null && n.getTag().startsWith("test-")) {
+                    if (n.getTag() != null && n.getTag().startsWith(new CoreStore(app).activeId() + ":test-")) {
                         found++;
                         groups.add(n.getGroupKey());
                     }
@@ -332,7 +416,7 @@ public class RoomsTest {
                 assertEquals(wanted ? rooms.length : 1, groups.size());
             }
         } finally {
-            for (String room : rooms) manager.cancel("test-" + room, 1);
+            for (String room : rooms) manager.cancel(new CoreStore(app).activeId() + ":test-" + room, 1);
             SharedPreferences.Editor back = prefs.edit().putInt("mode", mode);
             (apart ? back.putBoolean("apart", true) : back.remove("apart")).commit();
         }
@@ -370,7 +454,7 @@ public class RoomsTest {
             visible.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
             assertTrue("App in the background", alerted(manager, app, data));
         } finally {
-            manager.cancel("test-viewing", 1);
+            manager.cancel(new CoreStore(app).activeId() + ":test-viewing", 1);
             prefs.edit().putInt("mode", mode).commit();
         }
     }
@@ -510,7 +594,7 @@ public class RoomsTest {
         assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         NotificationManager manager = app.getSystemService(NotificationManager.class);
-        SharedPreferences prefs = app.getSharedPreferences("notifications", 0);
+        SharedPreferences prefs = Alerts.prefs(app);
         int mode = prefs.getInt("mode", 0), minutes = prefs.getInt("minutes", 2);
         Intent service = new Intent(app, NotificationService.class);
         try (ActivityScenario<MainActivity> visible = ActivityScenario.launch(MainActivity.class)) {

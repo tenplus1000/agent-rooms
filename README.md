@@ -427,9 +427,13 @@ The released APK contains no Firebase settings, so alerts use the **persistent c
 
 ### Build Agent Rooms for Android
 
-The APK does not contain the room map and chat. Each time it opens, it loads them from your core, so a page update on the core needs no new APK. Use a recent Android System WebView and a trusted HTTPS entry to the key-only core (8776). For example, use the HTTPS address from Tailscale Serve described below. Enter the address and a user key on first launch. Before you connect, this screen follows the phone: Traditional Chinese for any Chinese, English otherwise. After that, every screen and notification channel follows the core’s language, set in the page under **Settings**. To change or remove the connection, open **Settings → Connection and notifications**, tap **Edit connection**, then enter the new details or tap **Forget this connection**. This version shows one core at a time.
+The APK does not contain the room map and chat. Each time it opens, it loads them from your core, so a page update on the core needs no new APK. Use a recent Android System WebView and a trusted HTTPS entry to the key-only core (8776). For example, use the HTTPS address from Tailscale Serve described below. Enter the address and a user key on first launch. Before you connect, this screen follows the phone: Traditional Chinese for any Chinese, English otherwise. After that, every screen and notification channel follows the core’s language, set in the page under **Settings**.
 
-Update the core before you install a newer APK. If the core is too old for the app, or cannot be reached, the app says why and offers **Try again** and **Edit connection**.
+Use **Settings → Switch core** to save a name, HTTPS URL and key for each computer. Tap a name to switch. **Edit connection** lets you rename a core, replace its key or **Forget this connection**. Leave the key blank to keep it. To change the URL, add a core. Previously saved connections keep their keys and notification settings. Turn on notifications for each core you want to hear from. Tapping a notification opens its core and conversation. Clipboard sync follows the selected core.
+
+In a browser or PWA over HTTPS, **Switch core** saves shortcuts on the current site. Open each site to sign in and set up notifications separately. You can add each to your home screen.
+
+Update the core before you install a newer APK. If the core is too old for the app, or cannot be reached, the app says why and offers **Try again** and **Switch core**.
 
 1. Install Python 3, Node.js 24, JDK 21 and [Android SDK command-line tools](https://developer.android.com/studio#command-tools). Extract the tools so that `cmdline-tools/latest/bin/sdkmanager` is inside the SDK directory. If using Android Studio, install “Android SDK Command-line Tools (latest)” in SDK Manager.
    - **Linux** — use the Linux tools, `export ANDROID_HOME="$HOME/Android/Sdk"` and set `JAVA_HOME` to your JDK 21 directory.

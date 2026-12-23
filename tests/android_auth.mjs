@@ -32,3 +32,25 @@ test("the token stays on the configured API, including uploads and SSE", async (
   assert.equal(start(false).roomsAndroid, undefined);
   assert.equal(win.roomsAndroid.version, 3);
 });
+
+test("PWA shortcuts read only names and HTTPS roots, never the key for this origin", () => {
+  const html = readFileSync(new URL("../rooms/web/index.html", import.meta.url), "utf8");
+  const source = html.slice(html.indexOf("function coreOrigin("), html.indexOf("function openCores("));
+  const location = new URL("https://laptop.example.org/");
+  const store = {get(key) {
+    assert.equal(key, "cores");
+    return [
+      {url: location.origin, name: "Laptop"},
+      {url: "https://Cloud.example.org:443/", name: "Cloud", token: "fake"},
+      {url: "https://cloud.example.org/?key=fake", name: "Bad"},
+      {url: "javascript:alert(1)", name: "Bad"},
+      {url: "http://bad.example.org", name: "Bad"},
+      {url: "https://user:pass@bad.example.org", name: "Bad"},
+      {url: "https://bad.example.org/#fake", name: "Bad"},
+      {url: "https://bad.example.org/path", name: "Bad"},
+      null,
+    ];
+  }};
+  const links = vm.runInNewContext(source + "coreLinks()", {store, location, URL, Map});
+  assert.deepEqual([...links], [[location.origin, "Laptop"], ["https://cloud.example.org", "Cloud"]]);
+});

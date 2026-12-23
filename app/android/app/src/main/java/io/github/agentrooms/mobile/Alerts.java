@@ -27,7 +27,12 @@ final class Alerts {
     static final String NORMAL = "rooms.general", URGENT = "rooms.urgent", STATUS = "rooms.connection";
 
     static SharedPreferences prefs(Context context) {
-        return context.getSharedPreferences("notifications", Context.MODE_PRIVATE);
+        CoreStore store = new CoreStore(context);
+        return store.options(context, store.activeId());
+    }
+
+    static SharedPreferences prefs(Context context, String id) {
+        return new CoreStore(context).options(context, id);
     }
 
     /** Creating an existing channel again only renames it. The user's own channel settings stay. */
@@ -48,12 +53,20 @@ final class Alerts {
     }
 
     static boolean enabled(Context context) {
-        return prefs(context).getInt("mode", 0) != 0 &&
+        return enabled(context, new CoreStore(context).activeId());
+    }
+
+    static boolean enabled(Context context, String id) {
+        return new CoreStore(context).contains(id) && prefs(context, id).getInt("mode", 0) != 0 &&
             context.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
     static boolean fcm(Context context) {
-        return Messaging.available() && prefs(context).getBoolean("fcm", false);
+        return fcm(context, new CoreStore(context).activeId());
+    }
+
+    static boolean fcm(Context context, String id) {
+        return Messaging.available() && new CoreStore(context).contains(id) && prefs(context, id).getBoolean("fcm", false);
     }
 
     /** Clipboard sync on this phone, on by default. */
@@ -76,25 +89,50 @@ final class Alerts {
         if (enabled(activity) && !fcm(activity)) update(activity);
     }
 
-    static void disconnect(Context context) {
-        context.stopService(new Intent(context, NotificationService.class));
-        if (fcm(context) && enabled(context)) Messaging.sync(context, false);
-        prefs(context).edit().remove("mode").remove("fcm").apply();
-        context.getSystemService(NotificationManager.class).cancelAll();
+    static void disconnect(Context context, CoreStore.Core core) {
+        if (fcm(context, core.id())) Messaging.sync(context, core, false);
+        SharedPreferences options = prefs(context, core.id());
+        boolean explained = options.getBoolean("explained", false);
+        options.edit().clear().putBoolean("explained", explained).apply();
+        Lang.prefs(context).edit().remove(core.origin()).apply();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        for (android.service.notification.StatusBarNotification item : manager.getActiveNotifications()) {
+            if (item.getTag() != null && item.getTag().startsWith(core.id() + ":"))
+                manager.cancel(item.getTag(), item.getId());
+        }
+        refreshService(context);
+    }
+
+    private static void refreshService(Context context) {
+        Intent service = new Intent(context, NotificationService.class);
+        for (CoreStore.Core core : new CoreStore(context).all()) {
+            if (enabled(context, core.id()) && !fcm(context, core.id())) {
+                context.startForegroundService(service);
+                return;
+            }
+        }
+        context.stopService(service);
     }
 
     static void init(MainActivity activity, CoreStore.Core core) {
         channels(activity);
+
         if (!Messaging.available()) {
             activate(activity);
             return;
+        }
+        // Start existing streams without waiting for a possibly offline selected core.
+        refreshService(activity);
+        for (CoreStore.Core other : new CoreStore(activity).all()) {
+            if (!other.id().equals(core.id()) && fcm(activity, other.id()) && enabled(activity, other.id()))
+                Messaging.sync(activity, other, true);
         }
         // The server may gain or lose its service account after pairing.
         new Thread(() -> {
             try {
                 CoreInfo.Info info = CoreInfo.read(core.origin(), core.token());
                 if (activity.isDestroyed() || activity.isFinishing()) return;
-                prefs(activity).edit().putBoolean("fcm", info.fcm()).apply();
+                prefs(activity, core.id()).edit().putBoolean("fcm", info.fcm()).apply();
             } catch (Exception ignored) { /* Retain the last known transport when offline. */ }
             activity.runOnUiThread(() -> {
                 if (!activity.isFinishing() && !activity.isDestroyed() &&
@@ -105,9 +143,11 @@ final class Alerts {
     }
 
     private static void activate(MainActivity activity) {
-        if (enabled(activity)) update(activity);
-        if (!fcm(activity) && !prefs(activity).getBoolean("explained", false)) {
-            prefs(activity).edit().putBoolean("explained", true).apply();
+        if (fcm(activity) && enabled(activity)) update(activity);
+        else refreshService(activity);
+        SharedPreferences device = prefs(activity, null);
+        if (!fcm(activity) && !device.getBoolean("explained", false)) {
+            device.edit().putBoolean("explained", true).apply();
             new AlertDialog.Builder(Lang.dialog(activity)).setTitle(R.string.power_title).setMessage(R.string.power_hint)
                 .setPositiveButton(R.string.battery, (dialog, which) -> battery(activity))
                 .setNegativeButton(R.string.later, null).show();
@@ -143,7 +183,7 @@ final class Alerts {
         heartbeat.setAdapter(new ArrayAdapter<>(text, android.R.layout.simple_spinner_dropdown_item, intervals));
         heartbeat.setSelection(java.util.Arrays.asList(intervals).indexOf(options.getInt("minutes", 2)));
         new AlertDialog.Builder(text).setTitle(R.string.options).setView(panel)
-            .setNeutralButton(R.string.edit, (dialog, which) -> activity.connect(false))
+            .setNeutralButton(R.string.cores, (dialog, which) -> activity.connect(false))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.apply, (dialog, which) -> {
                 int selected = mode.getCheckedRadioButtonId() == R.id.urgent ? 2 : 1;
@@ -166,54 +206,61 @@ final class Alerts {
             Toast.makeText(activity, Lang.wrap(activity).getString(R.string.disabled), Toast.LENGTH_LONG).show();
             prefs(activity).edit().putInt("mode", 0).apply();
         }
-        Intent service = new Intent(activity, NotificationService.class);
-        if (!receive || fcm(activity)) activity.stopService(service);
-        if (fcm(activity)) Messaging.sync(activity, receive);
-        else if (receive) activity.startForegroundService(service);
+        if (fcm(activity)) {
+            try {
+                CoreStore.Core core = new CoreStore(activity).active();
+                if (core != null) Messaging.sync(activity, core, receive);
+            } catch (Exception ignored) { /* Key unavailable. */ }
+        }
+        refreshService(activity);
     }
 
     /** The core cannot send alerts. Say so once instead of silently staying quiet. */
-    static void outdated(Context context) {
+    static void outdated(Context context, CoreStore.Core core) {
         channels(context);
         Context text = Lang.wrap(context);
-        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
+        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, OpenAlert.class)
+            .setAction(core.id()).putExtra("core", core.id()),
             PendingIntent.FLAG_IMMUTABLE);
         String message = text.getString(R.string.old_alerts);
-        context.getSystemService(NotificationManager.class).notify("old-core", 1,
+        context.getSystemService(NotificationManager.class).notify(core.id() + ":old-core", 1,
             new Notification.Builder(context, NORMAL).setSmallIcon(R.drawable.ic_notify)
-                .setContentTitle(text.getString(R.string.old_title)).setContentText(message)
+                .setSubText(core.name()).setContentTitle(text.getString(R.string.old_title)).setContentText(message)
                 .setStyle(new Notification.BigTextStyle().bigText(message))
                 .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
     }
 
     /** Returns whether Android accepted the alert on a channel the user has not blocked. No alert for the room on screen. */
     static boolean show(Context context, Map<String, String> data) {
-        if (!enabled(context)) return false;
+        String id = data.get("device");
+        if (!enabled(context, id)) return false;
         String room = data.get("room");
         if (room == null || !room.matches("[RD][0-9]+")) return false;
         try {
-            CoreStore.Core core = new CoreStore(context).active();
-            if (core == null || !core.id().equals(data.get("device"))) return false;
-            if (MainActivity.viewing(room)) return false;
+            CoreStore.Core core = new CoreStore(context).get(id);
+            if (core == null) return false;
+            SharedPreferences options = prefs(context, id);
+            if (MainActivity.viewing(id, room) || !enabled(context, id)) return false;
             channels(context);
-            String channel = prefs(context).getInt("mode", 0) == 2 ? URGENT : NORMAL;
-            Intent target = new Intent(context, MainActivity.class)
+            String channel = options.getInt("mode", 0) == 2 ? URGENT : NORMAL;
+            Intent target = new Intent(context, OpenAlert.class)
+                .setAction(id + ":" + room)
                 .putExtra("core", core.id()).putExtra("room", room);
             PendingIntent tap = PendingIntent.getActivity(context, room.hashCode(), target,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             // Checked again here: something sent just before the switch was turned off must not show it either.
-            String excerpt = text(context) ? data.get("text") : null;
+            String excerpt = options.getBoolean("text", false) ? data.get("text") : null;
             String body = excerpt == null || excerpt.isEmpty() ? data.get("body") : excerpt;
             Notification.Builder alert = new Notification.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notify).setContentTitle(data.get("title"))
+                .setSmallIcon(R.drawable.ic_notify).setSubText(core.name()).setContentTitle(data.get("title"))
                 .setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(tap).setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE);
             // A group of its own and no summary: Android only bundles alerts that name no group. A summary would stay
             // behind as an empty alert once the user has swiped away what it sums up.
-            if (apart(context)) alert.setGroup("room." + room);
+            if (options.getBoolean("apart", false)) alert.setGroup(id + ":" + room);
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            manager.notify(data.get("tag"), 1, alert.build());
+            manager.notify(id + ":" + data.get("tag"), 1, alert.build());
             return manager.getNotificationChannel(channel).getImportance() != NotificationManager.IMPORTANCE_NONE;
         } catch (Exception ignored) { /* Key unavailable, or permission withdrawn. */
             return false;

@@ -19,6 +19,8 @@
         <service android:name=".NotificationService" android:exported="false"
             android:foregroundServiceType="remoteMessaging"/>
 
+        <activity android:name=".OpenAlert" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <activity android:name=".ConnectActivity" android:exported="false"
             android:theme="@style/AppTheme.NoActionBar" android:windowSoftInputMode="adjustResize" />
         <activity

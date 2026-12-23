@@ -84,7 +84,8 @@ public final class MainActivity extends BridgeActivity {
         // Bind the credential only to this document. No key in a URL, Web Storage or plugin result.
         try (Scanner scanner = new Scanner(getAssets().open("auth.js"), "UTF-8")) {
             String script = scanner.useDelimiter("\\A").next();
-            WebViewCompat.addDocumentStartJavaScript(web, script + "(" + JSONObject.quote(core.token()) + "," + RoomsPlugin.VERSION + ");",
+            WebViewCompat.addDocumentStartJavaScript(web, script + "(" + JSONObject.quote(core.token()) + "," + RoomsPlugin.VERSION
+                + "," + JSONObject.quote(core.name()) + ");",
                 Collections.singleton(core.origin()));
         } catch (IOException error) {
             throw new IllegalStateException(error);
@@ -93,6 +94,7 @@ public final class MainActivity extends BridgeActivity {
         cover = LayoutInflater.from(Lang.dialog(this)).inflate(R.layout.offline, null);
         addContentView(cover, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         cover.findViewById(R.id.retry).setOnClickListener(view -> open(null));
+        cover.findViewById(R.id.switch_core).setOnClickListener(view -> connect(false));
         cover.findViewById(R.id.edit).setOnClickListener(view -> connect(false));
         open(requestedRoom(getIntent()));
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -126,7 +128,8 @@ public final class MainActivity extends BridgeActivity {
         android.content.Context text = Lang.wrap(this);
         write(R.id.loading_text, text.getString(R.string.loading));
         write(R.id.retry, text.getString(R.string.retry));
-        write(R.id.edit, text.getString(R.string.edit));
+        write(R.id.edit, text.getString(R.string.cores));
+        write(R.id.switch_core, text.getString(R.string.cores));
         write(R.id.origin, core.origin());
         if (reason == null) return;
         write(R.id.reason, text.getString(reason.title));
@@ -162,9 +165,9 @@ public final class MainActivity extends BridgeActivity {
      * Whether the user has this room open on this phone right now. Asks the page, which knows what is on top. While it
      * draws a room just opened it can take over a second to answer. No answer within three, or a page without that function, counts as no: rather one alert too many than one missing.
      */
-    static boolean viewing(String room) {
+    static boolean viewing(String id, String room) {
         MainActivity page = front;
-        if (page == null || Looper.myLooper() == Looper.getMainLooper()) return false;
+        if (page == null || page.core == null || !page.core.id().equals(id) || Looper.myLooper() == Looper.getMainLooper()) return false;
         ArrayBlockingQueue<String> answer = new ArrayBlockingQueue<>(1);
         page.runOnUiThread(() -> {
             if (front == page && page.ready)
