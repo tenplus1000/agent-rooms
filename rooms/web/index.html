@@ -4866,6 +4866,16 @@ function openSettings() {
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
     el("button", { text: "重新載入", "data-reload": 1, on: { click: () => reloadPage() } })));
+  // 這台記著的使用者鑰匙：複製出來貼到另一個 App（例如安卓 App 第一次登入），不必回電腦拿
+  if (!apk && store.get("key", "")) {
+    const copyKey = el("button", { text: "複製", "data-copykey": 1, on: { click: async () => {
+      try { await navigator.clipboard.writeText(store.get("key", "")); copyKey.textContent = "已複製"; }
+      catch (e) { copyKey.textContent = "複製失敗"; }
+      setTimeout(() => { copyKey.textContent = "複製"; }, 3000);
+    } } });
+    box.append(el("div", { class: "line" },
+      el("span", {}, document.createTextNode("這台的鑰匙"), el("small", { text: "複製後貼到另一個 App 登入；不會顯示出來" })), copyKey));
+  }
   if (apk) apk.settingsLayer = S.layers.at(-1)?.id;
   if (apk) box.append(el("div", { class: "line" }, el("span", { text: "連線與通知" }),
     el("button", { text: "設定", on: { click: () => Capacitor.Plugins.Rooms.settings() } })));

@@ -986,5 +986,10 @@
 "✓ 原話查到（{0}）": "✓ Quote found ({0})",
 "　「{0}」": "　\"{0}\"",
 "手機": "phone",
-"電腦": "computer"
+"電腦": "computer",
+"複製": "Copy",
+"已複製": "Copied",
+"複製失敗": "Copy failed",
+"這台的鑰匙": "This device's key",
+"複製後貼到另一個 App 登入；不會顯示出來": "Copy it to sign in to another app; it is never shown"
 }
