@@ -509,6 +509,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .msg.mine .md > :first-child { margin-top: 0; }
 .msg.mine .md > :last-child { margin-bottom: 0; }
 .wake, .sentFrom { color: var(--dim); font-size: 11px; }
+.msg .meta .mname { cursor: pointer; }
+.msg .meta .mname:hover { text-decoration: underline; }
 .find { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 .find input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
   padding: 4px 8px; font: inherit; }
@@ -725,6 +727,11 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   .win .log { background: var(--bg); font-size: 15px; padding: 12px 14px; overscroll-behavior: contain; }
   .win .msg { margin-bottom: 14px; }
   .win .msg .meta { margin-bottom: 3px; font-size: 12px; }
+  /* 名字要讓手指點得到：行距拉開（上下用負邊距收回），外圍加看不見的感應區；只接 click，捲動和長按照舊 */
+  .win .msg .meta:has(.mname) { line-height: 32px; margin: -7px 0 -4px; }
+  .win .msg .meta .mname { position: relative; }
+  .win .msg .meta .mname::after { content: ""; position: absolute; inset: -8px -5px; }
+  .win .msg .meta b.mname::after { inset: -14px -8px -8px; }
   .win .msg .body { overflow-wrap: anywhere; }
   .win .msg .body.md { font-size: 16.5px; }
   .win .dmbar { font-size: 14px; min-height: 38px; }
@@ -2896,16 +2903,32 @@ function quoteEl(q) {
   }
   return el("div", { class: "quoted" + (q.found ? " found" : "") }, el("b", { text: mark }), document.createTextNode(`　「${q.text}」`));
 }
+// 標題列的名字（發言人、叫醒名單）可點；使用者自己、已經不在的成員維持純文字
+function nameEl(tag, sid, text) {
+  if (sid === S.ov.user.id || !agentBy(sid)) return el(tag, { text });
+  return el(tag, { class: "mname", role: "button", "data-who": sid, text, on: { click: ev => tapName(sid, ev) } });
+}
+// 一般成員開跟地圖上點它同一個選單；全域職位跟職位鈕的「對話」一樣直接開私訊
+function tapName(sid, ev) {
+  const a = agentBy(sid);
+  if (!a || String(getSelection())) return;      // 拖著選字、放開在名字上不算點
+  if ((S.ov.globals || {})[sid] && (canChat(a) || isLocalKind(a))) return openDm({ session: sid, name: nameOf(sid) });
+  const room = S.ov.rooms.find(r => r.room_id === a.room_id);
+  dotMenu(room?.members.find(m => m.session === sid) || a, room, ev.clientX, ev.clientY);
+  const pop = $("memberMenu");                   // 名字常在畫面底部：電腦上選單超出下緣就往上收
+  if (!mobileLayout() && pop.getBoundingClientRect().bottom > innerHeight - 8) pop.style.top = Math.max(8, innerHeight - pop.offsetHeight - 8) + "px";
+}
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
-    const woke = e.dm ? "" : (e.wake || []).map(nameOf).join("、");      // 私訊只有一個對象，不用寫叫醒誰
+    const woke = e.dm ? [] : e.wake || [];      // 私訊只有一個對象，不用寫叫醒誰
     const content = [msgBody(e.text), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
     return el("div", { class: "msg" + (mine ? " mine" : "") },
-      el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
+      el("div", { class: "meta" }, nameEl("b", e.from, e.from_name), document.createTextNode(`　${at}　#${e.seq}`),
         e.sent_from ? el("span", { class: "sentFrom", text: `　${e.sent_from === "phone" ? "手機" : "電腦"}` }) : null,
-        woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
+        woke.length ? el("span", { class: "wake" }, document.createTextNode("　叫醒 "),
+          ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid, nameOf(sid))])) : null),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",

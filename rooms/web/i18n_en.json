@@ -253,7 +253,7 @@
 "檢視圖片": "View image",
 "{0}／{1}": "{0} / {1}",
 "📄 {0}（{1} KB）": "📄 {0} ({1} KB)",
-"　叫醒 {0}": "　woke {0}",
+"　叫醒 ": "　woke ",
 "進了房間": "joined the room",
 "離開房間": "left the room",
 "改了隔壁 {0} 的白板": "changed the whiteboard of the joined room {0}",

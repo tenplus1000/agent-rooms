@@ -1491,6 +1491,75 @@ def check_doing(mobile):
     js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal; delete window.__doingFail"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
 
 
+def check_name_tap(mobile, room):
+    """訊息標題列的名字（發言人、叫醒名單）：點了開成員選單、裡面的「對話」開私訊；全域職位直接開私訊；
+    使用者自己和不存在的成員是純文字；手指的感應範圍夠大，拖曳和長按不開選單。"""
+    device = "手機" if mobile else "電腦"
+    press = tap if mobile else (lambda s: (click(*center(s)), settle()))
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if mobile else 1400, height=860 if mobile else 900, deviceScaleFactor=1, mobile=mobile)
+    ws.cdp("Emulation.setTouchEmulationEnabled", enabled=mobile, maxTouchPoints=5 if mobile else 1)
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    js("""(() => { window.__chat = []; S.local = { open: true, window_accounts: {} };
+        local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return { state: 'opening' }; } return {}; }; })()""")
+    # 前面幾段留下「整房下線，要刪嗎」這類一進頁面就跳的詢問：先關掉，不然第一下點在它的遮罩上
+    js("while (document.querySelector('.layer')) closeTop()"); settle()
+    js(f"openWin('{room}')"); until(f"!!document.querySelector('.win[data-win={room}] .msg .wake')")
+    row = f".win[data-win={room}] [data-row=names]"
+    js(f"""(() => {{ const m = [...document.querySelectorAll('.win[data-win={room}] .msg')].findLast(m => m.textContent.includes('看一下這份'));
+        m.dataset.row = 'names'; m.scrollIntoView({{ block: 'center' }}); }})()"""); settle()
+    dm_title = "document.querySelector('.win[data-win^=D] .t')?.textContent || ''"
+    has = lambda sel: js(f"!!document.querySelector({json.dumps(sel)})")
+
+    def close_all():
+        js("while (document.querySelector('#memberMenu')) closeTop(); Object.keys(S.wins).filter(id => id.startsWith('D')).forEach(closeWin)"); settle()
+
+    for label, sid, sel in (("發言人", "nb", f"{row} .meta b[data-who=nb]"), ("叫醒名單裡的名字", "na", f"{row} .meta .wake [data-who=na]")):
+        name = js(f"nameOf('{sid}')")
+        if has(sel):
+            press(sel)
+        check(f"{device}：點{label}開出成員選單", js("document.querySelector('#memberMenu .name')?.textContent || ''").startswith(name + "（"))
+        check(f"{device}：{label}的選單有「對話」鈕、整個在畫面內", has(f"#memberMenu [data-dm={sid}]") and js("""(() => {
+            const r = document.querySelector('#memberMenu').getBoundingClientRect();
+            return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()"""))
+        if label == "發言人":
+            shot(f"標題列名字-{device}-選單")
+        if has(f"#memberMenu [data-dm={sid}]"):
+            press(f"#memberMenu [data-dm={sid}]"); until("!!document.querySelector('.win[data-win^=D]')")
+        check(f"{device}：{label}的「對話」開出私訊", name in js(dm_title) and "跟 " in js(dm_title))
+        close_all()
+    boss = js("globals().find(g => g.kind === 'maintainer').sid")
+    for label, sel in (("叫醒名單", f"{row} .meta .wake [data-who={boss}]"), ("發言人", f".win[data-win={room}] .meta b[data-who={boss}]")):
+        js(f"document.querySelector({json.dumps(sel)})?.scrollIntoView({{ block: 'center' }})"); settle()
+        if has(sel):
+            press(sel); until("!!document.querySelector('.win[data-win^=D]')")
+        check(f"{device}：點{label}的全域職位直接開它的私訊", "跟 " in js(dm_title) and js(f"nameOf('{boss}')") in js(dm_title) and not has("#memberMenu"))
+        close_all()
+    check(f"{device}：使用者自己和不存在的成員是純文字", js("""(() => {
+        const e = { type: 'post', seq: 1, at: new Date().toISOString(), text: '內文' };
+        const gone = msgEl({ ...e, from: 'gone-a', from_name: '走掉的人', wake: ['gone-b', S.ov.user.id, 'na'] });
+        const own = msgEl({ ...e, from: S.ov.user.id, from_name: S.ov.user.name, wake: [] });
+        return [...gone.querySelectorAll('[data-who]')].map(n => n.dataset.who).join() === 'na' && !own.querySelector('[data-who]')
+            && gone.querySelector('.meta').textContent.includes('走掉的人') && gone.querySelector('.wake').textContent.includes('gone-b'); })()"""))
+    if mobile:
+        js(f"document.querySelector('{row}').scrollIntoView({{ block: 'center' }})"); settle()
+        check("手機：名字上下各偏 12px 仍點得到（感應範圍夠大）", js(f"""(() => {{
+            const names = [...document.querySelectorAll('{row} .meta [data-who]')];
+            return names.length > 2 && names.every(n => {{ const r = n.getClientRects()[0], x = r.left + r.width / 2, y = r.top + r.height / 2;
+                return [-12, 0, 12].every(d => document.elementFromPoint(x, y + d) === n); }}); }})()"""))
+        at = center(f"{row} .meta b")
+        top = f"document.querySelector('.win[data-win={room}] .log').scrollTop"
+        before = js(top)
+        gesture((at[0], at[1], 0, 160))
+        check("手機：從名字上往下滑是捲動對話、不開選單", js(top) < before - 40 and not has("#memberMenu"))
+        js(f"document.querySelector('{row}').scrollIntoView({{ block: 'center' }})"); settle()
+        at = center(f"{row} .meta b")
+        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": at[0], "y": at[1]}])
+        time.sleep(0.9)
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
+        check("手機：在名字上長按不開選單", has(f"{row} .meta b[data-who]") and not has("#memberMenu"))
+    js(f"closeWin('{room}')"); settle()
+
+
 def check_role_dm(mobile):
     """維修、常駐的「對話」鈕：開的是跟它的私訊，不是它的專屬管道；標記掛在職位鈕上。"""
     device = "手機" if mobile else "電腦"
@@ -3837,6 +3906,27 @@ try:
         check(f"{label}：連上後自動重抓總覽", js(f"S.ov.rooms.some(r => r.room_id === {json.dumps(newroom)})"))
         until(f"S.wins[{json.dumps(r1)}].el.innerText.includes({json.dumps(missed)})", 8)
         check(f"{label}：連上後補抓開著的對話紀錄", js(f"S.wins[{json.dumps(r1)}].el.innerText.includes({json.dumps(missed)})"))
+    # 標題列的名字可點：放最後、開自己的房，不動到前面幾段的房間和成員
+    for sid, name in (("na", "點名甲"), ("nb", "點名乙"), ("nc", "點名丙丁戊己")):
+        call("POST", "/api/register", session=sid, kind="claude", name=name)
+    name_room = call("POST", "/api/rooms", name="點名房", owner="na")["room_id"]
+    for sid in ("na", "nb", "nc"):
+        call("POST", "/api/move", session=sid, room_id=name_room, **{"as": sid})
+    ov = call("GET", "/api/overview")
+    boss = next((s for s, g in ov["globals"].items() if g["kind"] == "maintainer"), None)
+    if not boss:
+        boss = "m"
+        call("POST", "/api/global", session=boss, kind="maintainer", alias="維修")
+    boss_name = next(a["name"] for a in ov["agents"] if a["session"] == boss)
+    call("POST", "/api/move", session=boss, room_id=name_room, **{"as": boss})
+    for i in range(14):
+        call("POST", f"/api/rooms/{name_room}/post", text=f"墊高的第 {i} 則，讓對話捲得動。", **{"as": "nb"})
+    call("POST", f"/api/rooms/{name_room}/post", text=f"我是現任維修。", **{"as": boss})
+    call("POST", f"/api/rooms/{name_room}/post", text=f"@點名甲 @點名丙丁戊己 @{boss_name} 看一下這份。", **{"as": "nb"})
+    for i in range(3):
+        call("POST", f"/api/rooms/{name_room}/post", text=f"後面的第 {i} 則。", **{"as": "nc"})
+    for _mobile in (False, True):
+        check_name_tap(_mobile, name_room)
     shot("結束")
 finally:
     chrome.terminate(); core.terminate()
