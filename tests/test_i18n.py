@@ -156,7 +156,7 @@ class Page(Zh):
         i18n.translate_html(page, {}, seen)
         self.assertEqual([s for s in seen if HAN.search(s) and s not in ("Language 語言",)], [])
 
-    @unittest.skipUnless(__import__("shutil").which("node"), "要有 node")
+    @unittest.skipUnless(__import__("shutil").which("node"), "找不到 node，網頁程式的語法沒有查")
     def test_english_script_parses(self):
         page = i18n.page(server.INDEX_HTML, "en").decode()
         script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
