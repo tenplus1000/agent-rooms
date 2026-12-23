@@ -31,6 +31,18 @@ REOPEN_MARK = "【房間叫醒】"
 REOPEN_MARKS = i18n.both(REOPEN_MARK)      # 換過語言：紀錄和開著的視窗裡兩種都有
 
 
+def relay_marks():
+    """對話紀錄裡「使用者」那一欄其實不是使用者開口的，認得出來的寫法：(開頭是這些的, 裡面任何地方有這些的)。
+    別的 agent 用 cross-session 轉來的；房間叫醒送進去的（開頭標 REOPEN_MARK，加上標記之前記進去的 Codex 送達，開頭是房間規則）。"""
+    return (("<cross-session-message", *REOPEN_MARKS, *i18n.both("你現在在 {0} 的房間工具裡", USER_NAME)),
+            i18n.both("\n房間的新訊息：\n"))
+
+
+def squash(text):
+    """比對原話用：空白、換行都不計，其他一字不差。"""
+    return "".join(str(text or "").split())
+
+
 def local_time(iso, fmt="%m-%d %H:%M"):
     """資料裡的 UTC 時間 → 使用者所在時區（ROOMS_TZ，沒設就用系統時區）。冬令、夏令照時區規則自己換。"""
     try:

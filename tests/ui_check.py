@@ -871,6 +871,28 @@ MD_XSS = """XSS樣本 <script>window.__xss=1</script> <img src=x onerror="window
 [資料](data:text/html,hi) javascript:window.__xss=4 `<script>window.__xss=5</script>`"""
 
 
+def check_quotes(mobile):
+    """轉述附的使用者原話：查到、HS 查到、查無各標一行，跟著那則訊息，字不超出畫面。"""
+    device = "手機" if mobile else "電腦"
+    sentence = f"{device}版的按鈕改成綠色，" + "其他先照舊，" * 12 + "明天再看"
+    call("POST", f"/api/rooms/{r1}/post", text=sentence)
+    call("POST", f"/api/rooms/{r1}/post", text=f"{device}：他交代的", quotes=[
+        sentence, {"text": "很久以前說過的那句", "hs": {"provider": "claude", "at": "2025-03-01T00:00:00+00:00"}}, "沒有人說過這一句"],
+         **{"as": call("GET", f"/api/rooms/{r1}")["owner"]})
+    js(f"openWin('{r1}')")
+    row = f"[...document.querySelectorAll('.win[data-win={r1}] .msg')].findLast(m => m.textContent.includes('{device}：他交代的'))"
+    until(f"!!({row})", 8)
+    js(f"{row}.scrollIntoView({{block:'end'}})"); settle()
+    marks = js(f"[...{row}.querySelectorAll('.quoted')].map(q => [q.querySelector('b').textContent, q.classList.contains('found')])")
+    check(f"{device}：原話標查到，寫在哪、什麼時候", re.fullmatch(rf"✓ 原話查到（{r1} .*\d\d:\d\d）", marks[0][0]) and marks[0][1])
+    check(f"{device}：HS 查到的標來源，隔年的寫年份", marks[1][0].startswith("✓ HS 查到（claude 2025/") and marks[1][1])
+    check(f"{device}：查無標 ✗、顏色跟查到的不同", marks[2] == ["✗ 查無", False] and js(
+        f"new Set([...{row}.querySelectorAll('.quoted b')].map(b => getComputedStyle(b).color)).size === 2"))
+    check(f"{device}：長的原話換行、不超出訊息", js(f"[...{row}.querySelectorAll('.quoted')].every(q => q.scrollWidth <= q.clientWidth + 1 && q.getBoundingClientRect().right <= innerWidth)"))
+    shot(f"原話標記-{device}")
+    js(f"closeWin('{r1}')"); settle()
+
+
 def check_gallery(mobile):
     device = "手機" if mobile else "電腦"
     prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
@@ -1452,10 +1474,12 @@ try:
     sync()
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
     check_markdown(False, md_room)
+    check_quotes(False)
     check_room_sides(False)
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_markdown(True, md_room)
+    check_quotes(True)
     check_room_sides(True)
     call("POST", f"/api/rooms/{md_room}/delete"); sync()
     check_gallery(True)

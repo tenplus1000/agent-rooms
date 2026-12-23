@@ -26,7 +26,7 @@ from pathlib import Path
 
 from rooms import i18n, judge, perms
 from rooms.i18n import tr
-from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
+from rooms.identity import USER, USER_NAME, local_time, owner_label, relay_marks, squash
 
 
 def read_jsonl(path):
@@ -1654,8 +1654,9 @@ class Core:
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
-    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page"):
-        """via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None):
+        """quotes：轉述的使用者原話，逐句比對後標在這則上（見 mark_quotes）。
+        via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
         也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
@@ -1664,13 +1665,14 @@ class Core:
             self._file_path(f["rel"])
         if not text.strip() and not files:
             raise RoomError(tr("訊息不能是空的"))
+        quotes = self.mark_quotes(quotes)
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
             if room.get("dm"):
                 if actor != USER:
                     self._require_dm_start(actor)          # 回答使用者走 dm_answer；自己開口的才經過這裡
-                return self._post_dm(room, actor, text, files, via)
+                return self._post_dm(room, actor, text, files, via, quotes)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
@@ -1758,7 +1760,8 @@ class Core:
                 if room.get("paused"):
                     held_wake, wake = wake, []      # 暫停中：訊息照記，不叫醒人；解除時補送給這些人
             held = bool(room.get("paused")) and actor != USER
-            extra = {"judged": judged} if judged else {}
+            quoted = {"quotes": quotes} if quotes else {}
+            extra = {**({"judged": judged} if judged else {}), **quoted}
             if held and held_wake:
                 extra["held_wake"] = held_wake
             if self_call and not held:
@@ -1782,7 +1785,7 @@ class Core:
                 who = f"{owner_label()} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
                 note = tr("〔從 {0}（{1}）{2} 傳來〕", room['name'], room_id, who)
                 got = self._emit(other, "post", actor, text=note + text, mentions=[target], wake=[target],
-                                 held=False, via=room_id)
+                                 held=False, via=room_id, **quoted)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
                 relayed.append(tr("{0}（{1}）", self.name_of(target), other))
             if just_paused and (host or self._woken_on("paused")):
@@ -1898,9 +1901,9 @@ class Core:
                 "state": "sent" if asked > room.get("dm_seen", 0) else "answering" if room.get("dm_wait") else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via):
+    def _post_dm(self, room, actor, text, files, via, quotes=()):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。"""
-        extra = {"dm": True}
+        extra = {"dm": True, **({"quotes": quotes} if quotes else {})}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":
@@ -2162,78 +2165,127 @@ class Core:
     QUOTE_WINDOW = 600          # 引用的時間跟紀錄差這麼多秒內才算同一句
     QUOTE_MIN = 4               # 引文至少幾個字（太短的片段到處都對得上）
 
+    QUOTES_MAX = 20             # 一則訊息最多附幾句原話
+
     @staticmethod
     def _relayed(text):
-        """對話紀錄裡「使用者」那一欄其實不是使用者開口的：別的 agent 用 cross-session 轉來的、房間叫醒送進去的
-        （開頭標 REOPEN_MARK；標記加上之前記進去的 Codex 送達，開頭是房間規則）。原話查核和主持申請都不算。"""
-        head = str(text or "").lstrip()
-        return head.startswith(("<cross-session-message", *REOPEN_MARKS)) or \
-            head.startswith(i18n.both("你現在在 {0} 的房間工具裡", USER_NAME)) or \
-            any(x in head for x in i18n.both("\n房間的新訊息：\n"))
+        """對話紀錄裡「使用者」那一欄其實不是使用者開口的（別的 agent 轉來的、房間送進去的，見 identity.relay_marks）。
+        原話查核和主持申請都不算。"""
+        heads, anywhere = relay_marks()
+        text = str(text or "")
+        return text.lstrip().startswith(heads) or any(x in text for x in anywhere)
 
-    def verify_quote(self, actor, session, at, text):
-        """原話查核：轉述「使用者說過某句話」的人附上對話 id、時間、引文，任何已登入的成員都能來問。
-        只在本機的 <data>/turns/ 裡找使用者那一輪的原文（要開 ROOMS_RECORD_TURNS 才有紀錄），
-        引文要逐字出現在那一輪裡（空白不計），時間差在 QUOTE_WINDOW 內。
-        對上了只回那一輪的原文、時間，加上之後同一個對話使用者又開口幾次（只給次數和最後時間，不給內容）；
-        對不上就回查無，不用相似句猜。每次查核編號、記在 <data>/quote_checks.jsonl。"""
-        import re
-        norm = lambda t: re.sub(r"\s+", "", t or "")
-        want = norm(text)
-        if len(want) < self.QUOTE_MIN:
-            raise RoomError(tr("引文太短，至少 {0} 個字", self.QUOTE_MIN))
-        session = (session or "").strip()
-        if len(session) < 8:
-            raise RoomError(tr("要附對話 id（至少前 8 碼）"))
-        try:
-            t = datetime.datetime.fromisoformat(str(at).strip().replace(" ", "T"))
-        except ValueError:
-            raise RoomError(tr("時間看不懂，用 2026-12-12T00:50 這種格式"))
-        naive = t.tzinfo is None          # 沒寫時區：照紀錄上寫的當地時間比（核心常跑在 UTC 的容器裡，不能用容器的時區）
+    def _user_words(self, session=""):
+        """使用者說過的每一句，照時間排：對話紀錄（turns，含遠端 agent 上傳的）、每間房和每個私訊頻道裡他發的。
+        session 有給就只要那個對話的（它的紀錄加上它的私訊頻道）。
+        kind：conversation、uploaded（遠端 agent 自己傳上來的，這台沒有驗過）、room、dm；place：哪個對話或哪間房。"""
         rows = []
         for path in self._turn_files():
+            kind = "uploaded" if path.parent.parent.name == "turns-remote" else "conversation"
             with open(path, encoding="utf-8") as fh:
                 for line in fh:
                     try:
                         row = json.loads(line)
                     except ValueError:
                         continue
-                    if row.get("who") == "user" and str(row.get("session", "")).startswith(session) \
-                            and not self._relayed(row.get("text")):      # 別的 agent 轉來的、房間送進去的，不算使用者說的
-                        try:
-                            row["_t"] = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
-                        except (KeyError, ValueError):
-                            continue
-                        rows.append(row)
+                    place = str(row.get("session", ""))
+                    if row.get("who") != "user" or not place.startswith(session) or self._relayed(row.get("text")):
+                        continue
+                    try:
+                        moment = datetime.datetime.strptime(row["at"], "%Y-%m-%dT%H:%M:%S%z")
+                    except (KeyError, ValueError):
+                        continue
+                    rows.append({"_t": moment, "at": row["at"], "text": str(row.get("text", "")), "kind": kind, "place": place})
         with self.cond:
-            # 在成員對話裡打的字等於直接打進它的視窗，但 hook 看到的是房間送進去的、不會記成使用者開口：從頻道裡找
-            for room in self.state["rooms"].values():
-                if room.get("dm") and room["dm"].startswith(session):
-                    rows += [{"session": room["dm"], "at": e["at"], "text": e["text"], "source": "dm",
-                              "_t": datetime.datetime.fromisoformat(e["at"])}
-                             for e in self.events.get(room["room_id"], []) if e["type"] == "post" and e["from"] == USER]
+            # 私訊等於直接打進它的視窗，但 hook 看到的是房間送進去的、不會記成使用者開口：從頻道裡找
+            for room_id, events in self.events.items():
+                dm = (self.state["rooms"].get(room_id) or {}).get("dm")
+                if session and not (dm and dm.startswith(session)):
+                    continue
+                for e in events:
+                    # 記事本轉給看板管理者的是草稿，不是對誰說的話；從別間房傳來的那份跟原本那則重複
+                    if e["type"] != "post" or e["from"] != USER or e.get("notebook") or e.get("via") in self.state["rooms"]:
+                        continue
+                    rows.append({"_t": datetime.datetime.fromisoformat(e["at"]), "at": e["at"], "text": e["text"],
+                                 "kind": "dm" if dm else "room", "place": room_id, "seq": e["seq"],
+                                 **({"via": e["via"]} if e.get("via") else {})})
         rows.sort(key=lambda r: r["_t"])
-        gap = lambda r: abs(((r["_t"].replace(tzinfo=None) if naive else r["_t"]) - t).total_seconds())
-        hit = None
-        for row in rows:
-            if gap(row) <= self.QUOTE_WINDOW and want in norm(row.get("text")):
-                if hit is None or gap(row) < gap(hit):
-                    hit = row
+        return rows
+
+    def _match_quote(self, rows, text, at=""):
+        """rows 裡逐字含這句的那一句（空白不計，不用相似句猜）。有給時間：前後 QUOTE_WINDOW 秒內最接近的；沒給：最近說的。沒有回 None。"""
+        want = squash(text)
+        if len(want) < self.QUOTE_MIN:
+            raise RoomError(tr("引文太短，至少 {0} 個字", self.QUOTE_MIN))
+        found = [r for r in rows if want in squash(r["text"])]
+        if not str(at or "").strip():
+            return found[-1] if found else None
+        try:
+            t = datetime.datetime.fromisoformat(str(at).strip().replace(" ", "T"))
+        except ValueError:
+            raise RoomError(tr("時間看不懂，用 2026-12-12T00:50 這種格式"))
+        # 沒寫時區：照紀錄上寫的當地時間比（核心常跑在 UTC 的容器裡，不能用容器的時區）
+        gap = lambda r: abs(((r["_t"].replace(tzinfo=None) if t.tzinfo is None else r["_t"]) - t).total_seconds())
+        near = [r for r in found if gap(r) <= self.QUOTE_WINDOW]
+        return min(near, key=gap) if near else None
+
+    def verify_quote(self, actor, session, at, text):
+        """原話查核：轉述「使用者說過某句話」的人附上引文，任何已登入的成員都能來問；對話 id、時間選填，給了就只在那裡找。
+        引文要逐字出現在使用者的某一句裡（空白不計），範圍見 _user_words（對話紀錄要開 ROOMS_RECORD_TURNS 才有）。
+        查到就回在哪裡、什麼時候，加上之後他在同一個地方又開口幾次（只給次數和最後時間，不給內容）。
+        那一句的全文只給本來就看得到的人，或講得出是哪個對話、什麼時候的人：只憑一小段就給全文，等於能拿短句去撈別人的私訊。
+        對不上就回查無。每次查核編號、記在 <data>/quote_checks.jsonl。"""
+        session = (session or "").strip()
+        if session and len(session) < 8:
+            raise RoomError(tr("對話 id 至少要前 8 碼"))
+        rows = self._user_words(session)
+        hit = self._match_quote(rows, text, at)
         with self.cond:
             check_id = self.state.get("quote_checks", 0) + 1
             self.state["quote_checks"] = check_id
             self._commit()
         result = {"check": check_id, "found": hit is not None}
         if hit:
-            later = [r for r in rows if r["session"] == hit["session"] and r["_t"] > hit["_t"]]
-            result.update({"session": hit["session"], "at": hit["at"], "text": hit["text"], "speaker": USER_NAME,
-                           "source": hit.get("source", "hook"),
+            later = [r for r in rows if r["place"] == hit["place"] and r["_t"] > hit["_t"]]
+            result.update({"kind": hit["kind"], "place": hit["place"], "at": hit["at"], "speaker": USER_NAME,
                            "later_count": len(later), "later_last_at": later[-1]["at"] if later else None})
-        log = {"check": check_id, "at": _now(), "by": actor, "session": session, "asked_at": str(at),
+            result.update({k: hit[k] for k in ("seq", "via") if k in hit})
+            if hit["kind"] in ("room", "dm"):
+                with self.cond:
+                    seen = self._can_see(actor, hit["place"])
+            else:
+                result["name"] = self.name_of(hit["place"])
+                seen = actor in (USER, hit["place"])
+            if seen or (session and at):
+                result["text"] = hit["text"]
+        log = {"check": check_id, "at": _now(), "by": actor, "session": session, "asked_at": str(at or ""),
                "quote": text[:200], "found": result["found"], "matched_at": hit["at"] if hit else None}
         with open(self.data / "quote_checks.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(log, ensure_ascii=False) + "\n")
         return result
+
+    def mark_quotes(self, quotes):
+        """發言附的使用者原話，逐句比對後記在那則訊息上：[{"text", "found", "kind", "place", "at", …}]。
+        quotes 每一項是一句，或 {"text", "at", "hs"}。hs 是主機那邊在這裡查無之後用 HS 查到的 {"provider", "at"}：
+        核心碰不到 HS 的資料庫，只照收並標明是 HS 查到的；這裡自己查得到的以這裡為準。"""
+        if not quotes:
+            return []
+        if not isinstance(quotes, list) or len(quotes) > self.QUOTES_MAX:
+            raise RoomError(tr("原話要一句一項，一則最多 {0} 句", self.QUOTES_MAX))
+        rows, marks = self._user_words(), []
+        for q in quotes:
+            q = q if isinstance(q, dict) else {"text": q}
+            text = str(q.get("text") or "").strip()
+            hit = self._match_quote(rows, text, q.get("at"))
+            mark = {"text": text, "found": hit is not None}
+            if hit:
+                mark.update({k: hit[k] for k in ("kind", "place", "at", "seq", "via") if k in hit})
+                if hit["kind"] in ("conversation", "uploaded"):
+                    mark["name"] = self.name_of(hit["place"])
+            elif isinstance(q.get("hs"), dict) and q["hs"].get("provider"):
+                mark.update(found=True, kind="hs", place=str(q["hs"]["provider"])[:40], at=str(q["hs"].get("at") or "")[:40])
+            marks.append(mark)
+        return marks
 
     HOST_MAX_AGE = 3600         # 成員申請上任／卸任：附的原話要是使用者這麼多秒內說的
 

@@ -14,7 +14,7 @@ import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
 EXPECTED = {
-    'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_dm',
+    'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_quote', 'room_dm',
     'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_host', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
     'room_moves', 'room_calendar', 'room_calendar_add', 'room_calendar_remove', 'room_dnd', 'task_new', 'task_list', 'task_claim', 'task_submit',
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
@@ -113,6 +113,7 @@ def main():
         base_url = f'http://127.0.0.1:{port}'
         env = {**os.environ, 'ROOMS_LANG': 'zh', 'ROOMS_HOST': '127.0.0.1', 'ROOMS_PORT': str(port),
                'ROOMS_DATA': str(base / 'data'), 'ROOMS_URL': base_url,
+               'ROOMS_HISTORY_SEARCH': str(base / 'no-hs'),        # 不查這台電腦真的聊天紀錄
                'PYTHONDONTWRITEBYTECODE': '1'}
         core = subprocess.Popen([str(REPO / 'bin/rooms-serve')], cwd=base, env=env,
                                 stdout=core_log, stderr=subprocess.STDOUT)
@@ -162,6 +163,9 @@ def main():
             assert joined['session'] == session and joined['room_id'] == room_id
         post = client.tool('room_say', text='MCP stdio 測試\n第二行 @mcp-b')
         assert post['from'] == 'mcp-a' and post['room_id'] == room_id
+        # 原話：成員說的不算使用者說的，標查無
+        assert client.tool('room_say', text='轉述', quotes=['沒有人說過這一句'])['quotes'] == [{'text': '沒有人說過這一句', 'found': False}]
+        assert client.tool('room_quote', text='MCP stdio 測試')['found'] is False
         task = client.tool('task_new', objective='完成 MCP 測試', criteria='mcp-b 提交，由 mcp-a 檢查')
         task_id = task['id']
         assert task['verifier'] == 'mcp-a'

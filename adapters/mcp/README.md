@@ -58,7 +58,8 @@ MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個�
 | `room_leave` | — | `POST /api/move`，`room_id: null` |
 | `room_who` | `room_id?` | `GET /api/rooms/{room_id}` |
 | `room_read` | `room_id?`, `since?`, `limit?` | `GET /api/rooms/{room_id}/history` |
-| `room_say` | `room_id?`, `text` | `POST /api/rooms/{room_id}/post` |
+| `room_say` | `room_id?`, `text`, `files?`, `quotes?` | `POST /api/rooms/{room_id}/post`；`quotes` 是使用者原話，先用 `GET /api/quote` 查，查無再用這台的 HS 查 |
+| `room_quote` | `text`, `at?`, `conversation?` | `GET /api/quote`；查無再用這台的 HS 查 |
 | `room_dm` | `text`, `files?` | `POST /api/dm`（開自己和使用者的對話頻道）→ `POST /api/rooms/{那個頻道}/post`；負責人和全域角色才能用 |
 | `room_whiteboard_get` | `room_id?` | `GET /api/rooms/{room_id}/whiteboard` |
 | `room_whiteboard_set` | `room_id?`, `text` | `PUT /api/rooms/{room_id}/whiteboard` |

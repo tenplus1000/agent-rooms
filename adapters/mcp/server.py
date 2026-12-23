@@ -69,7 +69,13 @@ TOOLS = [
         'room_id': ROOM, 'since': field('integer', '只取 seq 大於 since 的事件；不給就是最新的 limit 則。'),
         'before': field('integer', '只取 seq 小於 before 的最新 limit 則（往前翻）。'),
         'limit': field('integer', '事件數量，預設 200。')}),
-    tool('room_say', '向房間發送文字，可附檔（交件用）。', {'room_id': ROOM, 'text': TEXT, 'files': FILES}, ('text',)),
+    tool('room_say', '向房間發送文字，可附檔（交件用）。', {'room_id': ROOM, 'text': TEXT, 'files': FILES, 'quotes': {
+        'type': 'array', 'items': {'type': 'string'},
+        'description': '轉述使用者的話時附上他的原話，逐字，一句一項；訊息上會標每一句查到或查無。'}}, ('text',)),
+    tool('room_quote', '原話查核：使用者是不是真的說過這句（逐字，空白不計）。只給句子就查他說過的每一句。', {
+        'text': field('string', '要查的那句，至少 4 個字。'),
+        'at': field('string', '選填，大約什麼時候說的（前後 10 分鐘內），例如 2026-12-12T00:50。'),
+        'conversation': field('string', '選填，在哪個對話說的（對話 id，至少前 8 碼）。')}, ('text',)),
     tool('room_dm', '主動私訊使用者：寫進你和他的一對一對話框，會推播給他。房間的負責人和全域角色才能用；'
          '有事要單獨跟他講才用，房間的事照常用 room_say。', {'text': TEXT, 'files': FILES}, ('text',)),
     tool('room_whiteboard_get', '讀取白板。', {'room_id': ROOM}),
@@ -334,6 +340,8 @@ def invoke(name, arguments, meta=None):
         return http('POST', '/api/calendar/remove', **params, **actor)
     if name.startswith('room_plan'):
         return plan(name, params, actor)
+    if name == 'room_quote':
+        return quoted(lambda cli: cli.check_quote(session, params['text'], params.get('at', ''), params.get('conversation', ''), ask=http))
     if name in ('room_moves', 'room_dnd'):
         method, path = ('GET', '/api/moves') if name == 'room_moves' else ('POST', '/api/dnd')
         return http(method, path, session=session, **params, **actor)
@@ -351,6 +359,7 @@ def invoke(name, arguments, meta=None):
         path = '/api/rooms/' + urllib.parse.quote(room_id, safe='') + suffix
         if name == 'room_say':
             params['in_turn'] = True        # MCP 工具只在一輪裡面被呼叫：寫到自己的名字不叫醒自己（見 core.post）
+            params['quotes'] = quoted(lambda cli: cli.quotes_for(session, params.pop('quotes', None) or [], ask=http)) or None
             if params.get('files'):
                 params['files'] = [upload(room_id, f, actor) for f in params['files']]
             else:
@@ -362,6 +371,15 @@ def invoke(name, arguments, meta=None):
         path = '/api/tasks/' + urllib.parse.quote(params.pop('task_id'), safe='') + '/' + name.removeprefix('task_')
         method = 'POST'
     return http(method, path, **params, **actor)
+
+
+def quoted(check):
+    """原話查核用 room 指令同一套（核心查無再用 HS 查，HS 在這台主機上）；它停下來的原因照 MCP 的方式回。"""
+    from rooms import cli
+    try:
+        return check(cli)
+    except SystemExit as error:
+        raise ToolError(str(error.code)) from None
 
 
 def admin(name, params, actor):

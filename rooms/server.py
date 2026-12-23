@@ -275,6 +275,13 @@ def make_handler(core, remote=False):
             given = (self.headers.get("X-Rooms-Via") or str(a.get("via") or "")).strip()
             return " ".join(given.split())[:24] or "program"
 
+        @staticmethod
+        def _quotes(given):
+            """發言附的使用者原話。HS 的結果只收本機送來的：遠端那邊沒有這台的 HS，它說查到了沒有根據。"""
+            if remote and isinstance(given, list):
+                return [{k: v for k, v in q.items() if k != "hs"} if isinstance(q, dict) else q for q in given]
+            return given
+
         def _push(self, method, path, a, actor):
             """Web Push：拿公鑰與已訂閱的裝置、訂閱、退訂、送一則測試。只給使用者。"""
             if method == "GET" and path == "/api/push":
@@ -543,7 +550,8 @@ def make_handler(core, remote=False):
                     core.screen_rights(actor, room_id, text)
                     judged = core.judge_wake(actor, room_id, text) if text.strip() else None
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
-                                     in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a))
+                                     in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a),
+                                     quotes=self._quotes(a.get("quotes")))
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":
