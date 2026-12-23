@@ -1297,6 +1297,10 @@ def check_role_dm(mobile):
         js("$('fit').click()"); settle()
     for who, kind in (("m", "維修"), ("r", "常駐")):
         chip = f'#outside [data-global="{who}"]'
+        if not mobile:                             # 第二輪（手機）已經有私訊頻道，這兩條只在還沒私訊過時驗得到
+            js("window.__fakeLocal = S.local; S.local = null"); press(chip)
+            check(f"{device}：小幫手沒回應、也還沒私訊過，{kind}的「對話」鈕照樣在", js(f"!agentBy('{who}').dm") and has(f"#roombar [data-dm={who}]"))
+            press(chip); js("S.local = __fakeLocal")
         press(chip); until(f"!!document.querySelector('#roombar [data-dm={who}]')")
         names = js("[...$('roombar').querySelectorAll('button')].slice(0, 2).map(b => b.textContent)")
         check(f"{device}：{kind}的按鈕列有「看對話」和「對話」", names == ["看對話", "對話"])

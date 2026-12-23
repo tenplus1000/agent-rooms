@@ -1889,7 +1889,8 @@ function wrapChips() {
 addEventListener("resize", wrapChips);
 
 // ── 開視窗：Claude 或 Codex 成員，按一下就在這台電腦開新的終端機接回那個對話（本機小幫手做）──
-const canOpen = a => !!(S.local && S.local.open) && ["claude", "codex"].includes(a.kind || "claude");
+const isLocalKind = a => ["claude", "codex"].includes(a.kind || "claude");
+const canOpen = a => !!(S.local && S.local.open) && isLocalKind(a);
 async function openWindow(a, after, account) {
   try {
     const r = await local("POST", after ? "/local/open_after" : "/local/open", account ? { session: a.session, account } : { session: a.session });
@@ -1985,9 +1986,10 @@ function openBtn(m, before) {
 // ── 成員對話：一對一私訊。按「對話」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
 const DM_SLOW = 60000, DM_LOST = 20000;    // 開視窗超過這麼久就給重試；視窗回報偶爾會漏一次，不見這麼久才當成關了
 const canChat = a => canOpen(a) || !!a.dm;
-function chatBtn(m, before) {
+// always：職位鈕用。小幫手沒回應時鈕也要在，按了由對話框說明開不了的原因
+function chatBtn(m, before, always) {
   const a = agentBy(m.session) || m;
-  if (!canChat(a)) return null;
+  if (!canChat(a) && !(always && isLocalKind(a))) return null;
   return el("button", { "data-dm": m.session, text: "對話" + (dmUnread(a) ? "（新）" : ""), title: "只有你和它的對話，房間裡的人看不到",
     on: { click: () => { before?.(); openDm(m); } } });
 }
@@ -3051,7 +3053,7 @@ function placeRoombar() {
       const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
     // 「看對話」是它的專屬管道（一間房，成員和主持都在裡面）；「對話」是只有使用者和它的私訊
-    const chat = g && chatBtn(agentBy(g.sid) || { session: g.sid, name: g.name });
+    const chat = g && chatBtn({ session: g.sid, name: g.name }, null, true);
     if (chat) bar.append(chat);
     if (desk) roomActions(bar, desk);
     roleActions(bar, g, g ? g.kind : S.mode.slice(5), desk);
