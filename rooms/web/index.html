@@ -4925,8 +4925,9 @@ function boardView(host) {
     setZoom(anchor.d && m.d ? anchor.zoom * m.d / anchor.d : zoom, m.x - b.left, m.y - b.top, anchor);
   }, true);
   const liftTouch = e => { if (touches.delete(e.pointerId)) rebaseTouch(); };
-  stage.addEventListener("pointerup", liftTouch, true);
-  stage.addEventListener("pointercancel", liftTouch, true);
+  // 重畫可能換掉手指按著的按鈕。在畫布外放手也要清掉這根手指，否則下一滑會被當成雙指。
+  window.addEventListener("pointerup", liftTouch, true);
+  window.addEventListener("pointercancel", liftTouch, true);
   // 拖畫布本身：按住卡片以外的空白處拖，就捲動整張看板（卡片自己的拖放照舊）
   stage.addEventListener("pointerdown", e => {
     if (mode() !== "canvas" || e.button !== 0 || e.target.closest(".plan-card, button, a, input, select, textarea")) return;
@@ -5172,7 +5173,12 @@ function boardView(host) {
   head();
   load();
   const tick = setInterval(() => { if (!appAsleep()) load(); }, 3000);  // 看板管理者在另一邊改，開著就看得到
-  return () => { gone = true; mobileMedia.removeEventListener("change", draw); clearInterval(tick); closeMenu(); hideDueTip(); };
+  return () => {
+    gone = true;
+    window.removeEventListener("pointerup", liftTouch, true);
+    window.removeEventListener("pointercancel", liftTouch, true);
+    mobileMedia.removeEventListener("change", draw); clearInterval(tick); closeMenu(); hideDueTip();
+  };
 }
 
 // ── OpenRouter key 總開關：切一次，所有專案一起換（頁面只看得到尾三碼）──────────

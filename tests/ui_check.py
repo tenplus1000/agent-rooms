@@ -697,8 +697,30 @@ def check_canvas(mobile):
         return {c["id"]: c["pos"] for c in call("GET", "/api/plan")["cards"]}
 
     open_board()
-    # 先往右下拖空白，再把第一張拖過原點。
+    origin = "document.querySelector('.plan-world').getBoundingClientRect().toJSON()"
     x, y = js("(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect(); return [b.left+8,b.top+8]; })()")
+    if mobile:
+        # 從按鈕起滑，途中別人更新看板換掉了按鈕，手指滑到畫布外才放開。
+        fx, fy = center(f'[data-cardfold="{top}"]')
+        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=fx, y=fy)])
+        ws.cdp("Input.dispatchTouchEvent", type="touchMove", touchPoints=[dict(x=fx, y=fy-20)])
+        call("POST", f"/api/plan/{top}", status="doing")
+        updated = f"!!document.querySelector('[data-card={top}].st-doing')"
+        until(updated)
+        redrawn = js(updated)
+        ws.cdp("Input.dispatchTouchEvent", type="touchMove", touchPoints=[dict(x=fx, y=y-40)])
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        # 沿卡片上方的空白來回，每半趟都驗，避免完全拖不動也算過。
+        start, offsets = js(origin), []
+        for dx in [160, -160] * 3:
+            move(x + (80 if dx > 0 else 240), y, dx, 0)
+            now = js(origin)
+            offsets.append((now["left"] - start["left"], now["top"] - start["top"]))
+        print("手機看板每趟位移", offsets)
+        check("手機看板重畫後在外放手，再左右滑三次都回到原位", redrawn and all(
+            abs(px - want) < 2 and abs(py) < 2 for (px, py), want in zip(offsets, [160, 0] * 3)))
+        js("document.querySelector('[data-todolayer=board]').click()"); settle()
+    # 先往右下拖空白，再把第一張拖過原點。
     move(x, y, 92, 96)
     move(*center(f'[data-card="{top}"] .ptitle'), -80, -80)
     saved = positions()[top]
@@ -720,7 +742,6 @@ def check_canvas(mobile):
     check(device + "展開推開下面的卡", positions()[mid]["y"] == box(mid)[1] >= box(top)[1]+box(top)[2])
     # 在 5% 時移動 180 像素，相當於跨過 3600 個座標單位，超出原本 1500 的留白。
     js("for (let i=0; i<20; i++) document.querySelector('[data-zoom=out]').click()"); settle()
-    origin = "document.querySelector('.plan-world').getBoundingClientRect().toJSON()"
     before = js(origin)
     move(x, y, 180, 180)
     after = js(origin)
@@ -3466,7 +3487,7 @@ def _():
         check_deadlines(mobile)
 
 
-@section("無限畫布", 18)
+@section("無限畫布", 19)
 def _():
     call("POST", "/api/desk", session="m"); sync()
     for mobile in (False, True):
