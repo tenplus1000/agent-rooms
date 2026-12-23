@@ -1272,6 +1272,128 @@ def check_dm(mobile):
     js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal;"); windows(); settle()
 
 
+def dm_open(who, mobile):
+    """開一個對話框、假的小幫手（記下叫了誰開視窗），給下面幾段共用。回 (頻道編號, 收拾用的函式)。"""
+    js("""(() => { window.__realLocal = local; window.__hadLocal = S.local; window.__chat = [];
+        S.local = { open: true, window_accounts: {} };
+        local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return { state: 'opening' }; }
+          return path === '/local/doing' ? { found: true, running: true, skipped: 0, partial: false,
+            steps: [{ kind: 'tool', name: 'Bash', text: '還在跑的那一步', state: 'run' }] } : {}; }; })()""")
+    js(f"openDm({{ session: '{who}' }})"); until("!!document.querySelector('.win[data-win^=D]')")
+    room = js("document.querySelector('.win[data-win^=D]').dataset.win")
+
+    def done():
+        call("POST", "/api/ack", session=who, room_id=room, seq=call("GET", f"/api/rooms/{room}/history")[-1]["seq"])
+        call("POST", "/api/dm/answer", session=who, text="好了")
+        js(f"closeWin('{room}'); local = __realLocal; S.local = __hadLocal"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
+    return room, done
+
+
+def dm_bar():
+    return js("document.querySelector('.win[data-win^=D] .dmbar')?.textContent") or ""
+
+
+def check_dm_background(mobile):
+    """背景成員沒有視窗：按「對話」直接能打字，不請小幫手開視窗；下線的叫回來就好。"""
+    device, who = ("手機", "a3") if mobile else ("電腦", "a2")
+    box = "#input" if mobile else ".win[data-win^=D] textarea"
+    press = tap if mobile else (lambda s: (click(*center(s)), settle()))
+    locked = lambda: js(f"document.querySelector('{box}').disabled")
+    call("POST", "/api/windows", sessions=[], windows=[])
+    call("POST", "/api/accounts", accounts={}, settings={who: {"model": "", "effort": ""}})      # 轉送程式回報：這個是背景成員
+    call("POST", "/api/off", session=who, on=1); sync()
+    room, done = dm_open(who, mobile); settle()
+    check(f"{device}：背景成員按「對話」直接能打字，不開視窗也不報錯", not locked() and js("__chat") == [] and not dm_bar())
+    call("POST", f"/api/rooms/{room}/post", text="背景也收得到"); sync()
+    check(f"{device}：背景成員還沒收到時寫等它收到", "等它收到" in dm_bar() and not locked())
+    call("POST", "/api/off", session=who, on=1); sync()
+    check(f"{device}：背景成員下線時說下線了，鈕不提開視窗", locked() and "它下線了" in dm_bar() and "視窗" not in dm_bar())
+    press(".win[data-win^=D] .dmbar button:last-child"); until(f"!document.querySelector('{box}').disabled")
+    check(f"{device}：背景成員叫回來就能打字，一樣不開視窗", not locked() and js("__chat") == [])
+    call("POST", "/api/accounts", accounts={}, settings={})
+    done()
+
+
+def check_dm_queue(mobile):
+    """它還在回答前一則時又傳一則：「正在回答…」那顆鈕留著、點開的步驟不會收掉。"""
+    device, who = ("手機", "a3") if mobile else ("電腦", "a2")
+    toggle, steps = ".win[data-win^=D] .dotoggle", ".win[data-win^=D] .dmdo"
+    press = tap if mobile else (lambda s: (click(*center(s)), settle()))
+    shown = lambda: js(f"!!document.querySelector('{steps}')?.offsetHeight && document.querySelector('{steps}').textContent.includes('還在跑的那一步')")
+    call("POST", "/api/windows", sessions=[who], windows=[who]); sync()
+    room, done = dm_open(who, mobile)
+    ack = lambda: call("POST", "/api/ack", session=who, room_id=room, seq=call("GET", f"/api/rooms/{room}/history")[-1]["seq"])
+    call("POST", f"/api/rooms/{room}/post", text="第一則"); ack(); sync()
+    press(toggle); until(f"document.querySelector('{steps}').textContent.includes('還在跑的那一步')")
+    call("POST", f"/api/rooms/{room}/post", text="第二則"); sync()
+    check(f"{device}：還在回答時又傳一則，步驟照樣開著", "正在回答" in dm_bar() and shown())
+    check(f"{device}：也看得出新的那則還沒收到", "新的那則等它收到" in dm_bar())
+    shot(f"成員對話-{device}-連傳兩則")
+    if visible(toggle):
+        press(toggle)
+        check(f"{device}：這時一樣收得起來", not shown())
+        press(toggle); until(f"!!document.querySelector('{steps}').offsetHeight")
+        check(f"{device}：再點又打開", shown())
+    call("POST", "/api/dm/answer", session=who, text="第一則好了"); sync()
+    check(f"{device}：前一則答完、新的還沒收到，步驟還是點得開", "等它收到" in dm_bar() and visible(toggle))
+    ack(); call("POST", "/api/dm/answer", session=who, text="第二則好了"); sync()
+    check(f"{device}：都答完就收起來", not dm_bar() and not shown())
+    done()
+
+
+def check_dm_attach():
+    """手機選好的附件：狀態列、步驟、對話最後一則、房間按鈕列都停在附件上面，不互相蓋住。"""
+    who = "a3"
+    call("POST", "/api/windows", sessions=[who], windows=[who]); sync()
+    room, done = dm_open(who, True)
+    for i in range(12):
+        call("POST", f"/api/rooms/{room}/post", text=f"墊高的第 {i} 則")
+    call("POST", "/api/ack", session=who, room_id=room, seq=call("GET", f"/api/rooms/{room}/history")[-1]["seq"]); sync()
+    pick = """(async () => { const c = Object.assign(document.createElement('canvas'), { width: 60, height: 120 }); c.getContext('2d').fillRect(0, 0, 60, 120);
+        const b = await new Promise(r => c.toBlob(r)); addFiles([new File([b], '一張檔名很長很長很長的截圖.png', { type: 'image/png' })]); })()"""
+    js(pick); settle()
+    clear = """(sel) => { const n = document.querySelector(sel), r = n.getBoundingClientRect(), a = $('attach').getBoundingClientRect(), t = document.elementFromPoint(r.left + 20, r.top + r.height / 2);
+        return a.height > 0 && r.height > 0 && r.bottom <= a.top && a.bottom <= $('bar').getBoundingClientRect().top && !!t && (n === t || n.contains(t)); }"""
+    check("手機：附件和狀態列都看得到，沒有互相蓋住", js(f"({clear})('.win[data-win^=D] .dotoggle')"))
+    check("手機：附件沒有蓋住對話最後一則", js(f"({clear})('.win[data-win^=D] .log > :last-child')"))
+    shot("成員對話-手機-附件和狀態列")
+    tap(".win[data-win^=D] .dotoggle"); until("document.querySelector('.win[data-win^=D] .dmdo').textContent.includes('還在跑的那一步')")
+    check("手機：附著檔案時點得開步驟，也沒被蓋住", js(f"({clear})('.win[data-win^=D] .dmdo > div')"))
+    tap("#attach .chip b"); settle()
+    check("手機：拿掉附件，對話回到貼著輸入列", js("""Math.abs(document.querySelector('.win[data-win^=D]').getBoundingClientRect().bottom - $('bar').getBoundingClientRect().top) <= 1"""))
+    done()
+    if not js("document.body.classList.contains('mobileMap')"):
+        js("$('fit').click()"); settle()
+    js(f"setMulti(['{r1}'])"); settle(); js(pick); settle()
+    check("手機：地圖上選了房，按鈕列也不被附件蓋住", js(f"({clear})('#roombar')"))
+    js("S.attach = []; drawAttach(); setMulti([])"); settle()
+
+
+def check_pick_once():
+    """手機附檔：選檔視窗還沒收起來又點一次，只叫一次（叫第二次時 Chrome 會丟掉第一次選的檔案）；選好、取消、久等之後都能再叫。"""
+    js("""(() => { window.__picks = 0; window.__stop = e => { __picks++; e.preventDefault(); }; $('filepick').addEventListener('click', __stop); $('input').blur(); })()""")
+    x, y = center("#clip")
+
+    def twice():
+        for _ in range(2):
+            ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+            ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); time.sleep(.3)
+        settle()
+    twice()
+    check("手機：附檔連點兩下只叫一次選檔視窗", js("__picks") == 1)
+    js("$('input').focus()"); js("$('filepick').dispatchEvent(new Event('cancel'))"); twice()
+    check("手機：取消後可以再叫，輸入框拿著焦點時連點也只叫一次", js("__picks") == 2)
+    doc = ws.cdp("DOM.getDocument")["root"]["nodeId"]
+    node = ws.cdp("DOM.querySelector", nodeId=doc, selector="#filepick")["nodeId"]
+    ws.cdp("DOM.setFileInputFiles", nodeId=node, files=[__file__]); settle()
+    check("手機：選一次檔案就附上", js("S.attach.length") == 1)
+    js("S.attach = []; drawAttach()"); settle(); tap("#clip")
+    check("手機：選好之後可以再叫", js("__picks") == 3)
+    js("pickingAt -= PICK_WAIT"); tap("#clip")
+    check("手機：瀏覽器沒通知取消時，過一陣子也能再叫", js("__picks") == 4)
+    js("$('filepick').removeEventListener('click', __stop); $('filepick').dispatchEvent(new Event('cancel')); $('input').blur()"); settle()
+
+
 def check_doing(mobile):
     """「正在回答…」點開看它這一輪在做什麼：預設收著、一步一行、有高度上限、跟著最新的捲、收得回去、這一輪結束自動收。"""
     device = "手機" if mobile else "電腦"
@@ -1482,6 +1604,10 @@ try:
         check_dm(_mobile)
         check_role_dm(_mobile)
         check_doing(_mobile)
+        check_dm_background(_mobile)
+        check_dm_queue(_mobile)
+    check_dm_attach()
+    check_pick_once()
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     ws.cdp("Emulation.clearDeviceMetricsOverride"); settle()
     gallery_room = call("POST", "/api/rooms", name="地圖截圖")["room_id"]

@@ -584,7 +584,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   :root {
     --visible-h: var(--mobile-viewport-height, 100dvh);
     --visible-top: max(0px, 100dvh - var(--mobile-keyboard-inset, 0px) - var(--visible-h));
-    --above-bar: calc(var(--mobile-keyboard-inset, 0px) + var(--mobile-dock-height, 96px));
+    /* 選好的附件排在輸入列上面，也算輸入區：對話、狀態列、地圖、浮出來的東西都停在附件上面，不會被蓋住 */
+    --above-dock: calc(var(--mobile-keyboard-inset, 0px) + var(--mobile-dock-height, 96px));
+    --above-bar: calc(var(--above-dock) + var(--mobile-attach-height, 0px));
   }
   .mobile { display: block; }
   .deskonly { display: none !important; }
@@ -757,8 +759,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   body:has(.activeChat) #target { display: none; }
   body.shortViewport .win .notes { max-height: 20%; padding: 0; }
   #attach, #suggest { left: 8px; right: 8px; bottom: calc(var(--above-bar) + 4px) !important;
-    max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 8px)); overflow: auto; }
-  #attach { z-index: 35; flex-wrap: nowrap; }
+    max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - var(--mobile-attach-height, 0px) - 8px)); overflow: auto; }
+  #attach { z-index: 35; flex-wrap: nowrap; bottom: calc(var(--above-dock) + 4px) !important;
+    max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - 8px)); }
   #attach .chip { flex: none; }
   #suggest div { padding: 9px 10px; overflow-wrap: anywhere; }
   #linkbar { bottom: calc(var(--above-bar) + 6px); font-size: 12px; padding: 5px 10px; }
@@ -2019,13 +2022,15 @@ async function openDm(m) {
   } catch (e) { toast(e.message); }
 }
 // 請小幫手開視窗；開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
+// 背景成員例外：它本來就沒有視窗，訊息由轉送程式在背景送進去、回答貼回來，不請小幫手開視窗。
+const inBackground = a => !!(a?.background && a.headless);
 async function dmStart(roomId) {
   const d = S.wins[roomId]?.dm; if (!d || d.asking) return;
   Object.assign(d, { asking: true, phase: "opening", why: "", at: Date.now() });
   dmSync();
   try {
     if (agentBy(d.session)?.off) { await api("POST", "/api/dm", { session: d.session }); await refresh(); }
-    const r = await local("POST", "/local/chat", { session: d.session });
+    const r = inBackground(agentBy(d.session)) ? { state: "" } : await local("POST", "/local/chat", { session: d.session });
     Object.assign(d, { phase: r.state, why: r.why || "", at: Date.now() });
   } catch (e) { Object.assign(d, { phase: "failed", why: e.message }); }
   d.asking = false;
@@ -2033,15 +2038,24 @@ async function dmStart(roomId) {
   dmSync();
   setTimeout(dmSync, DM_SLOW + 500);
 }
-// 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad }
+// 送出之後上面那條寫什麼。doing：可以點開看步驟的那顆鈕寫的字。
+// 它還在回答前一則（waiting 有東西）時又傳一則，核心的 state 會變回 sent；它在做的事沒變，那顆鈕要留著。
+// 還沒送進去、也沒有在等的回答時，它可能正忙別的事，一樣點得開，看得到為什麼還沒收到。
+function dmProgress({ state, waiting } = {}) {
+  if (state === "answering" || waiting?.length) return { doing: DOING.answering, text: state === "sent" ? "新的那則等它收到…" : "" };
+  return state === "sent" ? { doing: "等它收到…" } : { text: "" };
+}
+// 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad, doing }
 function dmState(d) {
   const a = agentBy(d.session);
   if (!a) return { lock: true, text: "找不到這個成員" };
   if (a.window && !a.off) {
     Object.assign(d, { phase: "ready", lost: 0 });
-    return a.dm?.state === "answering" ? { doing: true } : { text: a.dm?.state === "sent" ? "等它收到…" : "" };
+    return dmProgress(a.dm || {});
   }
-  if (a.off) return d.asking ? { lock: true, text: "正在開視窗…" } : { lock: true, bad: true, text: "它下線了", retry: "叫回來並開視窗" };
+  if (a.off) return d.asking ? { lock: true, text: a.background ? "正在叫回來…" : "正在開視窗…" }
+    : { lock: true, bad: true, text: "它下線了", retry: a.background ? "叫回來" : "叫回來並開視窗" };
+  if (inBackground(a)) return dmProgress(a.dm || {});
   if (d.phase === "ready") {
     d.lost ||= Date.now();
     if (Date.now() - d.lost < DM_LOST) { setTimeout(dmSync, DM_LOST + 500); return { text: "" }; }
@@ -2065,7 +2079,7 @@ function dmSync() {
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
       strip.classList.toggle("bad", !!s.bad);
-      strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
+      strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm, s.doing)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
         ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
     }
     const box = form.querySelector("textarea"), was = box.disabled;
@@ -2085,9 +2099,9 @@ const DOING = { answering: "正在回答…", open: "看它這一輪在做什麼
   missing: "這台電腦上找不到它的對話紀錄", failed: why => "看不到它在做什麼：" + why,
   more: n => `前面還有 ${n} 步`, partial: "這一輪很長，更早的沒有列出來", state: { run: "還在跑", bad: "出錯" } };
 const DOING_EVERY = 2000;
-function doingBtn(id, d) {
+function doingBtn(id, d, label) {
   return el("button", { class: "dotoggle", "data-act": "doing", "aria-expanded": String(!!d.doing), title: d.doing ? DOING.close : DOING.open,
-    text: (d.doing ? "▾ " : "▸ ") + DOING.answering, on: { click: () => { doingOpen(id, !d.doing); dmSync(); } } });
+    text: (d.doing ? "▾ " : "▸ ") + label, on: { click: () => { doingOpen(id, !d.doing); dmSync(); } } });
 }
 function doingOpen(id, on) {
   const w = S.wins[id], d = w?.dm;
@@ -6220,8 +6234,18 @@ function paintOverview(firstLoad) {
 }
 
 $("newRoom").addEventListener("click", newRoom);
-bindTypingControl($("clip"), () => $("filepick").click());
-$("filepick").addEventListener("change", e => { addFiles([...e.target.files]); e.target.value = ""; });
+// 選檔視窗還沒收起來又叫一次（手機開得慢，會再點一下），Chrome 會丟掉第一個視窗選的檔案，選完又跳出第二個視窗。
+// 所以一次只叫一個：選好或取消就放行。有的瀏覽器取消時不通知，過了 PICK_WAIT 也放行，附檔鈕不會一直沒反應。
+const PICK_WAIT = 5000;
+let pickingAt = -PICK_WAIT;
+function pickFiles() {
+  if (performance.now() - pickingAt < PICK_WAIT) return;
+  pickingAt = performance.now();
+  $("filepick").click();
+}
+bindTypingControl($("clip"), pickFiles);
+$("filepick").addEventListener("change", e => { pickingAt = -PICK_WAIT; addFiles([...e.target.files]); e.target.value = ""; });
+$("filepick").addEventListener("cancel", () => { pickingAt = -PICK_WAIT; });
 // 貼上截圖：游標不在輸入框也收（例如剛點過房間或對話視窗）；別的輸入框（白板、搜尋）裡貼的不攔
 document.addEventListener("paste", e => {
   const cd = e.clipboardData;
@@ -6315,11 +6339,13 @@ function bindTypingControl(node, activate) {
     activate();
   };
 }
-// 底下輸入區實際多高（兩排、輸入框長高都會變），地圖和浮出來的東西照這個讓位
+// 底下輸入區實際多高（兩排、輸入框長高、附件排都會變），對話、地圖和浮出來的東西照這個讓位
 function syncMobileDockOffset() {
   const dock = $("bar"), rootStyle = document.documentElement.style;
-  if (!dock || !mobileLayout()) { rootStyle.removeProperty("--mobile-dock-height"); return; }
+  if (!dock || !mobileLayout()) { for (const v of ["dock", "attach"]) rootStyle.removeProperty(`--mobile-${v}-height`); return; }
   rootStyle.setProperty("--mobile-dock-height", Math.ceil(dock.getBoundingClientRect().height) + "px");
+  const files = $("attach").getBoundingClientRect().height;
+  rootStyle.setProperty("--mobile-attach-height", (files ? Math.ceil(files) + 8 : 0) + "px");      // 上下各留 4px
 }
 // 看得到的區域：鍵盤升起時 visualViewport 變矮、版面高度（innerHeight）不變，差的那段就是鍵盤蓋掉的
 function syncMobileViewportHeight() {
@@ -6350,7 +6376,8 @@ function fitInput() {
     const inset = document.documentElement.style.getPropertyValue("--mobile-keyboard-inset");
     if (inset !== lastInset) { lastInset = inset; drawTools(); }   // 輸入區被鍵盤推上去：右邊的工具小球跟著重排
   };
-  new ResizeObserver(() => { syncMobileDockOffset(); drawTools(); }).observe($("bar"));
+  const dockResize = new ResizeObserver(() => { syncMobileDockOffset(); drawTools(); });
+  dockResize.observe($("bar")); dockResize.observe($("attach"));
   addEventListener("resize", () => { onViewport(); syncMobileDockOffset(); fitInput(); });
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", onViewport);

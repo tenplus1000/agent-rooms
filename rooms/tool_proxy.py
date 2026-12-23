@@ -170,6 +170,8 @@ def _public_helper(path, data):
         return {s: _fields(row, "background pending") for s, row in data.items() if _identifier(s)}
     if path in ("/local/open", "/local/open_after", "/local/folder"):
         return _fields(data, "opened queued background why")
+    if path == "/local/chat":
+        return _fields(data, "state why")
     if path == "/local/badges":
         return {s: n for s, n in data.items() if _identifier(s) and type(n) is int}
     if path == "/local/loose":

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from rooms.core import Core, USER, TOOL_SESSION_SECONDS
 from rooms.server import make_handler
-from rooms.tool_proxy import make_proxy
+from rooms.tool_proxy import HELPER_GET, HELPER_POST, _public_helper, make_proxy
 
 ROOM = "http://laptop.test:8775"
 HOST = "laptop.test:18801"
@@ -346,6 +346,24 @@ class ToolProxyTest(unittest.TestCase):
         self.core.revoke_keys(USER, USER)
         self.action("folder", {"room_id": "R10"}, 403)
         folder.assert_called_once()
+
+    def test_helper_chat_reply_reaches_the_phone(self):
+        self.helper()
+        self.helper_login()
+        replies = {"open": {"state": "open"}, "queued": {"state": "queued"},
+                   "failed": {"state": "failed", "why": "這台電腦找不到這個對話", "path": "private"}}
+        chat = self.mock("rooms.local.open_chat", side_effect=lambda session: replies[session])
+        self.assertEqual(self.action("chat", {"session": "open"}), {"state": "open"})
+        self.assertEqual(self.action("chat", {"session": "queued"}), {"state": "queued"})
+        self.assertEqual(self.action("chat", {"session": "failed"}), {"state": "failed", "why": "這台電腦找不到這個對話"})
+        self.assertEqual(chat.call_count, 3)
+
+    def test_every_helper_path_has_a_public_view(self):
+        """放行的路徑都要有對應的回應整理：漏了的話，小幫手照做了，手機卻看到「小幫手回應格式不符」。"""
+        for path in sorted(set(HELPER_GET) | HELPER_POST):
+            data = [] if path.startswith(("/local/accounts", "/local/loose")) else {}
+            with self.subTest(path=path):
+                _public_helper(path, data)
 
     def test_helper_suggestions_and_decisions(self):
         self.helper()
