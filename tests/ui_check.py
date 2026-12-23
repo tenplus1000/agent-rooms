@@ -2,7 +2,7 @@
 另開一個用暫存資料的核心（8795），建假房間假成員，用 Chrome 除錯協定點、拖、打字，每步截圖。
 
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check.py
-截圖在印出來的暫存資料夾裡。
+截圖在印出來的暫存資料夾裡。埠被佔用時用 UI_CHECK_PORT=<別的埠>。英文介面在 tests/ui_check_en.py。
 """
 import base64, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -10,7 +10,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
 from cli_bridge import WS  # noqa: E402
 
-PORT = 8795
+PORT = int(os.environ.get("UI_CHECK_PORT", "8795"))      # 連用三個埠：核心、遠端入口、假小幫手；同時跑兩份就給不同的
+HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795              # DEBUG：Chrome 除錯協定
 FAKE_LOCAL = """
 import json, os
 from rooms import local
@@ -49,13 +50,13 @@ from rooms import quota
 def upsert(d):
     accts.append({"name": d["name"], "kind": d["kind"], "home": d["home"], "warn": 80, "running": 0, "usage": {}})
 quota.upsert = upsert
-local.serve(8797)
+local.serve(int(os.environ["HELPER_PORT"]))
 """
 data = tempfile.mkdtemp(prefix="rooms-ui-")
 OUT = os.path.join(data, "shot")
 print("暫存資料與截圖：", data)
-REMOTE = 8796
-env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
+REMOTE = PORT + 1
+env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
            PYTHONPATH=ROOT)
 core = subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.2)
@@ -107,7 +108,7 @@ H = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")
 if not H:
     sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
-chrome = subprocess.Popen([H, "--no-sandbox", "--hide-scrollbars", "--remote-debugging-port=9333", "--window-size=1400,900",
+chrome = subprocess.Popen([H, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
                            # http 非安全來源的對照：同一個核心用不是 localhost 的名字開，瀏覽器就不給 service worker／推播
                            "--host-resolver-rules=MAP rooms-http.test 127.0.0.1",
                            f"--user-data-dir={data}/chrome", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -141,7 +142,7 @@ class TcpWS(WS):
                 return msg.get("result", {})
 
 
-page = [t for t in json.loads(urllib.request.urlopen("http://127.0.0.1:9333/json").read()) if t["type"] == "page"][0]
+page = [t for t in json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json").read()) if t["type"] == "page"][0]
 ws = TcpWS(page["webSocketDebuggerUrl"])
 ws.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])   # 系統設了減少動態：導覽換步不播動畫
 ws.cdp("Page.navigate", url=BASE + "/")
@@ -2179,10 +2180,10 @@ try:
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):                                 # 假的小幫手是另一支程式：等它真的開始收連線，頁面重載才找得到它
         try:
-            socket.create_connection(("127.0.0.1", 8797), timeout=0.2).close(); break
+            socket.create_connection(("127.0.0.1", HELPER), timeout=0.2).close(); break
         except OSError:
             time.sleep(0.05)
-    js("localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:8797')); location.reload()"); wait_load()
+    js(f"localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:{HELPER}')); location.reload()"); wait_load()
     js("refreshAccounts()"); settle(1)
     check("左邊額度欄列出每個帳號", js("[...document.querySelectorAll('#quota .qcard .nm span')].map(x => x.textContent).join(',')") == "claude,codex")
     check("到提醒線的帳號標紅", js("document.querySelector('#quota .qcard:not([data-keycard]):not([data-mecard])').classList.contains('hot')"))
@@ -3625,6 +3626,6 @@ try:
 finally:
     chrome.terminate(); core.terminate()
     if globals().get("fake") is not None and fake.poll() is None:
-        fake.terminate()          # 中途出錯也要收掉假小幫手，不然它佔著 8797，下一輪整段跟著失敗
+        fake.terminate()          # 中途出錯也要收掉假小幫手，不然它佔著埠，下一輪整段跟著失敗
     bad = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(bad)}／{len(results)} 通過", "；沒過：" + "、".join(bad) if bad else "")

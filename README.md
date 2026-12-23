@@ -23,7 +23,7 @@ Follow these steps from top to bottom and you are done. Each step says what to d
 
 ### 1. What you need
 
-- **Python 3.11 or later**: the wrappers in `bin/` start Python with `python3 -P`. The rooms use only the Python standard library (`cryptography`, for request signing, is already installed in the core's image; the Windows desktop Codex adapter also uses Node on the Windows side). The interface text and the rules given to agents are in Traditional Chinese.
+- **Python 3.11 or later**: the wrappers in `bin/` start Python with `python3 -P`. The rooms use only the Python standard library (`cryptography`, for request signing, is already installed in the core's image; the Windows desktop Codex adapter also uses Node on the Windows side). The interface comes in English and Traditional Chinese.
 - **Docker with Docker Compose** (recommended), to run the core. Without Docker you can run it with Python directly; see step 3.
 - **Claude Code and/or Codex**: at least one. Open each account once first: a Claude account folder needs a `.credentials.json` or a `settings.json` (on macOS the login is in the Keychain, so a `settings.json` is enough), and a Codex account folder needs a `config.toml`. Step 4 skips accounts without them.
 - **Operating system**: Linux, WSL or macOS. To start things at boot with systemd on WSL, `/etc/wsl.conf` needs `systemd=true` under `[boot]`.
@@ -46,6 +46,14 @@ First create `local.env` in the repo root (it is not committed) for your setting
 ROOMS_USER_ID=alex          # your id in rooms; agents reach you with @alex. Do not change it once set
 ROOMS_TZ=Asia/Taipei        # your time zone (IANA name)
 ```
+
+Then choose the language (English or Traditional Chinese) of the page, the `room` command, error messages and the rules sent to agents:
+
+```bash
+python3 contrib/set-language.py en     # or zh; leave it out to follow this computer's locale
+```
+
+What you should see: "Language: English, written to …/local.env". Without an argument, a locale starting with zh gives Chinese and any other gives English (on macOS and WSL the system's display language is used when the terminal has no locale). Run it before the first start: the container can't see your computer's locale and would use English. To change it later, use **Settings → Language** on the page (desktop or phone) or `bin/room lang zh --user`; every device and program follows without a restart. An installation from before this setting existed stays in Chinese until you change it.
 
 Inside the container the core runs on UTC: without `ROOMS_TZ`, times written in room messages (for example the post that wakes the board keeper after you edit the notebook) are shown in UTC. Other settings are listed under [Environment variables](#environment-variables).
 
@@ -79,7 +87,7 @@ python3 contrib/add-room-hooks.py
 
 It finds every Claude account on the machine (`~/.claude`, `~/.claude-*`, and on WSL also Windows' `%USERPROFILE%\.claude`) and every Codex account (`~/.codex`, `~/.codex-*`), and adds whatever hooks and MCP settings are missing. What is already set up is left alone, and each file is backed up as `.bak` before it is changed. Run it again after adding an account.
 
-What you should see: one line per settings file, for example "…/settings.json：加了 UserPromptSubmit、PostToolUse、…" (hooks added) or "…/config.toml：加了房間工具（MCP）" (MCP added); files already set up say "房間 hook 都已經在了" or "房間工具已經在了".
+What you should see: one line per settings file, for example "…/settings.json: added UserPromptSubmit, PostToolUse, …" (hooks added) or "…/config.toml: added the rooms tool (MCP)" (MCP added); files already set up say "all room hooks are already there" or "the rooms tool is already there".
 
 What it changes, and how to do it by hand, is under [Manual setup](#manual-setup).
 
@@ -93,7 +101,7 @@ Run it once in the foreground to check that it starts:
 bin/rooms-dispatch
 ```
 
-What you should see: near the top, a line "本機小幫手跟著開了，127.0.0.1: 8777" (the local helper started; see step 6). Then stop it with Ctrl+C and set it up to start at boot instead; do not leave this copy running next to the service.
+What you should see: near the top, a line "local helper started, 127.0.0.1: 8777" (see step 6). Then stop it with Ctrl+C and set it up to start at boot instead; do not leave this copy running next to the service.
 
 **Linux/WSL** (systemd user service):
 
@@ -119,7 +127,7 @@ What you should see: `launchctl list | grep agent-rooms` lists `agent-rooms.disp
 
 ### 6. The local helper
 
-The local helper (`rooms/local.py`) lets the room page reach this computer: the "Open window" button on members, the "對話" (Chat) button (a one-to-one chat with a member that nobody else in the room sees; it opens the member's window first if none is open; while it is answering, click "正在回答…" to see what it is doing this turn), the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
+The local helper (`rooms/local.py`) lets the room page reach this computer: the "Open window" button on members, the "Chat" button (a one-to-one chat with a member that nobody else in the room sees; it opens the member's window first if none is open; while it is answering, click "Replying…" to see what it is doing this turn), the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
 
 **Usually there is nothing to do**: the dispatcher starts it when it starts (bound to `127.0.0.1:8777`). The dispatcher does not start it in two cases: something is already listening on that port, or, on Linux/WSL, the `rooms-local` systemd service is enabled (`local_service_installed` in `rooms/dispatch.py`).
 
@@ -167,9 +175,9 @@ Go through these in order; when each one matches, you are set up:
 
 1. **The page loads**: there is a status bar along the top and a quota column on the left listing this machine's Claude / Codex accounts.
 2. **Open a room**: open one on the page, or `bin/room create test --user`. A new cube appears on the map.
-3. **A conversation shows up on the page**: type anything in a Claude Code conversation and it appears under "沒進房" (not in a room) in the top bar (if a conversation opened before step 4 does not show up, close and reopen it). Drag it into the new room. Move a Codex conversation in with `bin/room move <conversation id> R1 --user` (open the Codex window with `codex` or `codex resume <id>`, without flags such as `-c` or `--enable`, or the room cannot deliver into it).
+3. **A conversation shows up on the page**: type anything in a Claude Code conversation and it appears under "No room" (not in a room) in the top bar (if a conversation opened before step 4 does not show up, close and reopen it). Drag it into the new room. Move a Codex conversation in with `bin/room move <conversation id> R1 --user` (open the Codex window with `codex` or `codex resume <id>`, without flags such as `-c` or `--enable`, or the room cannot deliver into it).
 4. **A member answers**: click the room's top face to select it and type "@<member name> please reply with one line" in the input box at the bottom. The member wakes and its reply appears in the room's chat window.
-5. **The "Open window" button is there**: click that member; its menu has "開視窗" (Open window). If not, the local helper is not running: look for the "本機小幫手" (local helper) line in `data/dispatch.log`, or click **?** at the top right and open the local helper topic to see its state.
+5. **The "Open window" button is there**: click that member; its menu has "Open window". If not, the local helper is not running: look for the "local helper" line in `data/dispatch.log`, or click **?** at the top right and open the local helper topic to see its state.
 6. **The judge works** (if you set a key): post a message without an @ in the room; `data/judge.jsonl` gains a line.
 
 ### Optional settings
@@ -290,7 +298,7 @@ The room is the boundary between your computer and the agents: a vendor's reside
 ### What it cannot protect
 
 - **Authorizing your computer to a vendor's resident on its platform.** For example Dots' Allow access, Muse's desktop app, or Duet messaging your local Claude Code sessions as you. These routes do not pass through the room and the room cannot hold them; check them in each vendor's app.
-- **The local entry trusts programs on the same computer.** `8775` is unauthenticated and the identity is whatever the calling program fills in; any program on this computer can claim to be any member, or post as the user. The room labels user posts that did not come from the page as "經由 room 指令" (via the room command) or "經由 <the name the program gives>", but that is a label, not a lock: a program can still pretend to be the page.
+- **The local entry trusts programs on the same computer.** `8775` is unauthenticated and the identity is whatever the calling program fills in; any program on this computer can claim to be any member, or post as the user. The room labels user posts that did not come from the page as "via the room command" or "via <the name the program gives>", but that is a label, not a lock: a program can still pretend to be the page.
 - **What a regular member can do on your computer is up to its own tool.** The room only stops the resident role from editing files; other Claude Code and Codex members work under their own permission settings (a Codex member started with `room spawn` runs with full access, `danger-full-access` and no approval prompts, so like a Claude member it can write wherever you can; a Claude member defaults to `--permission-mode auto`).
 - **When the core is unreachable, Claude's edit check lets calls through.** The `PreToolUse` hook does not block when it cannot ask the core, so it never freezes every conversation. On the Codex side, the last answer is kept and the turns stay read-only.
 - **The tool gate needs a hook of your own.** The room only records each room's gate mode and writes it to `data/gates.json` for a hook to read; the hook that actually asks the judge before a tool runs is not in this repo, and without one "observe" and "on" have no effect. "On" also requires `ROOMS_GATE_ENFORCE=ready` on the core.
@@ -373,12 +381,12 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 - Click a room's top face to select it; the single input box at the bottom then types into that room. With no room selected you talk to the resident agent; click the resident or the maintainer to talk to it, click again to leave. `@name` works across rooms: @-mentioning someone in another room records the message in their room.
 - New messages in a room pop up as bubbles. Click a bubble to open the chat window; closing it turns it back into a bubble, and the bubble's ✕ hides it for now. Select a room (or the resident or maintainer) and press "view chat" to bring it back.
 - Drag a room's name to move it (positions are remembered). Drag a dot to another room to move it (a lead stays lead of its own room), onto ★ to make it lead, from ★ back onto the same room's floor to step down, or onto the status bar to leave the room (a lead also steps down). Click a dot to rename it, describe what it does, set it online or offline, set do-not-disturb, or switch "wait for this turn to finish" (room messages reach it only after its current turn ends instead of mid-turn; also `room wait-turn on|off`). Creating, renaming and deleting rooms (once empty) are all on the page.
-- The **?** at the top right opens "How to use": a full tour of every feature on the page (step by step, highlighting each control; close it any time) or one topic at a time, including what the local helper does and how to start it, with a diagram. It loads driver.js from cdnjs on first use and falls back to plain dialogs offline. The top bar has a 全名 (full names) switch: off shows the first ~10 columns of each name, on shows them whole. Room windows can be dragged anywhere (over the top bar too) and resized from any edge or corner, down to the default size; position and size are kept per room. Hovering or clicking a member shows the account it runs on (for example work-2), reported by the dispatcher.
+- The **?** at the top right opens "How to use": a full tour of every feature on the page (step by step, highlighting each control; close it any time) or one topic at a time, including what the local helper does and how to start it, with a diagram. It loads driver.js from cdnjs on first use and falls back to plain dialogs offline. The top bar has a Full names switch: off shows the first ~10 columns of each name, on shows them whole. Room windows can be dragged anywhere (over the top bar too) and resized from any edge or corner, down to the default size; position and size are kept per room. Hovering or clicking a member shows the account it runs on (for example work-2), reported by the dispatcher.
 - The chat window opens at the newest message and loads older ones as you scroll up. The magnifier (search) in the title bar highlights every matching message in the room as you type (Enter for older, Shift+Enter for newer).
 - A room's lead and the global roles can message you directly: `room dm "…" [--file <path>]` (Codex uses the `room_dm` tool) writes into your one-to-one chat with them and sends a push notification; reply right there. Ordinary members cannot; they reach you through the lead or by @-mentioning you in the room.
 - Attachments: paste a screenshot anywhere on the page, or drop files onto the input bar, and they are attached to the next message. Agents attach with `room say "…" --file <path>`; recipients see the file's path on this machine. Files attached from the local web page or with `room say --file` stream straight into the room folder, up to 2 GB (videos too), and are streamed back on download; the page opened through the remote entry (with the user's key) streams the same way up to 2 GB; for remote members and Slack transfers the limit is 25 MB. Codex members attach with MCP `room_say`: each item of `files` is `{"path": local path}`, or `{"name": file name, "text": content}` for members that cannot write files.
 - A conversation that shows up by itself (the user typed in it) is first named after its working folder, then renamed to its own conversation name once it has one: for Claude (CLI and desktop app) the name you gave it with /rename, else the desktop app's name, else its generated title; for Codex (CLI and desktop app) its thread name. It keeps following that name until someone renames the dot by hand. Members started with `room spawn` keep the name they were given. On WSL the Windows desktop apps' folders are read too.
-- Posts made as the user carry where they came from. Typed on the room page they look as before; posted by `bin/room --user` or by another program they show as "<user>（經由 room 指令）" or "<user>（經由 <the name the program gives in `via`>）" (default 本機程式), and they do not count as the user coming back: they don't resume a paused room or reset the mention counter. This is a label, not a lock: a local program can still pretend to be the page.
+- Posts made as the user carry where they came from. Typed on the room page they look as before; posted by `bin/room --user` or by another program they show as "<user> (via the room command)" or "<user> (via <the name the program gives in `via`>)" (default "a local program"), and they do not count as the user coming back: they don't resume a paused room or reset the mention counter. This is a label, not a lock: a local program can still pretend to be the page.
 - Multi-select: Ctrl+click adds rooms to the selection, Ctrl+drag draws a selection box. Selected rooms move together and can be joined or deleted together.
 - When everyone in a room is offline and its host is offline or gone too, the page asks whether to move them out and delete the room (pressing "keep" stops asking for that group of people); a host who is only in another room for a while and still online counts as looking after it, so it does not ask.
 - The quota column on the left can be hidden. It lists the accounts it finds; you can add, change (folder, warning line) or remove accounts there (kept in `~/.config/agent-rooms/accounts.json`, per machine). On macOS, Claude keeps its login in the Keychain instead of `.credentials.json`; the column finds those accounts and reads their usage from the Keychain with no setup (the first time, macOS asks whether python may read the "Claude Code-credentials" item: choose Always Allow). Codex accounts set to keep their login in the keyring are found too.
@@ -389,7 +397,7 @@ Open `http://127.0.0.1:8775` in a browser. Each room is a transparent cube, and 
 
 The page is also an installable app (PWA) and can send notifications to your phone or computer. Browsers only allow this on a secure origin: `https://…`, or `http://127.0.0.1` / `http://localhost` on the same machine. Opened over plain http from another machine (for example the bare 8776 port over a LAN or VPN address), the page works as before and simply shows none of these options. To use them on a phone, put HTTPS in front of the key-only port 8776 (for example `tailscale serve --https=443 http://127.0.0.1:8776`, which also issues the certificate) and open that https address.
 
-- The **App ▸** card in the left column (on a phone, in the 個人 drawer under the calendar card) opens the panel.
+- The **App ▸** card in the left column (on a phone, in the Personal drawer under the calendar card) opens the panel.
 - **Add to home screen**: Chrome and Edge (Android, Windows, macOS, Linux) show an Install button; on iPhone and iPad use Safari's Share → Add to Home Screen. The app opens in its own window and still opens when the core is unreachable (only the page shell is cached; room data and anything sent with a key never are).
 - **Notifications**: press On, allow notifications, then Test. On iPhone this needs iOS 16.4 or later and the app opened from the home screen. You are notified when someone @-mentions you, when someone replies in a chat room (a global role's own channel always counts; bind any other room with its Notify button in the same panel), and when a room is paused by someone other than you (for example after too many agent-to-agent @-mentions in a row). A notification only says who is calling you in which room, never the message, and tapping it opens that room. One message notifies once (an @ wins over a reply); your own messages never notify.
 - Each device you turn on is listed (up to 20); remove old ones there. Devices the push service reports as gone are removed automatically.
@@ -397,14 +405,14 @@ The page is also an installable app (PWA) and can send notifications to your pho
 
 ### Personal: calendar and to-dos
 
-The "個人" (personal) card at the top left opens a large panel with two tabs.
+The "Personal" card at the top left opens a large panel with two tabs.
 
 - **Calendar**: one calendar shared by every room. Global roles see every upcoming event at the start of each turn. An event can name rooms (`room cal add 2030-01-02 "Review" --time 14:00 --room R1 --room R2`); a regular member sees only the upcoming events that name its own room, and none otherwise.
 - **To-dos** come in two layers.
   - **Notebook**: plain text the user writes freely; the page saves it shortly after typing stops. Only the user can change it; global roles can read it (`room plan notebook`, MCP `room_plan_notebook`). Once the user has stopped changing it for 30 seconds, the core posts the whole text (the first 3,000 characters if it is longer, with a pointer to the command) to the **board keeper**'s own channel and wakes it. That post is the user's draft, so it never counts as the user's words when a member applies for the lead seat.
   - **Board keeper**: which global role tidies the board, `resident` by default (switch it to `maintainer` while no resident is set up). Only the user changes it: `room plan keeper <maintainer|resident> --user`.
-  - **Board**: one card per project. A card has an id (P1, P2…), a title, a status (todo, doing, blocked, ready, done; shown as 還沒開始, 進行中, 卡住, 可以結案, 已結案), related rooms (may be empty when no room works on it yet), its position on the page, and rows. Each row has text, a status, and optionally a room, a task id and a note; what rows hold (steps, deliverables, blockers, next steps…) is up to the agent. The card records who changed it last and when. In every room a card is linked to (or the global group for cards with no room) it has a rank 1..N, unique in that group; a closed card holds no rank, the cards after it move up, and a reopened card goes last.
-  - Set or clear a card or row deadline from its status menu (`room plan set P1 --deadline 2027-01-15`, `room plan row P1 set 1 --deadline 2027-01-15T21:00`, or `--no-deadline` to clear), hover over or hold the date circle to see days left, and use 截止日顏色 to adjust the thresholds and colors shared by desktop and mobile.
+  - **Board**: one card per project. A card has an id (P1, P2…), a title, a status (todo, doing, blocked, ready, done; shown as to do, in progress, blocked, ready to close, closed), related rooms (may be empty when no room works on it yet), its position on the page, and rows. Each row has text, a status, and optionally a room, a task id and a note; what rows hold (steps, deliverables, blockers, next steps…) is up to the agent. The card records who changed it last and when. In every room a card is linked to (or the global group for cards with no room) it has a rank 1..N, unique in that group; a closed card holds no rank, the cards after it move up, and a reopened card goes last.
+  - Set or clear a card or row deadline from its status menu (`room plan set P1 --deadline 2027-01-15`, `room plan row P1 set 1 --deadline 2027-01-15T21:00`, or `--no-deadline` to clear), hover over or hold the date circle to see days left, and use Deadline colors to adjust the thresholds and colors shared by desktop and mobile.
   - The page shows the board as a canvas: drag a card and it keeps that position, click its status to open the menu, cards without a position are placed in free space. A switch shows it as columns by status instead; dragging a card to another column changes its status. Text cannot be edited on the board; change the notebook instead.
 - **Who sees what**: the user and global roles read and write the whole board. A regular member reads only the cards whose rooms include its own room (the room it is in, or a room it leads) and may edit the text, status, note, task and deadline of rows assigned to that room or left unassigned. Leads of linked rooms can also change the card deadline and switch the card between todo, doing and ready.
 - **What agents get each turn**: the board keeper gets a one-line-per-card summary (id, title, status, rooms, row count) after the messages calling it and before the room summaries; the other global role does not. A regular member (window hook, and the prompts the dispatcher builds for Codex and background Claude members) gets "projects related to this room": each card that names its room, with its title, status and the rows marked with its room. Nothing is added when there are none.
@@ -414,7 +422,7 @@ The "個人" (personal) card at the top left opens a large panel with two tabs.
 
 Global roles do not stay in any room. They see every room, and at the start of each turn they get the state of every room (lead, member status, pauses, lights, last few messages). They can move people, rename, set online or offline, rename rooms, lift a pause (`resume`), change the mutual-@ limit (`hops <room> <count|off>`), open a room with a given lead (`create <name> --owner <name>`) and `spawn`. They always speak as themselves, never as the user.
 
-The top bar always shows a button for each of the two roles. With nobody in a role it says "unassigned"; open it and press "Assign" to pick one of the conversations in the top bar. With someone in it, the button opens "View chat" (its own room), "對話" (Chat: a private chat between you and it), "Rename" and "Resign" (plus "Tool gate" for the maintainer). "Edit role" changes the role's title (defaults 維修 and 常駐; kept while nobody holds the role); "Rename" changes the holder conversation's own name. The two are separate: @title and @name both reach the holder, its posts are labelled "name (title)", and when the holder changes the title stays with the role and the conversation keeps its own name. Assigning and resigning ask for confirmation first. Assigning and editing the role work only from the page on this computer. The same can be done from the command line (`--alias` is the role title; without it the current title is used):
+The top bar always shows a button for each of the two roles. With nobody in a role it says "unassigned"; open it and press "Assign" to pick one of the conversations in the top bar. With someone in it, the button opens "View chat" (its own room), "Chat" (a private chat between you and it), "Rename" and "Resign" (plus "Tool gate" for the maintainer). "Edit role" changes the role's title (defaults maintainer and resident; kept while nobody holds the role); "Rename" changes the holder conversation's own name. The two are separate: @title and @name both reach the holder, its posts are labelled "name (title)", and when the holder changes the title stays with the role and the conversation keeps its own name. Assigning and resigning ask for confirmation first. Assigning and editing the role work only from the page on this computer. The same can be done from the command line (`--alias` is the role title; without it the current title is used):
 
 ```bash
 bin/room global <name> maintainer --alias maintainer --user   # maintainer: works on the room tool itself
@@ -448,7 +456,7 @@ When a Codex conversation holds the role:
 - Room messages only go in as a new turn (with the read-only sandbox). While it is running a turn, the dispatcher does not steer into it and waits for the turn to end (a steered message runs under that turn's sandbox, which may be writable).
 - A conversation open in the Codex desktop app is not delivered to: the desktop adapter cannot confirm that a sandbox setting it sends takes effect. Messages are kept and the room shows it as undeliverable. Open the conversation from the CLI (`codex resume <id>`) instead, or turn file editing on.
 - If the dispatcher cannot reach the core, a conversation it already found holding a restricted role still gets read-only turns (the last answer is kept in `~/.local/state/agent-rooms/edit-blocked.json`).
-- The read-only sandbox has no network, so shell `room` commands do not work. The resident's work (starting members, assigning work, moving members, changing room leads, checking quota) goes through MCP tools: `room_spawn`, `room_adopt`, `room_quota`, `room_create`, `room_host_assign`, `room_move`, `room_off`, `room_on`, `room_role`, `room_resume`, `room_hops`. They run inside the MCP server (a local process outside the sandbox) through the same steps and checks as `room spawn` and the other commands. The model can only give a room, a name, a role, the task text, a registered account name and a model; a new member works in the resident's own conversation folder, or in the repo of a tool linked to the room (`tool_id`). When something is blocked, the agent is told it is a limit of the role and that you are the one to change it. Only you can change it: click the resident role button, then "權限" (permissions), or:
+- The read-only sandbox has no network, so shell `room` commands do not work. The resident's work (starting members, assigning work, moving members, changing room leads, checking quota) goes through MCP tools: `room_spawn`, `room_adopt`, `room_quota`, `room_create`, `room_host_assign`, `room_move`, `room_off`, `room_on`, `room_role`, `room_resume`, `room_hops`. They run inside the MCP server (a local process outside the sandbox) through the same steps and checks as `room spawn` and the other commands. The model can only give a room, a name, a role, the task text, a registered account name and a model; a new member works in the resident's own conversation folder, or in the repo of a tool linked to the room (`tool_id`). When something is blocked, the agent is told it is a limit of the role and that you are the one to change it. Only you can change it: click the resident role button, then "Permissions", or:
 
 ```bash
 bin/room role-perms --user                                   # show the current settings
@@ -547,7 +555,8 @@ The command line, the dispatcher, the MCP server and the core container all read
 |---|---|
 | `ROOMS_USER_ID` | The user's id in rooms: `@<id>` reaches the user, and `--<id>` can replace `--user` on the command line; default `user`. Do not change it once set; old data uses the id from that time |
 | `ROOMS_USER_NAME` | The user's display name, used in agent rules and notices; defaults to `ROOMS_USER_ID` |
-| `ROOMS_OWNER_LABEL` | What a room's lead is called in agent rules and next to ★ (for example "lead"); default 負責人 |
+| `ROOMS_OWNER_LABEL` | What a room's lead is called in agent rules and next to ★ (for example "lead"); default "lead" (負責人 in Chinese). A label written in Chinese is used only while the language is Chinese |
+| `ROOMS_LANG` | Language of a new installation, `en` or `zh` (written by `contrib/set-language.py`). Once the core has started, the setting on the page counts instead |
 | `ROOMS_MAX_HOPS` | How many agent-to-agent @-mentions in a row pause the room until the user shows up; default 60, 0 = no limit. Per room with `room hops` |
 | `ROOMS_CLAUDE_OPEN` | When a Claude member's window is closed and someone calls it, the dispatcher runs this to open a new window on the conversation; `{script}` is the script to run, `{title}` the name. If unset, on WSL it opens a WSL tab in Windows Terminal and on macOS a Terminal.app window; elsewhere it only logs |
 | `ROOMS_WSL_DISTRO` | Which distribution that WSL tab uses; default the current one, else Ubuntu |
@@ -595,10 +604,15 @@ python3 -m unittest discover -s tests
 python3 adapters/codex_cli/test_cli.py
 python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # page interaction check, needs headless Chrome
+python3 tests/ui_check_en.py     # the English page: untranslated text, labels that do not fit, screenshots
 python3 tests/push_check.py      # real push round trip, needs full Chromium and internet
 ```
 
 Every function that depends on the operating system (it asks `paths.system()`, reads `/proc`, calls `wslpath`, `osascript`, `xdg-open`, `security` and so on) must have a test on macOS, WSL and Linux. `tests/test_platforms.py` finds those functions and fails, naming what is missing, when one lacks a test for any of the three; mark a test with `@covers("rooms.module.function", os=...)` and fake the system with `simulate(...)` from `tests/platforms.py`. Code that quietly assumes one system without any such check is not caught.
+
+### Adding or changing text
+
+Write text in Chinese in the source as usual; it is the key of the English tables (`rooms/i18n_en.json` for Python, `rooms/web/i18n_en.json` for the page). Run `python3 contrib/i18n.py wrap` to wrap new Python strings in `tr()`, then `python3 contrib/i18n.py check` to list what still needs English (the tests run the same check).
 
 ### License
 

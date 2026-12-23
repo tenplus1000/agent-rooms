@@ -8,6 +8,8 @@ import os
 import re
 import time
 
+from rooms.i18n import tr
+
 BLOCK = 256 * 1024
 READ_LIMIT = 12 * 1024 * 1024     # 這一輪很長（或夾了大圖）時最多往回讀這麼多，更早的只說「前面還有」
 CLIP = 200                        # 每一步最多幾個字
@@ -121,7 +123,7 @@ def _codex_item(item):
     if kind == "McpToolCall":
         return step("tool", main_arg(item.get("arguments")), f"{item.get('server')}.{item.get('tool')}", state)
     if kind == "FileChange":
-        return step("tool", brief("、".join(item.get("changes") or {})), "Edit", state)
+        return step("tool", brief(tr("、").join(item.get("changes") or {})), "Edit", state)
     if kind == "ImageView":
         return step("tool", brief(str(item.get("path") or "").removeprefix("file://")), "ViewImage", state)
     if kind == "ContextCompaction":
@@ -223,7 +225,7 @@ def doing(session):
     """{running, steps, skipped, partial}：這一輪的步驟（由舊到新，最近 SHOW 步）。沒有在跑就是空的，不拿上一輪的來充數。
     skipped：前面還有幾步沒給；partial：這一輪太長，更早的沒讀，連有幾步都不知道。"""
     if not session or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]{0,199}", session):
-        raise ValueError("沒有指定對話")
+        raise ValueError(tr("沒有指定對話"))
     found = record_of(session)
     if not found:
         return {"found": False, "running": False, "steps": [], "skipped": 0, "partial": False}

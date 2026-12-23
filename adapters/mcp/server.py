@@ -16,7 +16,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from rooms import paths  # noqa: E402
+from rooms import i18n, paths  # noqa: E402
+from rooms.i18n import tr  # noqa: E402
 
 paths.load_local_env()   # Codex 直接啟動這支、不經過 bin/，要自己讀 local.env 才知道使用者是誰
 from rooms import identity  # noqa: E402
@@ -157,6 +158,13 @@ ROOM_ROUTES = {
 }
 
 
+def translated(value):
+    """工具清單照目前語言：只換說明文字，名字和結構不動。"""
+    if isinstance(value, dict):
+        return {k: tr(v) if k == 'description' and isinstance(v, str) else translated(v) for k, v in value.items()}
+    return [translated(v) for v in value] if isinstance(value, list) else value
+
+
 class ToolError(Exception):
     pass
 
@@ -181,9 +189,11 @@ def http(method, path, **params):
                                  headers={'Content-Type': 'application/json'})
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
+            i18n.heard(response.headers)
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         with error:
+            i18n.heard(error.headers)
             payload = json.load(error)
     # Core errors must reach the caller verbatim, without a prefix or rewrite.
     if not payload.get('ok'):
@@ -194,26 +204,28 @@ def http(method, path, **params):
 def upload(room_id, f, actor):
     """room_say 的附件：本機檔案或直接給的文字，串流上傳進那間房的資料夾，回核心給的附件資訊。"""
     if not isinstance(f, dict):
-        raise ToolError('files 每一項要是 {"path": …} 或 {"name": …, "text": …}')
+        raise ToolError(tr('files 每一項要是 {"path": …} 或 {"name": …, "text": …}'))
     if f.get('path'):
         path = os.path.expanduser(str(f['path']))
         if not os.path.isfile(path):
-            raise ToolError(f'找不到檔案：{path}')
+            raise ToolError(tr('找不到檔案：{0}', path))
         name, size, body = f.get('name') or os.path.basename(path), os.path.getsize(path), open(path, 'rb')
     elif f.get('name') and isinstance(f.get('text'), str):
         data = f['text'].encode('utf-8')
         name, size, body = str(f['name']), len(data), data
     else:
-        raise ToolError('files 每一項要是 {"path": …} 或 {"name": …, "text": …}')
+        raise ToolError(tr('files 每一項要是 {"path": …} 或 {"name": …, "text": …}'))
     base = os.environ.get('ROOMS_URL', 'http://127.0.0.1:8775').rstrip('/')
     query = urllib.parse.urlencode({'name': name, **actor})
     req = urllib.request.Request(f'{base}/api/rooms/{urllib.parse.quote(room_id, safe="")}/upload_raw?{query}', data=body,
                                  method='POST', headers={'Content-Type': 'application/octet-stream', 'Content-Length': str(size)})
     try:
         with urllib.request.urlopen(req, timeout=max(30, size // (5 << 20))) as response:
+            i18n.heard(response.headers)
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         with error:
+            i18n.heard(error.headers)
             payload = json.load(error)
     finally:
         if hasattr(body, 'close'):
@@ -228,32 +240,32 @@ def current_room(session, given=None):
         return given
     rooms = http('GET', '/api/rooms', **{'as': session})
     if session == identity.USER:
-        raise ToolError('使用者要指定房間：--room R1')
+        raise ToolError(tr('使用者要指定房間：--room R1'))
     # 負責人看得到自己負責的那間、全域角色看得到每一間，人不一定在裡面：只認自己是成員的那間
     mine = [r for r in rooms if any(m['session'] == session for m in r['members'])]
     if not mine:
-        raise ToolError('你現在不在任何房間。先 room join <房間>')
+        raise ToolError(tr('你現在不在任何房間。先 room join <房間>'))
     return mine[0]['room_id']
 
 
 def validate(name, arguments):
     schema = BY_NAME[name]['inputSchema']
     if not isinstance(arguments, dict):
-        raise ToolError('arguments 必須是 object')
+        raise ToolError(tr('arguments 必須是 object'))
     missing = set(schema['required']) - arguments.keys()
     unknown = arguments.keys() - schema['properties'].keys()
     if missing:
-        raise ToolError('缺少參數：' + ', '.join(sorted(missing)))
+        raise ToolError(tr('缺少參數：') + ', '.join(sorted(missing)))
     if unknown:
-        raise ToolError('未知參數：' + ', '.join(sorted(unknown)))
+        raise ToolError(tr('未知參數：') + ', '.join(sorted(unknown)))
     types = {'string': str, 'integer': int, 'boolean': bool, 'array': list}
     for key, value in arguments.items():
         kind = schema['properties'][key]['type']
         if type(value) is not types[kind]:
-            raise ToolError(f'{key} 必須是 {kind}')
+            raise ToolError(tr('{0} 必須是 {1}', key, kind))
         item = (schema['properties'][key].get('items') or {}).get('type', 'string')
         if kind == 'array' and not all(type(v) is (dict if item == 'object' else str) for v in value):
-            raise ToolError(f'{key} 必須是{"物件" if item == "object" else "字串"}陣列')
+            raise ToolError(tr('{0} 必須是{1}陣列', key, tr("物件") if item == "object" else tr("字串")))
 
 
 def trusted_caller(meta):
@@ -264,7 +276,7 @@ def trusted_caller(meta):
     found = {v for v in (meta.get('threadId'), turn.get('thread_id') if isinstance(turn, dict) else None)
              if isinstance(v, str) and v.strip()}
     if len(found) > 1:
-        raise ToolError('呼叫者身分不一致（_meta 的 threadId 和 turn metadata 對不上），不執行')
+        raise ToolError(tr('呼叫者身分不一致（_meta 的 threadId 和 turn metadata 對不上），不執行'))
     return found.pop() if found else None
 
 
@@ -274,13 +286,13 @@ def caller(name, params, meta):
     trusted = trusted_caller(meta)
     if trusted:
         if given is not None and given != trusted:
-            raise ToolError(f'身分由 Codex 自動帶上（這個對話是 {trusted}），不能用別的 session 呼叫')
+            raise ToolError(tr('身分由 Codex 自動帶上（這個對話是 {0}），不能用別的 session 呼叫', trusted))
         return trusted
     if name in ADMIN:
-        raise ToolError('拿不到可信的呼叫者身分（Codex 沒在這次呼叫帶 threadId），管理類工具不執行。'
-                        '請更新 Codex，或請使用者用 room 指令做。')
+        raise ToolError(tr('拿不到可信的呼叫者身分（Codex 沒在這次呼叫帶 threadId），管理類工具不執行。'
+                        '請更新 Codex，或請使用者用 room 指令做。'))
     if not given:
-        raise ToolError('缺少參數：session')
+        raise ToolError(tr('缺少參數：session'))
     return given
 
 
@@ -303,7 +315,7 @@ def invoke(name, arguments, meta=None):
         tools = http('GET', '/api/rooms/' + urllib.parse.quote(room_id, safe='') + '/tools', **actor)
         tool = next((t for t in tools if t['id'] == params['tool_id']), None)
         if not tool or not tool.get('repo'):
-            raise ToolError(f"這間房沒有接上 {params['tool_id']}，或它沒登記 repo")
+            raise ToolError(tr("這間房沒有接上 {0}，或它沒登記 repo", params['tool_id']))
         return codemap.write(tool['id'], tool['repo'])[1]
     if name == 'room_dm':
         room_id = http('POST', '/api/dm', session=session, **actor)['room_id']
@@ -378,7 +390,7 @@ def check_account(account):
         return
     names = registered_accounts()
     if account not in names:
-        raise ToolError(f"沒有這個帳號：{account}（登記過的：{'、'.join(names) or '無'}）")
+        raise ToolError(tr("沒有這個帳號：{0}（登記過的：{1}）", account, tr('、').join(names) or tr('無')))
 
 
 def spawn_cwd(cli, actor, room_id, tool_id):
@@ -389,25 +401,25 @@ def spawn_cwd(cli, actor, room_id, tool_id):
         tools = cli.call('GET', f'/api/rooms/{urllib.parse.quote(room_id, safe="")}/tools', actor)
         found = next((t for t in tools if t.get('id') == tool_id), None)
         if not found or not found.get('repo'):
-            raise ToolError(f'這間房沒有接上 {tool_id}，或它沒登記 repo')
+            raise ToolError(tr('這間房沒有接上 {0}，或它沒登記 repo', tool_id))
         cwd = found['repo']
     else:
         cwd = (titles.codex([actor], list(dispatch.NAMES)).get(actor) or ('', ''))[1]
         if not cwd:
-            raise ToolError('查不到你這個對話的工作資料夾；用 tool_id 指定這間房接上的工具，成員就開在它的 repo')
+            raise ToolError(tr('查不到你這個對話的工作資料夾；用 tool_id 指定這間房接上的工具，成員就開在它的 repo'))
     if not os.path.isdir(cwd):
-        raise ToolError(f'工作資料夾不在這台機器上：{cwd}')
+        raise ToolError(tr('工作資料夾不在這台機器上：{0}', cwd))
     return cwd
 
 
 def _admin(cli, name, params, actor):
     if name == 'room_quota':
         from rooms import quota
-        return [quota.line(row) + (f"　在跑 {row['running']} 個：{'、'.join(row['running_names'])}" if row.get('running') else '')
+        return [quota.line(row) + (tr("　在跑 {0} 個：{1}", row['running'], tr('、').join(row['running_names'])) if row.get('running') else '')
                 for row in cli.accounts_now(force=True)]
     for key in ('name', 'role', 'text', 'target', 'room_id', 'target_session'):
         if key in params and not params[key].strip():
-            raise ToolError(f'{key} 不能是空的')
+            raise ToolError(tr('{0} 不能是空的', key))
     if name == 'room_spawn':
         check_account(params.get('account'))
         cli.spawn_allowed(actor, params['room_id'])     # 先判能不能開，再去找工作資料夾
@@ -438,9 +450,9 @@ def _admin(cli, name, params, actor):
         return cli.call('POST', room + '/resume', actor)
     if name == 'room_hops':
         if params['limit'] < 0:
-            raise ToolError('limit 不能是負的')
+            raise ToolError(tr('limit 不能是負的'))
         return cli.call('POST', room + '/hops', actor, limit=params['limit'])
-    raise ToolError('未知的管理工具：' + name)
+    raise ToolError(tr('未知的管理工具：') + name)
 
 
 def plan(name, params, actor):
@@ -492,7 +504,7 @@ class Server:
         if method == 'tools/list':
             if params.get('cursor') is not None:
                 raise ProtocolError(-32602, 'This tool list has no pagination cursor')
-            return {'tools': TOOLS}
+            return {'tools': translated(TOOLS)}
         name = params.get('name')
         if not isinstance(name, str) or name not in BY_NAME:
             raise ProtocolError(-32602, 'Unknown tool')
@@ -502,7 +514,7 @@ class Server:
         except ToolError as error:
             return tool_result(str(error), error=True)
         except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as error:
-            return tool_result('房間 HTTP 呼叫失敗：' + str(error), error=True)
+            return tool_result(tr('房間 HTTP 呼叫失敗：') + str(error), error=True)
 
     def handle(self, message):
         request_id = message.get('id') if isinstance(message, dict) else None
@@ -527,6 +539,7 @@ class Server:
 def main():
     sys.stdin.reconfigure(encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8')
+    i18n.follow(os.environ.get('ROOMS_URL', 'http://127.0.0.1:8775'))
     server = Server()
     for line in sys.stdin:
         try:

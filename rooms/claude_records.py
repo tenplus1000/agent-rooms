@@ -23,6 +23,8 @@ import os
 import re
 import time
 
+from rooms.i18n import tr
+
 STRIP_PREFIXES = (b'{"type":"session-owner"', b'{"type":"bridge-session"')
 IDLE = 10                  # 紀錄檔這麼久沒寫入、也沒有程式開著這個對話，才動它（使用者關掉換帳號重開大多在 30 秒內）
 KEEP = 7 * 86400           # 拿掉的行留多久
@@ -333,7 +335,7 @@ def prepare(path, home, homes=None, log=print):
     if acct and switch_enabled(homes or [home]):
         result["changed"], result["skipped"] = rewrite(path, info, acct)
         if result["skipped"]:
-            log("帳號紀錄長度對不上、沒改", os.path.basename(path), "位置", result["skipped"])
+            log(tr("帳號紀錄長度對不上、沒改"), os.path.basename(path), tr("位置"), result["skipped"])
         if not same:
             n = strip_rc(path)
             if mark is not None and os.path.basename(path) in _load(SWITCH_FILE, {}):
@@ -341,7 +343,7 @@ def prepare(path, home, homes=None, log=print):
                 marks[os.path.basename(path)]["offset"] = 0       # RC 紀錄都拿掉了：之後寫的全是這個帳號的
                 _save(SWITCH_FILE, marks)
             if n:
-                log("換帳號：拿掉紀錄裡的 RC 連線與開關紀錄", os.path.basename(path), n, "行")
+                log(tr("換帳號：拿掉紀錄裡的 RC 連線與開關紀錄"), os.path.basename(path), n, tr("行"))
             forget_links(info.get("bridges") or (), home, log=log, name=os.path.basename(path))
     return result
 
@@ -492,7 +494,7 @@ def forget_links(bridges, home, log=print, name=""):
             json.dump(data, fh, ensure_ascii=False, indent=2)
         os.chmod(tmp, os.stat(conf).st_mode & 0o777)
         os.replace(tmp, conf)
-        log("換帳號：拿掉設定裡這段對話的舊 RC 連線", name, conf,
+        log(tr("換帳號：拿掉設定裡這段對話的舊 RC 連線"), name, conf,
             sorted({str(x).split()[0] for x in gone} | (dropped & set(held))))
 
 
@@ -551,7 +553,7 @@ def repair_pending(is_open, find, log=print):
             continue
         put, drop = repair(path)
         got += 1
-        log("放回帳號紀錄", os.path.basename(path), put, "行", f"、拿掉空白 RC 連線 {drop} 行" if drop else "")
+        log(tr("放回帳號紀錄"), os.path.basename(path), put, tr("行"), tr("、拿掉空白 RC 連線 {0} 行", drop) if drop else "")
     return got
 
 
@@ -635,7 +637,7 @@ def strip_all(homes, is_open, log=print, now=None):
             continue
         if n:
             got[path] = n
-            log("拿掉帳號擁有者紀錄", os.path.basename(path), n, "行")
+            log(tr("拿掉帳號擁有者紀錄"), os.path.basename(path), n, tr("行"))
             st = os.stat(path)
         done[path] = [st.st_size, st.st_mtime_ns]
     _save("owner-strip-seen.json", done)
@@ -718,12 +720,12 @@ def watch(homes, now=None):
 
 
 def describe(changes):
-    lines = ["（房間自動偵測 Claude Code 的變動，不是維修打的字）"]
+    lines = [tr("（房間自動偵測 Claude Code 的變動，不是維修打的字）")]
     for kind, what, version, when, name in changes:
-        extra = "".join([f"，版本 {version}" if version and kind != "version" else "", f"，{when[:16]}" if when else ""])
-        lines.append(f"- {LABELS.get(kind, kind)}：{what}{extra}（紀錄檔 {name}）")
+        extra = "".join([tr("，版本 {0}", version) if version and kind != "version" else "", tr("，{0}", when[:16]) if when else ""])
+        lines.append(tr("- {0}：{1}{2}（紀錄檔 {3}）", tr(LABELS.get(kind, kind)), what, extra, name))
     if any(k == "removed_tool" for k, *_ in changes):
-        lines.append("工具被拿掉時，先查 code.claude.com 的文件有沒有關掉的方法（例如 web-fetch 子代理用 permissions.deny 的 Agent(web-fetch) 關）。")
+        lines.append(tr("工具被拿掉時，先查 code.claude.com 的文件有沒有關掉的方法（例如 web-fetch 子代理用 permissions.deny 的 Agent(web-fetch) 關）。"))
     return "\n".join(lines)
 
 
@@ -779,11 +781,11 @@ def clear_codex_creators(homes, log=print):
                     con.executemany("UPDATE threads SET creator_user_id = NULL, creator_account_id = NULL WHERE id = ?",
                                     [(r[0],) for r in rows])
                 total += len(rows)
-                log("清掉 Codex 對話的建立者帳號", db, len(rows), "筆")
+                log(tr("清掉 Codex 對話的建立者帳號"), db, len(rows), tr("筆"))
             finally:
                 con.close()
         except sqlite3.Error as error:
-            log("清 Codex 建立者帳號失敗", db, error)
+            log(tr("清 Codex 建立者帳號失敗"), db, error)
     return total
 
 
@@ -886,6 +888,6 @@ def strip_codex_meta(homes, log=print, now=None):
             except OSError:
                 pass
     if changed:
-        log("拿掉 Codex 對話檔的帳號欄位", changed, "個檔")
+        log(tr("拿掉 Codex 對話檔的帳號欄位"), changed, tr("個檔"))
     _save("codex-meta-seen.json", seen)
     return changed

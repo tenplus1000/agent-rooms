@@ -19,7 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from rooms import sigauth
+from rooms import i18n, sigauth
+from rooms.i18n import tr
 from rooms.core import USER, Core, RoomError
 
 # 遠端的人代表自己時才能用的入口：session 參數必須是它自己（使用者例外）
@@ -31,8 +32,8 @@ def _log_rejected(path, token):
     import re
     import sys
     m = re.match(r"([A-Za-z][A-Za-z0-9_-]{0,15}):", token or "")
-    shape = "沒帶" if not token else (f"代號「{m.group(1)}:」開頭" if m else "一般字串")
-    print(f"遠端鑰匙不對：{path}，長度 {len(token or '')}，{shape}", file=sys.stderr, flush=True)
+    shape = tr("沒帶") if not token else (tr("代號「{0}:」開頭", m.group(1)) if m else tr("一般字串"))
+    print(tr("遠端鑰匙不對：{0}，長度 {1}，{2}", path, len(token or ''), shape), file=sys.stderr, flush=True)
 
 
 NONCES = sigauth.NonceCache()
@@ -54,13 +55,13 @@ ICONS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/favicon.ico": ("fav
          "/badge-96.png": ("badge-96.png", "image/png")}
 
 
-def web_build():
+def web_build(lang="zh"):
     """畫面檔（網頁、sw.js、manifest、圖示）的內容雜湊。送 sw.js 時換進 __BUILD__：畫面一改，sw.js 的位元組就變，
     瀏覽器才認得有新版，已開著的 App 才能提示「有新版本」。"""
     h = hashlib.sha256()
     for path in sorted({INDEX_HTML, *(INDEX_HTML.parent / n for n, _ in ICONS.values())}):
         if path.exists():
-            h.update(path.name.encode() + b"\0" + path.read_bytes())
+            h.update(path.name.encode() + b"\0" + i18n.page(path, lang))
     return h.hexdigest()[:12]
 
 TASK_ACTIONS = {
@@ -102,6 +103,7 @@ def make_handler(core, remote=False):
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.send_header("Cache-Control", "private, no-cache" if conditional else "no-cache")
+            self.send_header(i18n.HEADER, core.language())
             if status != 304:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
@@ -122,13 +124,13 @@ def make_handler(core, remote=False):
                 actor = query.get("as", "")
                 if remote:
                     if self.headers.get("X-Rooms-Signature"):
-                        raise RoomError("串流上傳不收簽章：簽章須先驗證完整原始本文。使用者請用 Bearer 鑰匙，遠端成員請用 /upload", 403)
-                    actor = self._bearer_actor(path, self._bearer_token(), "串流上傳要帶使用者的 Bearer 鑰匙")
+                        raise RoomError(tr("串流上傳不收簽章：簽章須先驗證完整原始本文。使用者請用 Bearer 鑰匙，遠端成員請用 /upload"), 403)
+                    actor = self._bearer_actor(path, self._bearer_token(), tr("串流上傳要帶使用者的 Bearer 鑰匙"))
                     if actor != USER:
-                        raise RoomError("遠端成員請用 /upload（base64，上限 25 MB，限檔案類型）", 403)
+                        raise RoomError(tr("遠端成員請用 /upload（base64，上限 25 MB，限檔案類型）"), 403)
                 lengths = self.headers.get_all("Content-Length", [])
                 if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
-                    raise RoomError("串流上傳要帶有效的 Content-Length")
+                    raise RoomError(tr("串流上傳要帶有效的 Content-Length"))
                 return core.save_file_stream(actor, room_id, query.get("name", ""), self.rfile, int(lengths[0]))
             except (RoomError, ValueError, OSError):
                 self.close_connection = True          # 本文可能沒讀完，這條連線不能再用
@@ -137,9 +139,9 @@ def make_handler(core, remote=False):
         def _send_events(self, path):
             token = self._bearer_token() if remote else None
             if remote:
-                self._bearer_actor(path, token, "事件串流要帶 Bearer 鑰匙")
+                self._bearer_actor(path, token, tr("事件串流要帶 Bearer 鑰匙"))
             if not event_slots.acquire(blocking=False):
-                raise RoomError("事件串流連線已滿，請稍後重試", 503)
+                raise RoomError(tr("事件串流連線已滿，請稍後重試"), 503)
             self.close_connection = True
             try:
                 self.send_response(200)
@@ -234,7 +236,7 @@ def make_handler(core, remote=False):
             except RoomError as error:
                 self._send(error.status, {"ok": False, "error": str(error)})
             except (ValueError, KeyError) as error:
-                self._send(400, {"ok": False, "error": f"參數不對：{error}"})
+                self._send(400, {"ok": False, "error": tr("參數不對：{0}", error)})
 
         def _bearer_token(self):
             header = self.headers.get("Authorization", "")
@@ -253,15 +255,15 @@ def make_handler(core, remote=False):
                     actor = sigauth.verify(self.headers, self.command, self.path, getattr(self, "_raw", b""),
                                            core.pubkeys_for, NONCES)
                 except SigError as error:
-                    print(f"遠端簽章不對：{path}，{error}", file=sys.stderr, flush=True)
-                    raise RoomError("簽章不對", 401)
+                    print(tr("遠端簽章不對：{0}，{1}", path, error), file=sys.stderr, flush=True)
+                    raise RoomError(tr("簽章不對"), 401)
             else:
                 actor = self._bearer_actor(path, self._bearer_token(),
-                                           "要鑰匙：Authorization: Bearer <鑰匙>，或簽章標頭（見 rooms/sigauth.py）")
+                                           tr("要鑰匙：Authorization: Bearer <鑰匙>，或簽章標頭（見 rooms/sigauth.py）"))
             if path.startswith(LOCAL_ONLY):
-                raise RoomError("這個只能在本機做", 403)
+                raise RoomError(tr("這個只能在本機做"), 403)
             if path.startswith(SELF_ONLY) and actor != USER and args.get("session", actor) != actor:
-                raise RoomError("只能用你自己的身分", 403)
+                raise RoomError(tr("只能用你自己的身分"), 403)
             args["as"] = actor
             return actor
 
@@ -283,14 +285,14 @@ def make_handler(core, remote=False):
                 return core.push_unsubscribe(actor, str(a.get("endpoint") or ""), str(a.get("id") or ""))
             if method == "POST" and path == "/api/push/test":
                 return core.push_test(actor)
-            raise RoomError(f"沒有這個入口：{method} {path}", 404)
+            raise RoomError(tr("沒有這個入口：{0} {1}", method, path), 404)
 
         def _plan(self, method, path, a, actor):
             """待辦：記事本、看板管理者、看板的卡與列。只傳有帶來的欄位，沒帶的就是不改。"""
             given = lambda *keys: {k: a[k] for k in keys if k in a}
             if "priority" in a:
-                raise RoomError("優先序改成房內排名了：卡用 rank（排第幾，1 最優先）＋rank_room（哪間房；卡只在一組時可省），"
-                                "列沒有優先序（列的順序就是順序）")
+                raise RoomError(tr("優先序改成房內排名了：卡用 rank（排第幾，1 最優先）＋rank_room（哪間房；卡只在一組時可省），"
+                                "列沒有優先序（列的順序就是順序）"))
             if path == "/api/plan":
                 if method == "POST":
                     return core.plan_add(actor, a.get("title", ""), a.get("rooms") or (), a.get("status") or "todo",
@@ -319,19 +321,20 @@ def make_handler(core, remote=False):
                     return core.plan_row_remove(actor, card, row)
                 if sub == "rows":
                     return core.plan_row_set(actor, card, row, given("text", "status", "room", "task", "note", "deadline"))
-            raise RoomError(f"沒有這個入口：{method} {path}", 404)
+            raise RoomError(tr("沒有這個入口：{0} {1}", method, path), 404)
 
         def _route(self, method, path, a, actor):
             if method == "GET" and path in ICONS:
                 name, kind = ICONS[path]
                 icon = INDEX_HTML.parent / name
                 if icon.exists():
+                    lang = core.language()
                     if name == "sw.js":
-                        return icon.read_bytes().replace(b"__BUILD__", web_build().encode()), kind
-                    return icon.read_bytes(), kind
+                        return i18n.page(icon, lang).replace(b"__BUILD__", web_build(lang).encode()), kind
+                    return i18n.page(icon, lang), kind
             if method == "GET" and path in ("/", "/index.html"):
                 if INDEX_HTML.exists():
-                    return INDEX_HTML.read_bytes(), "text/html; charset=utf-8"
+                    return i18n.page(INDEX_HTML, core.language()), "text/html; charset=utf-8"
                 return b"agent-rooms core", "text/plain; charset=utf-8"
             if method == "POST" and path == "/api/shelve_hint":
                 if a.get("keep"):
@@ -344,6 +347,10 @@ def make_handler(core, remote=False):
                 if method == "POST":
                     return core.set_context_settings(actor, a.get("settings"))
                 return core.context_settings()
+            if path == "/api/settings/language":
+                if method == "POST":
+                    return core.set_language(actor, a.get("language"))
+                return core.language()
             if method == "POST" and path == "/api/rewind":
                 return core.rewind(actor, a["session"], a["room_id"], a.get("seq", 0))
             if path.startswith("/api/push"):
@@ -448,13 +455,13 @@ def make_handler(core, remote=False):
             if path.startswith("/api/vault"):
                 # 保管區只有本機讀得到（使用者、本機的 agent）；遠端的 agent 只能放自己的東西
                 if remote:
-                    raise RoomError("保管區只能在本機讀", 403)
+                    raise RoomError(tr("保管區只能在本機讀"), 403)
                 if path == "/api/vault":
                     return core.vault_list(actor, a.get("session", ""))
                 from urllib.parse import unquote
                 parts = unquote(path[len("/api/vault/"):]).split("/", 1)     # 檔名可以帶資料夾
                 if len(parts) != 2:
-                    raise RoomError("用 /api/vault/<session>/<檔名>", 404)
+                    raise RoomError(tr("用 /api/vault/<session>/<檔名>"), 404)
                 return core.vault_read(actor, parts[0], parts[1], a.get("version", "")), "application/octet-stream"
             if method == "POST" and path == "/api/files/delete":
                 return core.delete_file(actor, a.get("rel", ""))
@@ -463,12 +470,12 @@ def make_handler(core, remote=False):
                 return core.read_file(actor, unquote(path[len("/api/files/"):]))
             if method == "POST" and path == "/api/tools/ticket":
                 if not remote or self.headers.get("X-Rooms-Signature"):
-                    raise RoomError("請用遠端入口和使用者的 Bearer 鑰匙", 403)
+                    raise RoomError(tr("請用遠端入口和使用者的 Bearer 鑰匙"), 403)
                 # 用瀏覽器帶的 Origin 分 http／https 入口：tcp 轉發不加任何標頭，Origin 兩邊都有。
                 return core.tool_ticket(self._bearer_token(), str(a.get("id", "")), self.headers.get("Origin", ""))
             if method == "POST" and path == "/api/tools/access":
                 if remote or self.headers.get("X-Rooms-Proxy") != "1":
-                    raise RoomError("只限本機工具轉送程式", 403)
+                    raise RoomError(tr("只限本機工具轉送程式"), 403)
                 return core.tool_access(str(a["kind"]), str(a["token"]), str(a["id"]), int(a["port"]),
                                         int(a["entry"]))
             if path == "/api/tools":
@@ -554,7 +561,7 @@ def make_handler(core, remote=False):
             m = re.fullmatch(r"/api/tasks/(T\d+)/(\w+)", path)
             if m and method == "POST" and m.group(2) in TASK_ACTIONS:
                 return TASK_ACTIONS[m.group(2)](core, actor, m.group(1), a)
-            raise RoomError(f"沒有這個入口：{method} {path}", 404)
+            raise RoomError(tr("沒有這個入口：{0} {1}", method, path), 404)
 
         def do_GET(self):
             self._dispatch("GET")

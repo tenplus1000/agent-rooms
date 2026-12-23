@@ -18,8 +18,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME, local_time
-from rooms import perms
+from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
+from rooms import i18n, perms
+from rooms.i18n import tr
 
 SPAWN_WARN = int(os.environ.get("ROOMS_SPAWN_WARN", "2") or 2)   # 同帳號已經有幾個在跑就提醒（不擋）
 TOOL_KINDS = {"dashboard": "儀表板", "database": "資料庫與檢視介面", "assistant": "助手工具"}
@@ -48,13 +49,15 @@ def call(method, path, actor=None, **params):
                                  headers={"Content-Type": "application/json", "X-Rooms-Via": "cli"})
     try:
         with urllib.request.urlopen(req, timeout=70) as resp:
+            i18n.heard(resp.headers)
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
+        i18n.heard(error.headers)
         payload = json.loads(error.read().decode("utf-8"))
     except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
-        raise CoreDown(f"連不上房間核心 {BASE}：{getattr(error, 'reason', error)}")
+        raise CoreDown(tr("連不上房間核心 {0}：{1}", BASE, getattr(error, 'reason', error)))
     if not payload.get("ok"):
-        sys.exit(f"錯誤：{payload.get('error')}")
+        sys.exit(tr("錯誤：{0}", payload.get('error')))
     return payload["result"]
 
 
@@ -77,9 +80,9 @@ def upload_file(room, actor, path):
                     return call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
                                 data=base64.b64encode(again.read()).decode())
         except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
-            raise CoreDown(f"連不上房間核心 {BASE}：{getattr(error, 'reason', error)}")
+            raise CoreDown(tr("連不上房間核心 {0}：{1}", BASE, getattr(error, 'reason', error)))
     if not payload.get("ok"):
-        sys.exit(f"錯誤：{payload.get('error')}")
+        sys.exit(tr("錯誤：{0}", payload.get('error')))
     return payload["result"]
 
 
@@ -88,11 +91,11 @@ def current_room(actor, given=None):
         return given
     rooms = call("GET", "/api/rooms", actor)
     if actor == USER:
-        sys.exit("使用者要指定房間：--room R1")
+        sys.exit(tr("使用者要指定房間：--room R1"))
     # 維修看得到每一間、負責人看得到自己負責的那間，但人不一定在裡面：只認自己是成員的那間
     mine = [r for r in rooms if any(m["session"] == actor for m in r["members"])]
     if not mine:
-        sys.exit("你現在不在任何房間：先 room join <房間>，或用 --room R1 指定")
+        sys.exit(tr("你現在不在任何房間：先 room join <房間>，或用 --room R1 指定"))
     return mine[0]["room_id"]
 
 
@@ -126,12 +129,12 @@ def stdin_text(a):
     if not wants:
         return
     if len(wants) > 1:
-        sys.exit("一次只能有一個參數用 - 從標準輸入讀：" + "、".join(wants))
+        sys.exit(tr("一次只能有一個參數用 - 從標準輸入讀：") + tr("、").join(wants))
     if sys.stdin is None or sys.stdin.isatty():
-        sys.exit(f"{wants[0]} 寫了 -，但沒有從標準輸入給內容（例如接 <<'EOF' … EOF）")
+        sys.exit(tr("{0} 寫了 -，但沒有從標準輸入給內容（例如接 <<'EOF' … EOF）", wants[0]))
     text = sys.stdin.read().rstrip("\n")
     if not text.strip():
-        sys.exit(f"{wants[0]} 寫了 -，但標準輸入是空的，沒有送出")
+        sys.exit(tr("{0} 寫了 -，但標準輸入是空的，沒有送出", wants[0]))
     setattr(a, wants[0], text)
 
 
@@ -139,7 +142,7 @@ FYI_NOTE = "〔你沒被點名：這則是給別人的，房間判斷跟你的�
 
 
 # 每一則私訊都帶：Claude 有四個入口、Codex 有兩種送法，跟著訊息走才不會有哪個入口漏了規則
-DM_NOTE = (f"〔{USER_NAME} 在跟你一對一對話，等於直接在你的視窗打字。照常在這裡回答就好，這一輪最後的回答會整段原文出現在他的對話框；"
+DM_NOTE = ("〔{0} 在跟你一對一對話，等於直接在你的視窗打字。照常在這裡回答就好，這一輪最後的回答會整段原文出現在他的對話框；"
            "不用 room say，內容也不要貼到房間〕")
 
 
@@ -160,10 +163,10 @@ def scope_line(overview, session, room, codex=False):
     """規則最後一句：能在哪幾間講話、看紀錄（核心照 _can_see 把關）。負責的房不是所在的那間時，把房號寫出來。"""
     led = next((r for r in (overview or {}).get("rooms") or () if r.get("owner") == session and r["room_id"] != room["room_id"]), None)
     if not led:
-        return "- 你在這間房發言、看紀錄，只處理這間房的事；別的房間你看不到，也不要去找。"
-    how = (f"`room_say`、`room_read` 這些工具帶 room_id=\"{led['room_id']}\"" if codex else f"`say`、`read` 這些指令加 `--room {led['room_id']}`")
-    return (f"- 你現在人在 {room['name']}（{room['room_id']}），同時是 {led['name']}（{led['room_id']}）的{OWNER_LABEL}：兩間都能發言、看紀錄。"
-            f"不指定就是你所在的這間；要回 {led['room_id']} 的人，{how}。只處理這兩間的事；其他房間你看不到，也不要去找。")
+        return tr("- 你在這間房發言、看紀錄，只處理這間房的事；別的房間你看不到，也不要去找。")
+    how = (tr("`room_say`、`room_read` 這些工具帶 room_id=\"{0}\"", led['room_id']) if codex else tr("`say`、`read` 這些指令加 `--room {0}`", led['room_id']))
+    return (tr("- 你現在人在 {0}（{1}），同時是 {2}（{3}）的{4}：兩間都能發言、看紀錄。"
+            "不指定就是你所在的這間；要回 {5} 的人，{6}。只處理這兩間的事；其他房間你看不到，也不要去找。", room['name'], room['room_id'], led['name'], led['room_id'], owner_label(), led['room_id'], how))
 
 
 def line_for(event, room_name, me=None, here=None, codex=False):
@@ -172,71 +175,71 @@ def line_for(event, room_name, me=None, here=None, codex=False):
     here：收的人現在所在的房。別間叫他的（他負責的那間），標明要指定房號才回得到那裡；不指定會說進他所在的房。"""
     if isinstance(room_name, dict):
         room_name = room_name.get(event["room_id"], event["room_id"])
-    head = f"【房間 {room_name}（{event['room_id']}）｜來自 {event['from_name']}】"
+    head = tr("【房間 {0}（{1}）｜來自 {2}】", room_name, event['room_id'], event['from_name'])
     kind = event["type"]
     if kind == "post" and event.get("dm"):
-        head = f"【使用者私訊｜來自 {event['from_name']}】{DM_NOTE}\n"
+        head = tr("【使用者私訊｜來自 {0}】{1}\n", event['from_name'], tr(DM_NOTE, USER_NAME))
     elif here and event["room_id"] != here and me in (event.get("wake") or ()):
-        head += f"〔不是你現在所在的房，回這間要{'帶 room_id=' + event['room_id'] if codex else '加 --room ' + event['room_id']}〕"
+        head += tr("〔不是你現在所在的房，回這間要{0}〕", tr('帶 room_id=') + event['room_id'] if codex else tr('加 --room ') + event['room_id'])
     if kind == "notice":
         return head + event["text"]
     if kind == "backlog":
-        return head + (f"在這之前還有 {event['count']} 則較早的紀錄沒有放進來（都看得到）："
-                       f"要看用 read --since {event['since']}（Codex 用 room_read，since={event['since']}）")
+        return head + (tr("在這之前還有 {0} 則較早的紀錄沒有放進來（都看得到）："
+                       "要看用 read --since {1}（Codex 用 room_read，since={2}）", event['count'], event['since'], event['since']))
     if kind == "post":
         if me and me in (event.get("fyi") or ()):
-            head += FYI_NOTE
-        return head + event["text"] + "".join(f"\n〔附件〕{f.get('name')}：{file_path(f['rel'])}" for f in event.get("files") or [])
+            head += tr(FYI_NOTE)
+        return head + event["text"] + "".join(tr("\n〔附件〕{0}：{1}", f.get('name'), file_path(f['rel'])) for f in event.get("files") or [])
     if kind == "task":
-        note = f"：{event['note']}" if event.get("note") else ""
-        return head + f"任務 {event['task_id']} {event['action']}（{event['status']}）{event['objective']}{note}"
+        note = tr("：{0}", event['note']) if event.get("note") else ""
+        return head + tr("任務 {0} {1}（{2}）{3}{4}", event['task_id'], event['action'], event['status'], event['objective'], note)
     if kind == "join":
-        return head + "進了房間"
+        return head + tr("進了房間")
     if kind == "leave":
-        return head + "離開房間"
+        return head + tr("離開房間")
     if kind == "whiteboard" and event.get("neighbor"):
-        return head + f"改了隔壁 {event['neighbor_name']}（{event['neighbor']}）的白板（room board 會一起列出）"
+        return head + tr("改了隔壁 {0}（{1}）的白板（room board 會一起列出）", event['neighbor_name'], event['neighbor'])
     if kind == "whiteboard":
-        return head + "改了白板（room board 看內容）"
+        return head + tr("改了白板（room board 看內容）")
     if kind == "linked":
-        return head + f"把這間跟 {event['other_name']}（{event['other']}）接上了：兩邊看得到對方的白板，各自只改自己的"
+        return head + tr("把這間跟 {0}（{1}）接上了：兩邊看得到對方的白板，各自只改自己的", event['other_name'], event['other'])
     if kind == "tool_linked":
-        return head + f"把本機工具 {event['tool_name']}（{event['tool']}，{event.get('url', '')}）接到這間房（room tools 看細節）"
+        return head + tr("把本機工具 {0}（{1}，{2}）接到這間房（room tools 看細節）", event['tool_name'], event['tool'], event.get('url', ''))
     if kind == "tool_unlinked":
-        return head + f"把本機工具 {event['tool_name']}（{event['tool']}）從這間房拿掉了"
+        return head + tr("把本機工具 {0}（{1}）從這間房拿掉了", event['tool_name'], event['tool'])
     if kind == "unlinked":
-        return head + f"把這間跟 {event['other_name']}（{event['other']}）拉開了，不再共用白板"
+        return head + tr("把這間跟 {0}（{1}）拉開了，不再共用白板", event['other_name'], event['other'])
     if kind == "delivery":
-        label = "沒回應" if event.get("action") == "no_reply" else "送不到"
+        label = tr("沒回應") if event.get("action") == "no_reply" else tr("送不到")
         return head + f"〔{label} {event['from_name']}〕{event['detail']}"
     if kind == "off":
-        why = f"：{event['reason']}" if event.get("reason") else ""
-        return head + f"下線了（{event['by_name']} 標的{why}），不會被叫醒，訊息留著"
+        why = tr("：{0}", event['reason']) if event.get("reason") else ""
+        return head + tr("下線了（{0} 標的{1}），不會被叫醒，訊息留著", event['by_name'], why)
     if kind == "on":
-        return head + "回到線上"
+        return head + tr("回到線上")
     if kind == "hidden":
-        return head + "把這間房從圖上收起來了（只是不畫，照常運作）"
+        return head + tr("把這間房從圖上收起來了（只是不畫，照常運作）")
     if kind == "shown":
-        return head + "把這間房顯示回圖上"
+        return head + tr("把這間房顯示回圖上")
     if kind == "resumed":
-        return head + "啟用了這間房（暫停時找人的訊息會補送）"
+        return head + tr("啟用了這間房（暫停時找人的訊息會補送）")
     if kind == "owner":
-        line = head + f"把{OWNER_LABEL}從 {event.get('before_name', '?')} 換成 {event['owner_name']}"
+        line = head + tr("把{0}從 {1} 換成 {2}", owner_label(), event.get('before_name', '?'), event['owner_name'])
         q = event.get("quote")
         if q:
-            where = {"conversation": "對話紀錄", "uploaded": "對方上傳的紀錄，未經本機驗證"}.get(q["source"], f"房間 {q['source']}")
-            line += f"（憑 {USER_NAME} {local_time(q['at'])} 的原話〔{where}〕，判官 {q['prob']}）"
+            where = {"conversation": tr("對話紀錄"), "uploaded": tr("對方上傳的紀錄，未經本機驗證")}.get(q["source"], tr("房間 {0}", q['source']))
+            line += tr("（憑 {0} {1} 的原話〔{2}〕，判官 {3}）", USER_NAME, local_time(q['at']), where, q['prob'])
         if event.get("released"):
-            line += f"；{event['owner_name']} 原本負責的 {'、'.join(event['released'])} 交還 {USER_NAME}"
+            line += tr("；{0} 原本負責的 {1} 交還 {2}", event['owner_name'], tr('、').join(event['released']), USER_NAME)
         return line
     if kind in ("paused", "released"):
         return head + event["text"]
     if kind == "room_created":
-        return head + f"開了這間房：{event['name']}"
+        return head + tr("開了這間房：{0}", event['name'])
     if kind == "room_renamed":
-        return head + f"把房名改成：{event['name']}"
+        return head + tr("把房名改成：{0}", event['name'])
     if kind == "gate":
-        return head + f"把授權判官從「{GATE_LABEL.get(event.get('before'), '?')}」切到「{GATE_LABEL.get(event['mode'], event['mode'])}」"
+        return head + tr("把授權判官從「{0}」切到「{1}」", tr(GATE_LABEL.get(event.get('before'), '?')), tr(GATE_LABEL.get(event['mode'], event['mode'])))
     return head + json.dumps(event, ensure_ascii=False)
 
 
@@ -244,7 +247,7 @@ GATE_LABEL = {"off": "關", "observe": "觀察", "enforce": "開"}
 
 
 def perms_line(kind, got):
-    return f"{kind}：" + "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in got.items())
+    return tr("{0}：", kind) + tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in got.items())
 
 
 def kind_of(session):
@@ -322,12 +325,12 @@ CODEX_GLOBAL_RULES = """- 你是全域角色「{title}」：每間房都看得�
 
 def codex_global_rules(kind, title, held):
     """Codex 全域角色的補充規則；held 是這個職位的權限（None＝不受限）。"""
-    text = CODEX_GLOBAL_RULES.format(title=title, user=USER_NAME, owner_label=OWNER_LABEL)
+    text = tr(CODEX_GLOBAL_RULES).format(title=title, user=USER_NAME, owner_label=owner_label())
     if held:
-        text += ("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：" +
-                 "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in held.items()) + "。")
+        text += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
+                 tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) + tr("。"))
         if not held.get("edit"):
-            text += "房間送進來的每一輪都是唯讀沙盒：要改的檔交給該房的成員，不要找別的路繞過。"
+            text += tr("房間送進來的每一輪都是唯讀沙盒：要改的檔交給該房的成員，不要找別的路繞過。")
     return text
 
 
@@ -369,7 +372,7 @@ def record_turn(payload, event_name, session):
         kind = "agent"
     elif event_name == "UserPromptSubmit":
         text, kind = str(payload.get("prompt", "")), "user"
-        if "<task-notification>" in text[:200] or text.startswith(REOPEN_MARK) \
+        if "<task-notification>" in text[:200] or text.startswith(REOPEN_MARKS) \
                 or text.lstrip().startswith("<cross-session-message"):
             return                # 房間叫醒、背景通知、別的 agent 轉來的話，都不是使用者開口（原話查核也靠這份紀錄）
     else:
@@ -431,7 +434,7 @@ def hook():
             return
         # 房間叫醒那一輪也會觸發 UserPromptSubmit（task-notification），那不是使用者開口
         head = str(payload.get("prompt", ""))[:200]
-        user_typed = full and "<task-notification>" not in head and not head.startswith(REOPEN_MARK)
+        user_typed = full and "<task-notification>" not in head and not head.startswith(REOPEN_MARKS)
         if user_typed:
             _quick("POST", "/api/user_here", {"session": session})   #使用者在場：互相 @ 的計數歸零
         if user_typed and me and me.get("off"):
@@ -459,7 +462,7 @@ def hook():
                     scope_line=scope_line(overview, session, room, me["kind"] == "codex"))
         parts = []
         if full:
-            parts.append((CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL))
+            parts.append(tr(CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=owner_label()))
         if full and calendar_text(overview, room["room_id"]):
             parts.append(calendar_text(overview, room["room_id"]))
         if full and tools_text(overview, [room["room_id"]]):
@@ -468,7 +471,7 @@ def hook():
         if projects:
             parts.append(projects)
         if lines:
-            parts.append("房間的新訊息：\n" + "\n".join(lines))
+            parts.append(tr("房間的新訊息：\n") + "\n".join(lines))
         if not parts or (not full and not lines):
             return
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
@@ -501,7 +504,7 @@ def answer_dm(payload, session, ended):
         except Exception as error:
             wait_log(session, "dm_error", repr(error)[:300])
             return None
-    wait_log(session, "dm_lost", "核心一直連不上，私訊的回答沒貼成")
+    wait_log(session, "dm_lost", tr("核心一直連不上，私訊的回答沒貼成"))
 
 
 def pre_tool(payload, session):
@@ -515,7 +518,7 @@ def pre_tool(payload, session):
     why = perms.tool_verdict(tool, given, got.get("perms"), session)
     if not why:
         return
-    reason = f"擋下：{why}。" + perms.refusal(got.get("title") or got.get("kind"), "edit", got.get("kind"))
+    reason = tr("擋下：{0}。", why) + perms.refusal(got.get("title") or got.get("kind"), "edit", got.get("kind"))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}, ensure_ascii=False), flush=True)
 
@@ -524,7 +527,7 @@ def require_perm(actor, perm):
     """開成員之前先問核心：職位不允許就不開出對話（核心登記時也會擋，這裡是免得先開出一個沒人管的對話）。"""
     got = call("GET", "/api/perms", session=actor)
     if got.get("perms") is not None and not got["perms"].get(perm):
-        sys.exit("錯誤：" + perms.refusal(got.get("title") or got["kind"], perm, got["kind"]))
+        sys.exit(tr("錯誤：") + perms.refusal(got.get("title") or got["kind"], perm, got["kind"]))
 
 
 def auto_register(session, payload):
@@ -568,7 +571,7 @@ def maintainer_line(overview):
     """一般規則裡「工具壞了找誰」那一句；沒有維修就不寫。"""
     for sid, g in ((overview or {}).get("globals") or {}).items():
         if g["kind"] == "maintainer":
-            return f"- 房間工具本身壞了或要改（叫不醒、送不到、要新功能），寫「@{call_of(sid, g, overview)}」找維修，不要自己改房間工具的程式。\n"
+            return tr("- 房間工具本身壞了或要改（叫不醒、送不到、要新功能），寫「@{0}」找維修，不要自己改房間工具的程式。\n", call_of(sid, g, overview))
     return ""
 
 
@@ -596,17 +599,17 @@ def global_hook(session, event_name, full, overview):
         g = overview["globals"][session]
         rules = MAINTAINER_RULES if g["kind"] == "maintainer" else RESIDENT_RULES
         keeper = next((call_of(s, k, overview) for s, k in overview["globals"].items() if k["kind"] == "maintainer"),
-                      "維修")
+                      tr("維修"))
         desk = next((r["room_id"] for r in overview["rooms"] if r.get("desk") == session), None)
-        desk_line = (f"你自己的房是 {desk}（{USER_NAME} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {desk}`），不另開房。"
-                     if desk else f"你的專屬管道還沒開（{USER_NAME} 第一次不選房間跟你講話時會自動開）；開成員前先問 {USER_NAME} 放哪間，不另開房。")
-        parts.append(rules.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, name=me["name"], call=call_of(session, g, overview), session=session,
+        desk_line = (tr("你自己的房是 {0}（{1} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {2}`），不另開房。", desk, USER_NAME, desk)
+                     if desk else tr("你的專屬管道還沒開（{0} 第一次不選房間跟你講話時會自動開）；開成員前先問 {1} 放哪間，不另開房。", USER_NAME, USER_NAME))
+        parts.append(tr(rules).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), name=me["name"], call=call_of(session, g, overview), session=session,
                                   room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
         held = (overview.get("role_perms") or {}).get(g["kind"])
         if held:
-            parts[-1] += ("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：" +
-                          "、".join(f"{perms.LABELS[k]} {'開' if v else '關'}" for k, v in held.items()) +
-                          "。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。")
+            parts[-1] += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
+                          tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) +
+                          tr("。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。"))
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
     # 重要的排前面：規則 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
     if lines:
@@ -633,11 +636,11 @@ def tools_text(overview, room_ids):
     for t in (overview or {}).get("tools", []):
         if not set(t.get("rooms") or []) & set(room_ids):
             continue
-        how = f"讀資料：`{t['data']}`" if t.get("data") else f"網頁 {t.get('url', '')}（沒有登記資料讀法）"
-        rows.append(f"- {t['name']}（{t['id']}）：{t.get('note') or '沒有說明'}｜{how}")
+        how = tr("讀資料：`{0}`", t['data']) if t.get("data") else tr("網頁 {0}（沒有登記資料讀法）", t.get('url', ''))
+        rows.append(tr("- {0}（{1}）：{2}｜{3}", t['name'], t['id'], t.get('note') or tr('沒有說明'), how))
     if not rows:
         return ""
-    return "這間房接上的本機工具（工作用得到裡面的資料就去讀；`tools --map <代號>` 看程式圖）：\n" + "\n".join(rows)
+    return tr("這間房接上的本機工具（工作用得到裡面的資料就去讀；`tools --map <代號>` 看程式圖）：\n") + "\n".join(rows)
 
 
 def calendar_text(overview, room_id=None):
@@ -649,8 +652,8 @@ def calendar_text(overview, room_id=None):
             and (room_id is None or room_id in (e.get("rooms") or ()))][:12]
     if not soon:
         return ""
-    rows = [f"- {e['date']}{' ' + e['time'] if e['time'] else ''} {e['title']}{'（' + e['note'] + '）' if e['note'] else ''} [{e['id']}]" for e in soon]
-    return f"{USER_NAME} 的行程（今天 {today.isoformat()}；看全部、新增、刪除用 `room cal`）：\n" + "\n".join(rows)
+    rows = [f"- {e['date']}{' ' + e['time'] if e['time'] else ''} {e['title']}{tr('（') + e['note'] + tr('）') if e['note'] else ''} [{e['id']}]" for e in soon]
+    return tr("{0} 的行程（今天 {1}；看全部、新增、刪除用 `room cal`）：\n", USER_NAME, today.isoformat()) + "\n".join(rows)
 
 
 CONTEXT_BUDGET = 9500        # Claude Code 一段 hook 內容的上限是 10,000 字元，留一點餘裕
@@ -664,17 +667,17 @@ def _rank(card, room_id=None, lead="｜"):
     rank = card.get("rank") or {}
     if room_id is not None:
         rank = {room_id: rank[room_id]} if room_id in rank else {}
-    text = "、".join(f"{'全域' if g == PLAN_GLOBAL else g} 第 {n} 優先" for g, n in rank.items())
+    text = tr("、").join(tr("{0} 第 {1} 優先", tr('全域') if g == PLAN_GLOBAL else g, n) for g, n in rank.items())
     return f"{lead}{text}" if text else ""
 
 
 def _after(card, lead="｜"):
     """疊卡：「接在 P2 後面（等 P2）」；前面那張剛結案的寫「P2 已結案，可以動了」。"""
     if card.get("after"):
-        title = f"「{card['after_title']}」" if card.get("after_title") else " "
-        return f"{lead}接在 {card['after']}{title}後面（等 {card['after']}）"
+        title = tr("「{0}」", card['after_title']) if card.get("after_title") else " "
+        return tr("{0}接在 {1}{2}後面（等 {3}）", lead, card['after'], title, card['after'])
     if card.get("freed"):
-        return f"{lead}{card['freed']['after']} 已結案，可以動了"
+        return tr("{0}{1} 已結案，可以動了", lead, card['freed']['after'])
     return ""
 
 
@@ -683,7 +686,7 @@ def _fit_lines(head, rows, budget, more):
     kept, used = [], len(head)
     for i, row in enumerate(rows):
         if used + len(row) + 1 > budget - 60:
-            kept.append(f"……還有 {len(rows) - i} 行沒放進來，{more}")
+            kept.append(tr("……還有 {0} 行沒放進來，{1}", len(rows) - i, more))
             break
         kept.append(row)
         used += len(row) + 1
@@ -691,27 +694,27 @@ def _fit_lines(head, rows, budget, more):
 
 
 def _deadline(item):
-    return f"・截止 {item['deadline']}" if item.get("deadline") else ""
+    return tr("・截止 {0}", item['deadline']) if item.get("deadline") else ""
 
 
 def keeper_plan_text(plan, budget=PLAN_BUDGET):
     """看板管理者的看板摘要：每張卡一行（id、標題、狀態、房間、列數）。"""
     cards = (plan or {}).get("cards") or []
-    head = "看板摘要（你是看板管理者：記事本改了會叫醒你來整理；`room plan` 看細節，`room plan notebook` 看記事本）："
+    head = tr("看板摘要（你是看板管理者：記事本改了會叫醒你來整理；`room plan` 看細節，`room plan notebook` 看記事本）：")
     if not cards:
-        return head + "\n（看板還是空的）"
-    rows = [f"- {c['id']} {c['title']}｜{PLAN_LABEL.get(c['status'], c['status'])}{_rank(c)}｜"
-            f"{'、'.join(c.get('rooms') or ()) or '還沒有房間'}｜{len(c.get('rows') or ())} 列{_after(c)}{_deadline(c)}" for c in cards]
+        return head + tr("\n（看板還是空的）")
+    rows = [tr("- {0} {1}｜{2}{3}｜"
+            "{4}｜{5} 列{6}{7}", c['id'], c['title'], tr(PLAN_LABEL.get(c['status'], c['status'])), _rank(c), tr('、').join(c.get('rooms') or ()) or tr('還沒有房間'), len(c.get('rows') or ()), _after(c), _deadline(c)) for c in cards]
     freed = [c["id"] for c in cards if c.get("freed") and c.get("status") != "done"]
     if freed:           # 前面那張結案了：放在最前面，看板管理者一眼看到哪幾張可以動了
-        head += f"\n前面那張已結案、可以動了：{'、'.join(freed)}（狀態一改或拆開，這個提醒就消失）"
-    return _fit_lines(head, rows, max(budget, 300), "用 `room plan` 看全部")
+        head += tr("\n前面那張已結案、可以動了：{0}（狀態一改或拆開，這個提醒就消失）", tr('、').join(freed))
+    return _fit_lines(head, rows, max(budget, 300), tr("用 `room plan` 看全部"))
 
 
 def plan_row_line(n, row):
-    extra = "・".join(x for x in (row.get("room"), row.get("task")) if x)
-    return (f"  {n}. [{PLAN_LABEL.get(row.get('status'), row.get('status'))}] {row.get('text', '')}"
-            + (f"（{extra}）" if extra else "") + _deadline(row) + (f"— {row['note']}" if row.get("note") else ""))
+    extra = tr("・").join(x for x in (row.get("room"), row.get("task")) if x)
+    return (f"  {n}. [{tr(PLAN_LABEL.get(row.get('status'), row.get('status')))}] {row.get('text', '')}"
+            + (tr("（{0}）", extra) if extra else "") + _deadline(row) + (f"— {row['note']}" if row.get("note") else ""))
 
 
 def room_plan_text(plan, room_id, codex=False, budget=PLAN_BUDGET):
@@ -719,26 +722,26 @@ def room_plan_text(plan, room_id, codex=False, budget=PLAN_BUDGET):
     cards = [c for c in (plan or {}).get("cards") or () if room_id in (c.get("rooms") or ())]
     if not cards:
         return ""
-    how = ("用 room_plan 看、room_plan_row_set 回報你房間那幾列的 status／note" if codex else
-           "`room plan` 看；你房間那幾列的進度用 `room plan row <卡號> set <列號> --status <狀態> --note \"…\"` 回報")
-    head = f"這間房相關的專案（{how}；狀態：todo 還沒開始、doing 進行中、blocked 卡住、ready 可以結案、done 已結案）："
+    how = (tr("用 room_plan 看、room_plan_row_set 回報你房間那幾列的 status／note") if codex else
+           tr("`room plan` 看；你房間那幾列的進度用 `room plan row <卡號> set <列號> --status <狀態> --note \"…\"` 回報"))
+    head = tr("這間房相關的專案（{0}；狀態：todo 還沒開始、doing 進行中、blocked 卡住、ready 可以結案、done 已結案）：", how)
     rows = []
     for c in cards:
-        rows.append(f"■ {c['id']} {c['title']}（{PLAN_LABEL.get(c['status'], c['status'])}{_rank(c, room_id, '・')}{_after(c, '・')}{_deadline(c)}）")
+        rows.append(tr("■ {0} {1}（{2}{3}{4}{5}）", c['id'], c['title'], tr(PLAN_LABEL.get(c['status'], c['status'])), _rank(c, room_id, tr('・')), _after(c, tr('・')), _deadline(c)))
         rows += [plan_row_line(n, r) for n, r in enumerate(c.get("rows") or (), 1) if r.get("room") == room_id]
-    return _fit_lines(head, rows, budget, "用 `room plan` 看全部")
+    return _fit_lines(head, rows, budget, tr("用 `room plan` 看全部"))
 RECENT_HOURS = 24
 
 
 def calls_text(lines, budget):
     """找你的訊息：放得下就全放；放不下就放前面的，最後寫明還有幾則、在哪幾間房（用 room read 看），不默默丟掉。"""
-    head, kept = "找你的訊息：", []
+    head, kept = tr("找你的訊息："), []
     budget = max(budget, 2000)
     for i, line in enumerate(lines):
         if len(head) + sum(len(x) + 1 for x in kept) + len(line) > budget:
             rest = lines[i:]
-            rooms = sorted({m.group(1) for x in rest for m in [re.search(r"（(R\d+)）", x)] if m})
-            kept.append(f"……還有 {len(rest)} 則沒放進來（{'、'.join(rooms) or '各房'}），用 `room read --room <房號>` 看")
+            rooms = sorted({m.group(1) for x in rest for m in [re.search(r"[（(](R\d+)[）)]", x)] if m})      # i18n-skip
+            kept.append(tr("……還有 {0} 則沒放進來（{1}），用 `room read --room <房號>` 看", len(rest), tr('、').join(rooms) or tr('各房')))
             break
         kept.append(line)
     return head + "\n" + "\n".join(kept)
@@ -754,33 +757,33 @@ def summary_of(overview, budget=CONTEXT_BUDGET):
         if not r["members"] and not r.get("lit"):
             idle.append(f"{r['room_id']} {r['name']}")
             continue
-        flags = [f for f, on in (("暫停中", r.get("paused")), (f"亮燈 {r.get('lit')}", r.get("lit"))) if on]
+        flags = [f for f, on in ((tr("暫停中"), r.get("paused")), (tr("亮燈 {0}", r.get('lit')), r.get("lit"))) if on]
         people = []
         for m in r["members"]:
             if m.get("off"):                       # 下線的只算人數，名字不列（房間現況要的是現在誰在）
                 continue
-            state = "勿擾" if m.get("dnd") else ""
+            state = tr("勿擾") if m.get("dnd") else ""
             fail = agents.get(m["session"], {}).get("delivery") or {}
             if fail.get("action") in FAILED:
-                state = (state + "，" if state else "") + f"送不到（{fail['action']}）"
-            people.append(m["name"] + (f"（{state}）" if state else ""))
+                state = (state + tr("，") if state else "") + tr("送不到（{0}）", fail['action'])
+            people.append(m["name"] + (tr("（{0}）", state) if state else ""))
         gone = sum(1 for m in r["members"] if m.get("off"))
-        line = (f"■ {r['room_id']} {r['name']}｜{OWNER_LABEL} {r['owner_name']}" + (f"｜{'、'.join(flags)}" if flags else "")
-                + f"｜在線：{'、'.join(people) or '（沒人）'}" + (f"（另 {gone} 人下線）" if gone else ""))
+        line = (f"■ {r['room_id']} {r['name']}｜{owner_label()} {r['owner_name']}" + (f"｜{tr('、').join(flags)}" if flags else "")
+                + tr("｜在線：{0}", tr('、').join(people) or tr('（沒人）')) + (tr("（另 {0} 人下線）", gone) if gone else ""))
         last = (r.get("recent") or [None])[-1]
-        tail = (f"\n  #{last['seq']} {local_time(last['at'])} {last['from']}：{' '.join(last['text'].split())[:80]}"
+        tail = (tr("\n  #{0} {1} {2}：{3}", last['seq'], local_time(last['at']), last['from'], ' '.join(last['text'].split())[:80])
                 if last and last.get("at", "") >= since else "")
         rows.append([last["at"] if last else "", line, tail])
     def render():
-        text = "各房間現況（每間最後一則；看更多用 `room read --room <房號>`）：\n" + "\n".join(l + t for _, l, t in rows)
-        return text + ("\n（沒人在的房間：" + "、".join(idle) + "）" if idle else "")
+        text = tr("各房間現況（每間最後一則；看更多用 `room read --room <房號>`）：\n") + "\n".join(l + t for _, l, t in rows)
+        return text + (tr("\n（沒人在的房間：") + tr("、").join(idle) + tr("）") if idle else "")
     for row in sorted(rows, key=lambda x: x[0]):        # 太長：從最久沒動靜的房開始拿掉最後一則
         if len(render()) <= budget:
             break
         row[2] = ""
     text = render()
     if len(text) > budget:
-        text = text[:max(0, budget - 40)].rsplit("\n", 1)[0] + "\n……（放不下，其餘用 `room rooms` 看）"
+        text = text[:max(0, budget - 40)].rsplit("\n", 1)[0] + tr("\n……（放不下，其餘用 `room rooms` 看）")
     return text
 
 
@@ -983,6 +986,7 @@ def _quick(method, path, params):
             return None
     try:
         with urllib.request.urlopen(urllib.request.Request(url, method=method), timeout=wait) as resp:
+            i18n.heard(getattr(resp, "headers", None))
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -1016,30 +1020,30 @@ def spawn_notes(room, name, account, home, claude, model):
     row = rows.get(account) or {}
     u = row.get("usage") or {}
     if row:
-        notes.append("帳號額度：" + quota.line(row))
+        notes.append(tr("帳號額度：") + quota.line(row))
     running = row.get("running", 0)          # 不含剛開的這個（它還沒進房時算的）
     if running >= SPAWN_WARN:
-        notes.append(f"⚠ {account} 已經有 {running} 個成員在跑（{'、'.join(row.get('running_names', []))}）。"
-                     f"{USER_NAME} 的原則是一次一兩個、照順序一段做完再派下一段；確定要並行再開")
+        notes.append(tr("⚠ {0} 已經有 {1} 個成員在跑（{2}）。"
+                     "{3} 的原則是一次一兩個、照順序一段做完再派下一段；確定要並行再開", account, running, tr('、').join(row.get('running_names', [])), USER_NAME))
     if ((u.get("five_hours") or {}).get("used") or 0) >= row.get("warn", quota.WARN):
-        notes.append(f"⚠ {account} 的 5 小時額度已到提醒線（{row.get('warn', quota.WARN)}%）：{USER_NAME} 說到這裡要停，先問他")
+        notes.append(tr("⚠ {0} 的 5 小時額度已到提醒線（{1}%）：{2} 說到這裡要停，先問他", account, row.get('warn', quota.WARN), USER_NAME))
     if not model:
         if claude:
-            notes.append("模型：沒指定 --model，用的是這個 Claude 帳號的預設（帳號預設可能是 sonnet，評分這類要指定）")
+            notes.append(tr("模型：沒指定 --model，用的是這個 Claude 帳號的預設（帳號預設可能是 sonnet，評分這類要指定）"))
         else:
             try:
                 import re
                 cfg = open(os.path.join(home, "config.toml"), encoding="utf-8").read()
                 m = re.search(r'^model\s*=\s*"([^"]+)"', cfg, re.M)
-                notes.append(f"模型：沒指定 --model，用帳號設定的 {m.group(1) if m else '預設模型'}")
+                notes.append(tr("模型：沒指定 --model，用帳號設定的 {0}", m.group(1) if m else tr('預設模型')))
             except OSError:
-                notes.append("模型：沒指定 --model，用帳號設定的預設模型")
+                notes.append(tr("模型：沒指定 --model，用帳號設定的預設模型"))
     else:
-        notes.append(f"模型：{model}")
+        notes.append(tr("模型：{0}", model))
     others = [m["name"] for m in room["members"] if m["name"] != name]
     clash = [o for o in others if o.startswith(name) or name.startswith(o)]
     if clash:
-        notes.append(f"⚠ 名字 {name} 跟 {'、'.join(clash)} 一個是另一個的開頭，@ 時判官容易搞混，建議換個名字")
+        notes.append(tr("⚠ 名字 {0} 跟 {1} 一個是另一個的開頭，@ 時判官容易搞混，建議換個名字", name, tr('、').join(clash)))
     return notes
 
 
@@ -1054,21 +1058,21 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
     from rooms import dispatch, titles
     room = call("GET", f"/api/rooms/{room_id}", actor)
     if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
-        sys.exit("只有使用者、全域角色或房間負責人能把對話叫進房間")
+        sys.exit(tr("只有使用者、全域角色或房間負責人能把對話叫進房間"))
     require_perm(actor, "spawn")
     if actor == session:
-        sys.exit("不能叫自己進來：由使用者、全域角色或負責人替它做")
+        sys.exit(tr("不能叫自己進來：由使用者、全域角色或負責人替它做"))
     codex_homes = {n: h for h, n in dispatch.NAMES.items()}
     if account in dispatch.CLAUDE_NAMES:
         kind, home = "claude", dispatch.CLAUDE_NAMES[account]
         found = [p for h in dict.fromkeys(dispatch.claude_homes() + list(dispatch.CLAUDE_NAMES.values()))
                  for p in glob.glob(os.path.join(h, "projects", "*", session + ".jsonl"))]
         if not found:
-            sys.exit(f"這台找不到這段 Claude 對話：{session}")
+            sys.exit(tr("這台找不到這段 Claude 對話：{0}", session))
         here = [p for p in found if os.path.realpath(p).startswith(os.path.realpath(home) + os.sep)]
         if not here:
             if dispatch.claude_running(session):
-                sys.exit("房間正在替它跑一輪，跑完再換帳號")
+                sys.exit(tr("房間正在替它跑一輪，跑完再換帳號"))
             src = max(found, key=os.path.getmtime)
             dst = os.path.join(home, "projects", os.path.basename(os.path.dirname(src)), session + ".jsonl")
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1076,7 +1080,7 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
         old = dispatch.claude_member(session) or {}
         cwd = cwd or old.get("cwd") or (titles.claude([session], [home]).get(session) or ("", ""))[1]
         if not cwd or not os.path.isdir(cwd):
-            sys.exit("要給 --cwd（這段對話的工作資料夾）")
+            sys.exit(tr("要給 --cwd（這段對話的工作資料夾）"))
         member = {"account": account, "home": home, "cwd": os.path.abspath(cwd),
                   "model": model or old.get("model"), "effort": effort or old.get("effort"),
                   "mode": mode or old.get("mode") or "auto", "started": True}
@@ -1086,9 +1090,9 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
     elif account in codex_homes:
         kind, home = "codex", codex_homes[account]
         if mode:
-            sys.exit("--permission-mode 只給 Claude 成員用")
+            sys.exit(tr("--permission-mode 只給 Claude 成員用"))
         if not glob.glob(os.path.join(dispatch.WSL_SESSIONS, "*", "*", "*", f"*{session}*.jsonl")):
-            sys.exit(f"這台找不到這段 Codex 對話：{session}")
+            sys.exit(tr("這台找不到這段 Codex 對話：{0}", session))
         old = dispatch.codex_member(session)
         os.makedirs(dispatch.CODEX_MEMBERS, exist_ok=True)
         with open(os.path.join(dispatch.CODEX_MEMBERS, session + ".json"), "w", encoding="utf-8") as fh:
@@ -1096,12 +1100,12 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
                        "account": account, "home": home}, fh)
         dispatch._seen_home(session, home)             # 下一輪就在這個帳號的背景服務跑
     else:
-        sys.exit(f"沒有這個帳號：{account}（Claude：{'、'.join(dispatch.CLAUDE_NAMES) or '無'}；"
-                 f"Codex：{'、'.join(codex_homes) or '無'}）")
+        sys.exit(tr("沒有這個帳號：{0}（Claude：{1}；"
+                 "Codex：{2}）", account, tr('、').join(dispatch.CLAUDE_NAMES) or tr('無'), tr('、').join(codex_homes) or tr('無')))
     agents = {a["session"]: a for a in call("GET", "/api/overview")["agents"]}
     if session not in agents:
         if not name:
-            sys.exit("第一次叫進來要給 --name")
+            sys.exit(tr("第一次叫進來要給 --name"))
         call("POST", "/api/register", session=session, kind=kind, name=name, spawned_by=actor)
     elif name and agents[session]["name"] != name:
         call("POST", "/api/rename", session, session=session, name=name)
@@ -1122,8 +1126,8 @@ def set_model(actor, room_id, session, model, effort=None):
     from rooms import dispatch
     room = call("GET", f"/api/rooms/{room_id}", actor)
     if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
-        sys.exit("只有使用者、全域角色或房間負責人能換成員的模型")
-    model = None if model in ("default", "預設", "") else model
+        sys.exit(tr("只有使用者、全域角色或房間負責人能換成員的模型"))
+    model = None if model in ("default", "預設", "") else model      # i18n-skip
     claude = dispatch.claude_member(session)
     codex = dispatch.codex_member(session)
     if claude:
@@ -1132,11 +1136,11 @@ def set_model(actor, room_id, session, model, effort=None):
         try:
             dispatch.check_model(codex["home"], model, effort)
         except RuntimeError as error:
-            sys.exit(f"錯誤：{error}")
+            sys.exit(tr("錯誤：{0}", error))
         path, member = os.path.join(dispatch.CODEX_MEMBERS, session + ".json"), codex
     else:
-        sys.exit("這個成員是自己開視窗的對話，房間換不了它的模型：在它的視窗裡換（Claude 打 /model，Codex 打 /model）。"
-                 "房間能換的是 room spawn 開的、room adopt 叫進來的背景成員。")
+        sys.exit(tr("這個成員是自己開視窗的對話，房間換不了它的模型：在它的視窗裡換（Claude 打 /model，Codex 打 /model）。"
+                 "房間能換的是 room spawn 開的、room adopt 叫進來的背景成員。"))
     member = dict(member, model=model, effort=effort if effort is not None else member.get("effort"))
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(member, fh, ensure_ascii=False, indent=1)
@@ -1144,15 +1148,15 @@ def set_model(actor, room_id, session, model, effort=None):
     call("POST", "/api/accounts", accounts={}, settings={**{a["session"]: {"model": a.get("model"), "effort": a.get("effort")}
                                                          for a in call("GET", "/api/overview")["agents"] if a.get("background")},
                                                       session: {"model": model or "", "effort": member.get("effort") or ""}})
-    show({"session": session, "model": model or "（帳號預設）", "effort": member.get("effort") or "（帳號預設）",
-          "note": "下一輪開始用；現在正在跑的那一輪照舊跑完"})
+    show({"session": session, "model": model or tr("（帳號預設）"), "effort": member.get("effort") or tr("（帳號預設）"),
+          "note": tr("下一輪開始用；現在正在跑的那一輪照舊跑完")})
 
 
 def spawn_allowed(actor, room_id):
     """開成員前的檢查（命令列和 MCP 共用，都在開出對話之前做）：誰能開、職位准不准開、准不准在這間房派工。回房間資料。"""
     room = call("GET", f"/api/rooms/{room_id}", actor)
     if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
-        sys.exit("只有使用者、全域角色或房間負責人能開新成員")
+        sys.exit(tr("只有使用者、全域角色或房間負責人能開新成員"))
     require_perm(actor, "spawn")
     if room.get("desk") != actor:
         # 開完成員最後一步是在這間房 @ 它派工：跨房發言被關時那一步才失敗，就會留下一個開了沒人派工的對話，所以先擋
@@ -1179,20 +1183,20 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     """
     room = spawn_allowed(actor, room_id)
     if not os.path.isdir(cwd):
-        sys.exit(f"沒有這個資料夾：{cwd}")
+        sys.exit(tr("沒有這個資料夾：{0}", cwd))
     from rooms import dispatch
     if not account and model and CLAUDE_MODEL.match(model) and dispatch.CLAUDE_NAMES:
         account = next(iter(dispatch.CLAUDE_NAMES))   # 只給 Claude 的模型名、沒給帳號：開 Claude 成員，不要拿去問 Codex
     claude = account in dispatch.CLAUDE_NAMES
     if mode and not claude:
-        sys.exit("--permission-mode 只給 Claude 成員用（Codex 成員一律完整權限 danger-full-access、核准 never；職位不准改檔的唯讀）")
+        sys.exit(tr("--permission-mode 只給 Claude 成員用（Codex 成員一律完整權限 danger-full-access、核准 never；職位不准改檔的唯讀）"))
     try:
         if claude:
             thread_id, home = dispatch.spawn_claude(os.path.abspath(cwd), account, model, effort, mode)
         else:
             thread_id, home = dispatch.spawn(os.path.abspath(cwd), account, model, effort)
     except RuntimeError as error:
-        sys.exit(f"錯誤：{error}")
+        sys.exit(tr("錯誤：{0}", error))
     call("POST", "/api/register", session=thread_id, kind="claude" if claude else "codex", name=name, spawned_by=actor)
     call("POST", "/api/move", thread_id, session=thread_id, room_id=room_id)
     call("POST", "/api/role", actor, session=thread_id, role=role)
@@ -1204,7 +1208,7 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     try:
         notes = spawn_notes(room, name, acc, home, claude, model)
     except Exception as error:               # 讀不到額度不影響開成員
-        notes = [f"（讀不到帳號額度：{error}）"]
+        notes = [tr("（讀不到帳號額度：{0}）", error)]
     result = {"spawned": thread_id, "name": name, "account": acc,
               "cwd": os.path.abspath(cwd), "attach": attach, "post": posted, "notes": notes}
     show(result)
@@ -1220,50 +1224,50 @@ def plan_parser(add, common):
         return group
     def deadline_args(parser, clear=True):
         options = parser.add_mutually_exclusive_group()
-        options.add_argument("--deadline", help="截止日，例如 2027-01-15 或 2027-01-15T21:00（核心時區）")
+        options.add_argument("--deadline", help=tr("截止日，例如 2027-01-15 或 2027-01-15T21:00（核心時區）"))
         if clear:
-            options.add_argument("--no-deadline", dest="deadline", action="store_const", const="", help="清除截止日")
+            options.add_argument("--no-deadline", dest="deadline", action="store_const", const="", help=tr("清除截止日"))
 
     statuses = list(PLAN_LABEL)
-    p = add("plan", parents=[common], help="看板：一個專案一張卡。不帶參數列出你看得到的卡；add／set／row／rm 改卡（使用者、全域角色）；"
-            "一般成員在卡連到自己房間時能 row <卡號> add 新增列、row <卡號> set <列號> 改自己房或沒標房的列（文字、狀態、備註、任務、截止日），不能刪，每次都留紀錄；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）")
+    p = add("plan", parents=[common], help=tr("看板：一個專案一張卡。不帶參數列出你看得到的卡；add／set／row／rm 改卡（使用者、全域角色）；"
+            "一般成員在卡連到自己房間時能 row <卡號> add 新增列、row <卡號> set <列號> 改自己房或沒標房的列（文字、狀態、備註、任務、截止日），不能刪，每次都留紀錄；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）"))
     g = sub_of(p, "plan_action")
-    s = g.add_parser("add", help="新增一張卡"); s.add_argument("title", help="標題；- 是從 stdin 讀")
-    s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help="相關的房（可以寫好幾次；不寫＝還沒有對應的房間）")
+    s = g.add_parser("add", help=tr("新增一張卡")); s.add_argument("title", help=tr("標題；- 是從 stdin 讀"))
+    s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help=tr("相關的房（可以寫好幾次；不寫＝還沒有對應的房間）"))
     s.add_argument("--status", choices=statuses, default="todo")
     deadline_args(s, clear=False)
-    s = g.add_parser("set", help="改卡（卡連到的房的主持能改截止日與 --status，狀態限 todo／doing／ready）：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）、接在哪張後面（--after／--no-after）")
+    s = g.add_parser("set", help=tr("改卡（卡連到的房的主持能改截止日與 --status，狀態限 todo／doing／ready）：標題、狀態、相關的房（--room 整串換掉；--no-room 清空）、房內排名（--rank）、接在哪張後面（--after／--no-after）"))
     deadline_args(s)
     s.add_argument("card_id"); s.add_argument("--title", default=None); s.add_argument("--status", choices=statuses, default=None)
     s.add_argument("--rank", nargs="+", default=None, metavar="R# N",
-                   help="在那間房排第幾（1 最優先），同房其他卡自動往後讓：--rank R2 1；沒連房的卡寫 --rank _ 1；"
-                        "卡只連一間房（或沒連房）可以只寫數字 --rank 1")
+                   help=tr("在那間房排第幾（1 最優先），同房其他卡自動往後讓：--rank R2 1；沒連房的卡寫 --rank _ 1；"
+                        "卡只連一間房（或沒連房）可以只寫數字 --rank 1"))
     s.add_argument("--room", dest="rooms", action="append", default=None, metavar="R#")
     s.add_argument("--no-room", dest="no_room", action="store_true")
     s.add_argument("--after", default=None, metavar="P#",
-                   help="接在那張卡後面＝在等它（畫面上疊在它背後）；一張卡只接一張，不能接成環")
-    s.add_argument("--no-after", dest="no_after", action="store_true", help="拆開：不再接在別張後面（也清掉「前面那張結案了」的標記）")
-    s = g.add_parser("rm", help="刪一張卡"); s.add_argument("card_id")
-    g.add_parser("notebook", help="印記事本全文（只有全域角色）")
-    s = g.add_parser("keeper", help="指定看板管理者（只有使用者）：記事本改了叫醒哪個全域角色")
+                   help=tr("接在那張卡後面＝在等它（畫面上疊在它背後）；一張卡只接一張，不能接成環"))
+    s.add_argument("--no-after", dest="no_after", action="store_true", help=tr("拆開：不再接在別張後面（也清掉「前面那張結案了」的標記）"))
+    s = g.add_parser("rm", help=tr("刪一張卡")); s.add_argument("card_id")
+    g.add_parser("notebook", help=tr("印記事本全文（只有全域角色）"))
+    s = g.add_parser("keeper", help=tr("指定看板管理者（只有使用者）：記事本改了叫醒哪個全域角色"))
     s.add_argument("kind", choices=["maintainer", "resident"])
-    r = g.add_parser("row", help="卡上的列：row <卡號> add \"內容\" | set <列號> | rm <列號>")
+    r = g.add_parser("row", help=tr("卡上的列：row <卡號> add \"內容\" | set <列號> | rm <列號>"))
     r.add_argument("card_id")
     rg = sub_of(r, "row_action", required=True)
     for name in ("add", "set"):
         s = rg.add_parser(name)
         deadline_args(s, clear=name == "set")
         if name == "add":
-            s.add_argument("text", help="這一列的內容；- 是從 stdin 讀")
+            s.add_argument("text", help=tr("這一列的內容；- 是從 stdin 讀"))
         else:
-            s.add_argument("index", type=int, help="列號（從 1 起）")
-            s.add_argument("--text", default=None, help="改內容（只有使用者、全域角色）")
-            s.add_argument("--no-room", dest="no_room", action="store_true", help="拿掉這一列的房間")
-            s.add_argument("--no-task", dest="no_task", action="store_true", help="拿掉這一列的任務")
+            s.add_argument("index", type=int, help=tr("列號（從 1 起）"))
+            s.add_argument("--text", default=None, help=tr("改內容（只有使用者、全域角色）"))
+            s.add_argument("--no-room", dest="no_room", action="store_true", help=tr("拿掉這一列的房間"))
+            s.add_argument("--no-task", dest="no_task", action="store_true", help=tr("拿掉這一列的任務"))
         s.add_argument("--status", choices=statuses, default=None)
-        s.add_argument("--room", default=None, metavar="R#", help="這一列是哪間房的事")
-        s.add_argument("--task", default=None, metavar="T#", help="對應的任務")
-        s.add_argument("--note", default=None, help="備註（卡住的原因、下一步……）；- 是從 stdin 讀")
+        s.add_argument("--room", default=None, metavar="R#", help=tr("這一列是哪間房的事"))
+        s.add_argument("--task", default=None, metavar="T#", help=tr("對應的任務"))
+        s.add_argument("--note", default=None, help=tr("備註（卡住的原因、下一步……）；- 是從 stdin 讀"))
     s = rg.add_parser("rm"); s.add_argument("index", type=int)
 
 
@@ -1271,7 +1275,7 @@ def plan_cmd(a, actor):
     action = getattr(a, "plan_action", None)
     if action == "notebook":
         book = call("GET", "/api/plan/notebook", actor)
-        print(book["text"] if book["text"] else "（記事本是空的）")
+        print(book["text"] if book["text"] else tr("（記事本是空的）"))
         return
     if action == "keeper":
         return show(call("POST", "/api/plan/keeper", actor, kind=a.kind))
@@ -1282,16 +1286,16 @@ def plan_cmd(a, actor):
         rank = {}
         if a.rank is not None:
             if len(a.rank) > 2:
-                sys.exit("--rank 寫成「--rank R2 1」或「--rank 1」")
+                sys.exit(tr("--rank 寫成「--rank R2 1」或「--rank 1」"))
             rank = {"rank": a.rank[-1], "rank_room": a.rank[0] if len(a.rank) == 2 else None}
         if a.after and a.no_after:
-            sys.exit("--after 和 --no-after 只能選一個")
+            sys.exit(tr("--after 和 --no-after 只能選一個"))
         after = {"after": "" if a.no_after else a.after.upper()} if (a.after or a.no_after) else {}
         return print_card(call("POST", f"/api/plan/{a.card_id.upper()}", actor, title=a.title, status=a.status, rooms=rooms,
                                deadline=a.deadline, **rank, **after))
     if action == "rm":
         call("POST", f"/api/plan/{a.card_id.upper()}/delete", actor)
-        return print(f"刪掉了 {a.card_id.upper()}")
+        return print(tr("刪掉了 {0}", a.card_id.upper()))
     if action == "row":
         base = f"/api/plan/{a.card_id.upper()}/rows"
         if a.row_action == "rm":
@@ -1309,27 +1313,30 @@ def plan_cmd(a, actor):
         return print_card(call("POST", f"{base}/{a.index}", actor, **fields))
     got = call("GET", "/api/plan", actor)
     if not got["cards"]:
-        print("看板上沒有卡" if got.get("admin") else "看板上沒有跟你房間有關的卡")
+        print(tr("看板上沒有卡") if got.get("admin") else tr("看板上沒有跟你房間有關的卡"))
     for card in got["cards"]:
         print_card(card)
 
 
 def print_card(card):
-    who = f"，{card['by']} {local_time(card['at'])} 改" if card.get("by") else ""
-    print(f"{card['id']} {card['title']}［{PLAN_LABEL.get(card['status'], card['status'])}{_rank(card, lead='・')}{_after(card, '・')}{_deadline(card)}］"
-          f"房間：{'、'.join(card.get('rooms') or ()) or '還沒有'}（{len(card.get('rows') or ())} 列{who}）")
+    who = tr("，{0} {1} 改", card['by'], local_time(card['at'])) if card.get("by") else ""
+    print(tr("{0} {1}［{2}{3}{4}{5}］"
+          "房間：{6}（{7} 列{8}）", card['id'], card['title'], tr(PLAN_LABEL.get(card['status'], card['status'])), _rank(card, lead=tr('・')), _after(card, tr('・')), _deadline(card), tr('、').join(card.get('rooms') or ()) or tr('還沒有'), len(card.get('rows') or ()), who))
     for n, row in enumerate(card.get("rows") or (), 1):
         print(plan_row_line(n, row))
     if card.get("sent"):
         last = card["sent"][-1]
-        print(f"  最近一次從看板送出：{last['room']} {local_time(last['at'])}" + (f"（第 {last['row']} 列）" if last.get("row") else ""))
+        print(tr("  最近一次從看板送出：{0} {1}", last['room'], local_time(last['at'])) + (tr("（第 {0} 列）", last['row']) if last.get("row") else ""))
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="room", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--session", help="自己的 session id（agent 用）")
-    p.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", help=f"以使用者（{USER_NAME}）的身分")
-    p.add_argument("--room", help="指定房間；agent 不填就是自己所在的那間，人在別間時也能填自己負責的那間")
+    i18n.follow(BASE)
+    if (sys.argv[1:] if argv is None else argv)[:1] == ["hook"]:
+        return hook()             # 有時限：不建參數表（每條說明都要先知道語言，得多問核心一次）
+    p = argparse.ArgumentParser(prog="room", description=tr(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--session", help=tr("自己的 session id（agent 用）"))
+    p.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", help=tr("以使用者（{0}）的身分", USER_NAME))
+    p.add_argument("--room", help=tr("指定房間；agent 不填就是自己所在的那間，人在別間時也能填自己負責的那間"))
     # 同一組參數寫在子指令後面也收得到（agent 習慣寫在最後）
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--session", default=argparse.SUPPRESS)
@@ -1340,115 +1347,117 @@ def main(argv=None):
     sub.add_parser = lambda *x, **k: _add(*x, parents=[common], **k)
 
     s = sub.add_parser("register"); s.add_argument("--kind", default=""); s.add_argument("--name", default="")
-    s.add_argument("--platform", default="", help="雲端助理跑在哪家（例如 ChatGPT）；網頁用雲端助理的顏色畫。none 清掉")
+    s.add_argument("--platform", default="", help=tr("雲端助理跑在哪家（例如 ChatGPT）；網頁用雲端助理的顏色畫。none 清掉"))
     s = sub.add_parser("rename"); s.add_argument("target"); s.add_argument("name")
     s = sub.add_parser("create"); s.add_argument("name")
-    s.add_argument("--owner", default=None, help="使用者／維修：指定負責人（名字或 session），自己不進去")
-    s = sub.add_parser("global", help="使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）")
+    s.add_argument("--owner", default=None, help=tr("使用者／維修：指定負責人（名字或 session），自己不進去"))
+    s = sub.add_parser("global", help=tr("使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）"))
     s.add_argument("target"); s.add_argument("kind", choices=["maintainer", "resident", "none"])
-    s.add_argument("--alias", default="", help="房裡 @ 它的另一個叫法，例如「維修」")
-    s = sub.add_parser("key", help="使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案")
-    s.add_argument("target"); s.add_argument("--out", help="鑰匙寫到哪個檔（權限 600）；預設 ~/.config/agent-rooms/keys/<名字>.key")
-    s.add_argument("--revoke", action="store_true", help="收回這個身分的所有鑰匙")
-    s = sub.add_parser("quote", help="原話查核：查使用者某個對話、某個時間是不是真的說過這句（只回那一輪原文）")
-    s.add_argument("target_session"); s.add_argument("at", help="時間，例如 2026-12-12T00:50"); s.add_argument("text")
-    sub.add_parser("files", help="看房間資料夾：這間房的附件和成員放的檔案（誰放的、多大）")
-    s = sub.add_parser("file-rm", help="刪房間資料夾的檔案（只有使用者）"); s.add_argument("rel")
-    s = sub.add_parser("vault", help="看個人保管區（只在本機）：不帶參數列出全部；帶 agent 與檔名就輸出最新版")
+    s.add_argument("--alias", default="", help=tr("房裡 @ 它的另一個叫法，例如「維修」"))
+    s = sub.add_parser("key", help=tr("使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案"))
+    s.add_argument("target"); s.add_argument("--out", help=tr("鑰匙寫到哪個檔（權限 600）；預設 ~/.config/agent-rooms/keys/<名字>.key"))
+    s.add_argument("--revoke", action="store_true", help=tr("收回這個身分的所有鑰匙"))
+    s = sub.add_parser("quote", help=tr("原話查核：查使用者某個對話、某個時間是不是真的說過這句（只回那一輪原文）"))
+    s.add_argument("target_session"); s.add_argument("at", help=tr("時間，例如 2026-12-12T00:50")); s.add_argument("text")
+    sub.add_parser("files", help=tr("看房間資料夾：這間房的附件和成員放的檔案（誰放的、多大）"))
+    s = sub.add_parser("file-rm", help=tr("刪房間資料夾的檔案（只有使用者）")); s.add_argument("rel")
+    s = sub.add_parser("vault", help=tr("看個人保管區（只在本機）：不帶參數列出全部；帶 agent 與檔名就輸出最新版"))
     s.add_argument("target", nargs="?", default=""); s.add_argument("name", nargs="?", default="")
-    s.add_argument("--version", default=""); s.add_argument("--out", default="", help="存成檔案（不給就印出來）")
-    s = sub.add_parser("vault-put", help="把自己的檔案放進個人保管區（每次存新版本）"); s.add_argument("path")
-    s.add_argument("--name", default="", help="保管區裡的檔名（預設用檔案原名）")
-    s = sub.add_parser("pubkey", help="使用者登記 Ed25519 公鑰給某個身分（簽章認證；對方自己產生金鑰，只給公鑰）")
-    s.add_argument("target"); s.add_argument("key", nargs="?", default="", help="公鑰（ssh-ed25519 開頭的一行，或 32 位元組 base64）；@檔名 從檔案讀")
-    s.add_argument("--revoke", action="store_true", help="收回這個身分的所有公鑰")
-    s = sub.add_parser("delete", help="刪房間（使用者或全域角色；房裡要先沒人，紀錄會封存）"); s.add_argument("room_id")
-    sub.add_parser("resume", help="解除暫停（使用者、維修或負責人）")
-    s = sub.add_parser("hops", help="互相 @ 幾次就暫停（使用者、維修或負責人）；off＝不限"); s.add_argument("room_id"); s.add_argument("limit")
-    s = sub.add_parser("gate", help="授權判官的房間模式（使用者或維修）：off 關／observe 觀察／enforce 開（驗收前不能切）")
+    s.add_argument("--version", default=""); s.add_argument("--out", default="", help=tr("存成檔案（不給就印出來）"))
+    s = sub.add_parser("vault-put", help=tr("把自己的檔案放進個人保管區（每次存新版本）")); s.add_argument("path")
+    s.add_argument("--name", default="", help=tr("保管區裡的檔名（預設用檔案原名）"))
+    s = sub.add_parser("pubkey", help=tr("使用者登記 Ed25519 公鑰給某個身分（簽章認證；對方自己產生金鑰，只給公鑰）"))
+    s.add_argument("target"); s.add_argument("key", nargs="?", default="", help=tr("公鑰（ssh-ed25519 開頭的一行，或 32 位元組 base64）；@檔名 從檔案讀"))
+    s.add_argument("--revoke", action="store_true", help=tr("收回這個身分的所有公鑰"))
+    s = sub.add_parser("delete", help=tr("刪房間（使用者或全域角色；房裡要先沒人，紀錄會封存）")); s.add_argument("room_id")
+    sub.add_parser("resume", help=tr("解除暫停（使用者、維修或負責人）"))
+    s = sub.add_parser("hops", help=tr("互相 @ 幾次就暫停（使用者、維修或負責人）；off＝不限")); s.add_argument("room_id"); s.add_argument("limit")
+    s = sub.add_parser("gate", help=tr("授權判官的房間模式（使用者或維修）：off 關／observe 觀察／enforce 開（驗收前不能切）"))
     s.add_argument("room_id"); s.add_argument("mode", choices=("off", "observe", "enforce"))
-    s = sub.add_parser("role-perms", help="職位的權限（只有使用者能改）：不帶開關就列出；例如 role-perms resident --edit on")
-    s.add_argument("kind", nargs="?", default="resident", help="哪個職位（目前只有 resident 有可以調的權限）")
+    s = sub.add_parser("role-perms", help=tr("職位的權限（只有使用者能改）：不帶開關就列出；例如 role-perms resident --edit on"))
+    s.add_argument("kind", nargs="?", default="resident", help=tr("哪個職位（目前只有 resident 有可以調的權限）"))
     for key, flag in perms.FLAGS.items():
-        s.add_argument(flag, dest="perm_" + key, choices=("on", "off"), help=perms.LABELS[key])
+        s.add_argument(flag, dest="perm_" + key, choices=("on", "off"), help=tr(perms.LABELS[key]))
     # 行程、看板的 --room 是「這筆跟哪些房有關」（可以寫好幾次），不是「我在哪間房」：用不帶 --room 的共用參數
     bare = argparse.ArgumentParser(add_help=False)
     bare.add_argument("--session", default=argparse.SUPPRESS)
     bare.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", default=argparse.SUPPRESS)
-    s = _add("cal", parents=[bare], help="共用行程：不帶參數列出；add 日期 標題 [--time 14:00] [--note 備註] [--room R1]…；rm 編號")
+    s = _add("cal", parents=[bare], help=tr("共用行程：不帶參數列出；add 日期 標題 [--time 14:00] [--note 備註] [--room R1]…；rm 編號"))
     s.add_argument("action", nargs="?", choices=("add", "rm")); s.add_argument("args", nargs="*")
     s.add_argument("--time", default=""); s.add_argument("--note", default="")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#",
-                   help="跟哪間房有關（可以寫好幾次）：一般成員只在這些房看得到；不寫就是只有全域角色看得到")
+                   help=tr("跟哪間房有關（可以寫好幾次）：一般成員只在這些房看得到；不寫就是只有全域角色看得到"))
     plan_parser(_add, bare)
-    s = sub.add_parser("title", help="改房名（負責人或使用者）"); s.add_argument("room_id"); s.add_argument("name")
+    s = sub.add_parser("title", help=tr("改房名（負責人或使用者）")); s.add_argument("room_id"); s.add_argument("name")
     s = sub.add_parser("join"); s.add_argument("room_id"); s.add_argument("--kind", default=""); s.add_argument("--name", default="")
     sub.add_parser("leave")
-    s = sub.add_parser("move", help="把某個點移進房間（room 填 none 就是移出）。移房不會改負責人；使用者或全域角色移到 none 會一併卸下他負責的房")
+    s = sub.add_parser("move", help=tr("把某個點移進房間（room 填 none 就是移出）。移房不會改負責人；使用者或全域角色移到 none 會一併卸下他負責的房"))
     s.add_argument("target"); s.add_argument("room_id")
-    s = sub.add_parser("hide", help="使用者／全域角色：隱藏房間（只是畫面上不畫，照常運作）；加 --off 顯示回圖上")
-    s.add_argument("room_id"); s.add_argument("--off", action="store_true", help="顯示回圖上")
-    s.add_argument("--pause", action="store_true", help="一併暫停（隱藏並暫停）")
-    s.add_argument("--resume", action="store_true", help="一併啟用（加 --off 就是啟用並顯示）")
-    sub.add_parser("pause", help="暫停房間（使用者、維修或負責人）：訊息照記、不叫醒人；resume 啟用")
-    s = sub.add_parser("host", help="換負責人。使用者／全域角色：host <房號> <名字> 直接換，host <房號> --off 交還使用者。"
-                       "成員自己：host <房號> --quote \"<使用者原話>\" 上任（限使用者負責的房），加 --off 卸任自己負責的房")
+    s = sub.add_parser("hide", help=tr("使用者／全域角色：隱藏房間（只是畫面上不畫，照常運作）；加 --off 顯示回圖上"))
+    s.add_argument("room_id"); s.add_argument("--off", action="store_true", help=tr("顯示回圖上"))
+    s.add_argument("--pause", action="store_true", help=tr("一併暫停（隱藏並暫停）"))
+    s.add_argument("--resume", action="store_true", help=tr("一併啟用（加 --off 就是啟用並顯示）"))
+    sub.add_parser("pause", help=tr("暫停房間（使用者、維修或負責人）：訊息照記、不叫醒人；resume 啟用"))
+    s = sub.add_parser("host", help=tr("換負責人。使用者／全域角色：host <房號> <名字> 直接換，host <房號> --off 交還使用者。"
+                       "成員自己：host <房號> --quote \"<使用者原話>\" 上任（限使用者負責的房），加 --off 卸任自己負責的房"))
     s.add_argument("room_id"); s.add_argument("target", nargs="?", default=None)
-    s.add_argument("--quote", default="", help="使用者一小時內對你（或在房間裡）說的原話，逐字")
-    s.add_argument("--off", action="store_true", help="卸任")
+    s.add_argument("--quote", default="", help=tr("使用者一小時內對你（或在房間裡）說的原話，逐字"))
+    s.add_argument("--off", action="store_true", help=tr("卸任"))
     sub.add_parser("moves")
     sub.add_parser("rooms")
     sub.add_parser("who")
-    s = sub.add_parser("read", help="預設看最新的 --limit 則；--since N 看第 N 則之後的；--before N 看第 N 則之前的")
+    s = sub.add_parser("read", help=tr("預設看最新的 --limit 則；--since N 看第 N 則之後的；--before N 看第 N 則之前的"))
     s.add_argument("--since", type=int, default=0); s.add_argument("--before", type=int); s.add_argument("--limit", type=int, default=200)
-    s = sub.add_parser("say"); s.add_argument("text", nargs="?", default="", help="- 是從 stdin 讀（訊息裡有 $ 或反引號時用 <<'EOF'，shell 不會改字）")
-    s.add_argument("--file", action="append", metavar="PATH", help="附檔案（圖片、任何檔，可以重複）")
-    s = sub.add_parser("dm", help=f"主動私訊{USER_NAME}（房間的{OWNER_LABEL}、全域角色才能用）：寫進你和他的對話框，會推播給他")
-    s.add_argument("text", nargs="?", default="", help="- 是從 stdin 讀")
-    s.add_argument("--file", action="append", metavar="PATH", help="附檔案（可以重複）")
-    s = sub.add_parser("board"); s.add_argument("--set", metavar="FILE", help="用檔案內容取代白板（- 是 stdin）")
-    s = sub.add_parser("tools", help="這間房接上的本機工具：網址、repo、怎麼啟動、程式圖（--map 工具代號 印出那個 repo 的程式圖）")
+    s = sub.add_parser("say"); s.add_argument("text", nargs="?", default="", help=tr("- 是從 stdin 讀（訊息裡有 $ 或反引號時用 <<'EOF'，shell 不會改字）"))
+    s.add_argument("--file", action="append", metavar="PATH", help=tr("附檔案（圖片、任何檔，可以重複）"))
+    s = sub.add_parser("dm", help=tr("主動私訊{0}（房間的{1}、全域角色才能用）：寫進你和他的對話框，會推播給他", USER_NAME, owner_label()))
+    s.add_argument("text", nargs="?", default="", help=tr("- 是從 stdin 讀"))
+    s.add_argument("--file", action="append", metavar="PATH", help=tr("附檔案（可以重複）"))
+    s = sub.add_parser("board"); s.add_argument("--set", metavar="FILE", help=tr("用檔案內容取代白板（- 是 stdin）"))
+    s = sub.add_parser("tools", help=tr("這間房接上的本機工具：網址、repo、怎麼啟動、程式圖（--map 工具代號 印出那個 repo 的程式圖）"))
     s.add_argument("--map", metavar="ID")
     s = sub.add_parser("threads"); s.add_argument("--all", action="store_true")
-    sub.add_parser("hosts", help="各房的負責人：負責人 say 裡 @對方名字（或房號）就會送到對方房")
+    sub.add_parser("hosts", help=tr("各房的負責人：負責人 say 裡 @對方名字（或房號）就會送到對方房"))
     s = sub.add_parser("close-thread"); s.add_argument("thread_id"); s.add_argument("--note", default="")
-    s = sub.add_parser("off", help="把成員標成下線（做完了、視窗關了）：不叫醒，訊息留著")
-    s.add_argument("target", nargs="?", help="名字或 session；不填就是自己"); s.add_argument("--reason", default="")
-    s = sub.add_parser("on", help="把成員標回線上，留著的訊息會補送"); s.add_argument("target", nargs="?")
-    s = sub.add_parser("spawn", help="負責人開一個新的 Codex／Claude 成員（背景跑、沒有視窗），進房後收到第一則訊息")
-    s.add_argument("name"); s.add_argument("text", help="給他的第一則訊息（派工）；- 是從 stdin 讀")
-    s.add_argument("--role", required=True, help="一句話：他在做什麼")
-    s.add_argument("--cwd", default=None, help="工作資料夾，預設是現在的資料夾")
-    s.add_argument("--account", default=None, help="指定帳號：ROOMS_CODEX_HOMES 裡的是 Codex 成員、ROOMS_CLAUDE_HOMES 裡的是 Claude 成員；"
-                   "預設照 ROOMS_SPAWN_ACCOUNTS 挑還有額度的 Codex 帳號")
-    s.add_argument("--model", default=None, help="這個成員的模型（Claude：sonnet、opus 或完整名稱；Codex：例如 gpt-5.6-sol），只套在它身上")
-    s.add_argument("--effort", default=None, help="這個成員的推理強度（low、medium、high、xhigh、max；Codex 有的模型另有 ultra）")
+    s = sub.add_parser("off", help=tr("把成員標成下線（做完了、視窗關了）：不叫醒，訊息留著"))
+    s.add_argument("target", nargs="?", help=tr("名字或 session；不填就是自己")); s.add_argument("--reason", default="")
+    s = sub.add_parser("on", help=tr("把成員標回線上，留著的訊息會補送")); s.add_argument("target", nargs="?")
+    s = sub.add_parser("spawn", help=tr("負責人開一個新的 Codex／Claude 成員（背景跑、沒有視窗），進房後收到第一則訊息"))
+    s.add_argument("name"); s.add_argument("text", help=tr("給他的第一則訊息（派工）；- 是從 stdin 讀"))
+    s.add_argument("--role", required=True, help=tr("一句話：他在做什麼"))
+    s.add_argument("--cwd", default=None, help=tr("工作資料夾，預設是現在的資料夾"))
+    s.add_argument("--account", default=None, help=tr("指定帳號：ROOMS_CODEX_HOMES 裡的是 Codex 成員、ROOMS_CLAUDE_HOMES 裡的是 Claude 成員；"
+                   "預設照 ROOMS_SPAWN_ACCOUNTS 挑還有額度的 Codex 帳號"))
+    s.add_argument("--model", default=None, help=tr("這個成員的模型（Claude：sonnet、opus 或完整名稱；Codex：例如 gpt-5.6-sol），只套在它身上"))
+    s.add_argument("--effort", default=None, help=tr("這個成員的推理強度（low、medium、high、xhigh、max；Codex 有的模型另有 ultra）"))
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"],
-                   help="Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）")
-    s = sub.add_parser("model", help="換背景成員（spawn 開的、adopt 叫進來的）的模型；寫 default 改回帳號預設；下一輪開始用")
+                   help=tr("Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）"))
+    s = sub.add_parser("model", help=tr("換背景成員（spawn 開的、adopt 叫進來的）的模型；寫 default 改回帳號預設；下一輪開始用"))
     s.add_argument("target"); s.add_argument("model"); s.add_argument("--effort", default=None)
-    s = sub.add_parser("adopt", help="把一段已經存在的 Claude／Codex 對話叫進這間房當背景成員（被 @ 時用指定帳號接著跑）；重跑可換帳號、模型")
-    s.add_argument("target_session", help="那段對話的 id")
-    s.add_argument("--account", required=True, help="用哪個帳號跑：ROOMS_CLAUDE_HOMES 或 ROOMS_CODEX_HOMES 裡的名字")
-    s.add_argument("--name", default=None, help="在房間裡的名字（第一次必填）")
-    s.add_argument("--cwd", default=None, help="Claude：工作資料夾（沒給就照對話紀錄）")
+    s = sub.add_parser("adopt", help=tr("把一段已經存在的 Claude／Codex 對話叫進這間房當背景成員（被 @ 時用指定帳號接著跑）；重跑可換帳號、模型"))
+    s.add_argument("target_session", help=tr("那段對話的 id"))
+    s.add_argument("--account", required=True, help=tr("用哪個帳號跑：ROOMS_CLAUDE_HOMES 或 ROOMS_CODEX_HOMES 裡的名字"))
+    s.add_argument("--name", default=None, help=tr("在房間裡的名字（第一次必填）"))
+    s.add_argument("--cwd", default=None, help=tr("Claude：工作資料夾（沒給就照對話紀錄）"))
     s.add_argument("--model", default=None); s.add_argument("--effort", default=None)
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"])
-    s.add_argument("--role", default=None, help="一句話：他在做什麼")
-    s = sub.add_parser("role", help="寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰")
+    s.add_argument("--role", default=None, help=tr("一句話：他在做什麼"))
+    s = sub.add_parser("role", help=tr("寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰"))
     s.add_argument("target"); s.add_argument("text")
     s = sub.add_parser("dnd"); s.add_argument("state", choices=["on", "off"]); s.add_argument("--target")
-    s = sub.add_parser("wait-turn", help="等這一輪做完再收：on＝做事途中不插話，那一輪結束再送；off（預設）＝做事途中就送進去")
-    s.add_argument("state", choices=["on", "off"]); s.add_argument("--target", help="成員名字或 session（沒給是自己）")
+    s = sub.add_parser("wait-turn", help=tr("等這一輪做完再收：on＝做事途中不插話，那一輪結束再送；off（預設）＝做事途中就送進去"))
+    s.add_argument("state", choices=["on", "off"]); s.add_argument("--target", help=tr("成員名字或 session（沒給是自己）"))
     s = sub.add_parser("listen"); s.add_argument("--once", action="store_true"); s.add_argument("--wait", type=float, default=50)
-    s.add_argument("--every", action="store_true", help="每個事件都回（預設只在被 @、任務跟你有關時才回，背景一起帶上）")
-    s = sub.add_parser("hook", help="給 Claude／Codex 的 hook 用：stdin 讀 hook 的 JSON，有房間訊息就注入")
+    s.add_argument("--every", action="store_true", help=tr("每個事件都回（預設只在被 @、任務跟你有關時才回，背景一起帶上）"))
+    s = sub.add_parser("hook", help=tr("給 Claude／Codex 的 hook 用：stdin 讀 hook 的 JSON，有房間訊息就注入"))
     sub.add_parser("overview")
-    sub.add_parser("quota", help="這台機器上每個帳號現在的 5 小時／7 天額度、在跑幾個成員（開成員前先看）")
-    s = sub.add_parser("pick", help="在這個終端機挑一個這台的 Claude 對話接回（房間畫面上找不到的也行），像 claude --resume")
-    s.add_argument("--account", default="", help="用哪個 Claude 帳號開（額度欄的名字）；沒給就用預設帳號")
-    s.add_argument("--all", dest="every", action="store_true", help="列出全部資料夾的對話（預設只列目前資料夾的）")
-    sub.add_parser("local", help="本機小幫手：房間畫面接 acc、判斷層的建議（綁 127.0.0.1，見 rooms/local.py）")
+    s = sub.add_parser("lang", help=tr("看或改語言：畫面、指令、送給成員的規則一起換（改只有使用者能做，例如 lang en --user）"))
+    s.add_argument("language", nargs="?", choices=list(i18n.LANGS))
+    sub.add_parser("quota", help=tr("這台機器上每個帳號現在的 5 小時／7 天額度、在跑幾個成員（開成員前先看）"))
+    s = sub.add_parser("pick", help=tr("在這個終端機挑一個這台的 Claude 對話接回（房間畫面上找不到的也行），像 claude --resume"))
+    s.add_argument("--account", default="", help=tr("用哪個 Claude 帳號開（額度欄的名字）；沒給就用預設帳號"))
+    s.add_argument("--all", dest="every", action="store_true", help=tr("列出全部資料夾的對話（預設只列目前資料夾的）"))
+    sub.add_parser("local", help=tr("本機小幫手：房間畫面接 acc、判斷層的建議（綁 127.0.0.1，見 rooms/local.py）"))
 
     t = sub.add_parser("task").add_subparsers(dest="action", required=True)
     _add_t = t.add_parser
@@ -1466,7 +1475,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     stdin_text(a)
     if a.as_user and a.session:
-        sys.exit("--session 和 --user 只能選一個")
+        sys.exit(tr("--session 和 --user 只能選一個"))
     actor = USER if a.as_user else a.session
     if a.cmd == "hook":
         return hook()
@@ -1479,11 +1488,15 @@ def main(argv=None):
     if a.cmd == "quota":
         from rooms import quota
         for row in accounts_now(force=True):
-            print(quota.line(row) + (f"　在跑 {row['running']} 個：{'、'.join(row['running_names'])}" if row.get("running") else ""))
+            print(quota.line(row) + (tr("　在跑 {0} 個：{1}", row['running'], tr('、').join(row['running_names'])) if row.get("running") else ""))
         return
+    if a.cmd == "lang" and not a.language:
+        return print(call("GET", "/api/settings/language"))
     if not actor and a.cmd not in ("overview", "quota"):
-        sys.exit("要帶 --session <自己的 session id>，或 --user")
+        sys.exit(tr("要帶 --session <自己的 session id>，或 --user"))
 
+    if a.cmd == "lang":
+        return print(call("POST", "/api/settings/language", actor, language=a.language))
     if a.cmd == "register":
         return show(call("POST", "/api/register", session=actor, kind=a.kind, name=a.name, platform=a.platform))
     if a.cmd == "rename":
@@ -1524,11 +1537,11 @@ def main(argv=None):
             with urllib.request.urlopen(url, timeout=70) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as error:
-            sys.exit(f"錯誤：{json.loads(error.read().decode('utf-8')).get('error')}")
+            sys.exit(tr("錯誤：{0}", json.loads(error.read().decode('utf-8')).get('error')))
         if a.out:
             with open(os.path.expanduser(a.out), "wb") as fh:
                 fh.write(raw)
-            return print(f"存到 {a.out}（{len(raw)} bytes）")
+            return print(tr("存到 {0}（{1} bytes）", a.out, len(raw)))
         sys.stdout.buffer.write(raw)
         return
     if a.cmd == "quote":
@@ -1547,16 +1560,16 @@ def main(argv=None):
     if a.cmd == "cal":
         if a.action == "add":
             if len(a.args) < 2:
-                raise SystemExit("用法：room cal add 2026-11-08 標題 [--time 14:00] [--note 備註]")
+                raise SystemExit(tr("用法：room cal add 2026-11-08 標題 [--time 14:00] [--note 備註]"))
             return show(call("POST", "/api/calendar", actor, date=a.args[0], title=" ".join(a.args[1:]), time=a.time, note=a.note,
                              rooms=a.rooms or None))
         if a.action == "rm":
             if len(a.args) != 1:
-                raise SystemExit("用法：room cal rm C1")
+                raise SystemExit(tr("用法：room cal rm C1"))
             return show(call("POST", "/api/calendar/remove", actor, id=a.args[0]))
         for e in call("GET", "/api/calendar", actor):
-            where = f"［{'、'.join(e['rooms'])}］" if e.get("rooms") else ""
-            print(f"{e['id']} {e['date']} {e['time'] or '　　　'} {e['title']}{'（' + e['note'] + '）' if e['note'] else ''}{where}（{e['by']} 登記）")
+            where = f"［{tr('、').join(e['rooms'])}］" if e.get("rooms") else ""
+            print(tr("{0} {1} {2} {3}{4}{5}（{6} 登記）", e['id'], e['date'], e['time'] or '　　　', e['title'], tr('（') + e['note'] + tr('）') if e['note'] else '', where, e['by']))
         return
     if a.cmd == "plan":
         return plan_cmd(a, actor)
@@ -1613,31 +1626,31 @@ def main(argv=None):
     if a.cmd == "wait-turn":
         target = agent_of(a.target) if a.target else actor
         got = call("POST", "/api/wait_turn", actor, session=target, on=a.state == "on")
-        return print(f"{got.get('name', target)}：" + ("等這一輪做完再收（做事途中不插話）" if a.state == "on"
-                                                       else "做事途中就送進去（預設）"))
+        return print(tr("{0}：", got.get('name', target)) + (tr("等這一輪做完再收（做事途中不插話）") if a.state == "on"
+                                                       else tr("做事途中就送進去（預設）")))
     if a.cmd == "dnd":
         return show(call("POST", "/api/dnd", actor, session=a.target or actor, on=a.state == "on"))
     if a.cmd == "dm":
         if actor == USER:
-            sys.exit(f"dm 是給 agent 主動私訊{USER_NAME}用的")
+            sys.exit(tr("dm 是給 agent 主動私訊{0}用的", USER_NAME))
         missing = [p for p in a.file or [] if not os.path.isfile(p)]
         if missing:
-            sys.exit("找不到檔案：" + "、".join(missing))
+            sys.exit(tr("找不到檔案：") + tr("、").join(missing))
         if not a.text.strip() and not a.file:
-            sys.exit("訊息不能是空的")
+            sys.exit(tr("訊息不能是空的"))
         room = call("POST", "/api/dm", actor, session=actor)["room_id"]
         files = [upload_file(room, actor, path) for path in a.file or []]
         return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None))
     if a.cmd == "listen":
         if actor == USER:
-            sys.exit("listen 是給 agent 用的")
+            sys.exit(tr("listen 是給 agent 用的"))
         down = False
         while True:
             try:
                 got = call("GET", "/api/listen", session=actor, wait=a.wait,
                        triggers_only=None if a.every else "1")
                 if down:
-                    print("〔房間核心接回來了，繼續監聽〕", flush=True)
+                    print(tr("〔房間核心接回來了，繼續監聽〕"), flush=True)
                     down = False
                 if got["events"]:
                     names = {r["room_id"]: r["name"] for r in call("GET", "/api/rooms", actor)}
@@ -1647,7 +1660,7 @@ def main(argv=None):
                 if a.once:
                     sys.exit(str(error))
                 if not down:      # 斷線只講一次，接回來再講一次
-                    print(f"〔房間核心斷線，持續重連中：{error}〕", flush=True)
+                    print(tr("〔房間核心斷線，持續重連中：{0}〕", error), flush=True)
                     down = True
                 time.sleep(3)
                 continue
@@ -1679,8 +1692,8 @@ def main(argv=None):
             return show(call("PUT", f"/api/rooms/{room}/whiteboard", actor, text=text))
         print(call("GET", f"/api/rooms/{room}/whiteboard", actor))
         for n in call("GET", f"/api/rooms/{room}/neighbors", actor):
-            print(f"\n── 隔壁（{n['side']}）{n['name']}（{n['room_id']}，{OWNER_LABEL} {n['owner_name']}）的白板：只能看 ──")
-            print(n["whiteboard"] or "（空的）")
+            print(tr("\n── 隔壁（{0}）{1}（{2}，{3} {4}）的白板：只能看 ──", n['side'], n['name'], n['room_id'], owner_label(), n['owner_name']))
+            print(n["whiteboard"] or tr("（空的）"))
         return
     if a.cmd == "tools":
         from rooms import codemap
@@ -1688,23 +1701,23 @@ def main(argv=None):
         if a.map:
             tool = next((t for t in tools if t["id"] == a.map or t["name"] == a.map), None)
             if not tool or not tool.get("repo"):
-                sys.exit(f"這間房沒有接上 {a.map}，或它沒登記 repo")
+                sys.exit(tr("這間房沒有接上 {0}，或它沒登記 repo", a.map))
             print(codemap.write(tool["id"], tool["repo"])[1])
             return
         if not tools:
-            print("這間房沒有接上任何工具")
+            print(tr("這間房沒有接上任何工具"))
         for t in tools:
-            print(f"{t['id']} {t['name']}（{TOOL_KINDS.get(t.get('category'), t.get('category'))}）　{t['url']}")
+            print(tr("{0} {1}（{2}）　{3}", t['id'], t['name'], tr(TOOL_KINDS.get(t.get('category'), t.get('category') or '')), t['url']))
             if t.get("repo"):
-                print(f"  repo：{t['repo']}　程式圖：tools --map {t['id']}")
+                print(tr("  repo：{0}　程式圖：tools --map {1}", t['repo'], t['id']))
             if t.get("start"):
-                print(f"  啟動：{t['start']}")
+                print(tr("  啟動：{0}", t['start']))
             if t.get("note"):
-                print(f"  說明：{t['note']}")
+                print(tr("  說明：{0}", t['note']))
         return
     if a.cmd == "hosts":
         for h in call("GET", "/api/hosts", actor):
-            print(f"{h['room_id']} {h['name']}｜{OWNER_LABEL} {h['owner_name'] or '（沒有）'}")
+            print(f"{h['room_id']} {h['name']}｜{owner_label()} {h['owner_name'] or tr('（沒有）')}")
         return
     if a.cmd == "threads":
         return show(call("GET", f"/api/rooms/{room}/threads", actor, all="1" if a.all else None))

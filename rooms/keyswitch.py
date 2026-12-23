@@ -17,6 +17,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from rooms.i18n import tr
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = threading.Lock()
 _status = {"at": 0, "rows": {}}
@@ -79,16 +81,16 @@ def add(name, key):
     """加一把 key：寫成下一個號碼的檔（600），名字記在 names.json。回頁面看的（只有尾三碼）。"""
     key, name = (key or "").strip(), (name or "").strip()
     if not re.fullmatch(r"sk-or-[A-Za-z0-9_-]{20,200}", key):
-        raise ValueError("看起來不是 OpenRouter key（sk-or- 開頭）")
+        raise ValueError(tr("看起來不是 OpenRouter key（sk-or- 開頭）"))
     if len(name) > 40 or any(c in name for c in "\r\n\t"):
-        raise ValueError("名字太長或有換行")
+        raise ValueError(tr("名字太長或有換行"))
     with _lock:
         known = keys()
         if key in known.values():
-            raise ValueError("這把 key 已經在清單裡")
+            raise ValueError(tr("這把 key 已經在清單裡"))
         labels = _names()
         if name and name in {labels.get(s) or "key" + s for s in known}:
-            raise ValueError("名字跟現有的重複")
+            raise ValueError(tr("名字跟現有的重複"))
         os.makedirs(base(), mode=0o700, exist_ok=True)
         slot = str(max(map(int, _slots()), default=0) + 1)
         fd = os.open(_path("key" + slot), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -121,7 +123,7 @@ def _run_on(host, module, payload, timeout):
         __import__("base64").b64encode(json.dumps(payload).encode()).decode() + "')))\n"
     got = subprocess.run([*via, "python3", "-"], input=program, capture_output=True, text=True, timeout=timeout)
     if got.returncode:
-        raise ConnectionError((got.stderr or "連不上").strip().splitlines()[-1][:120] if got.stderr.strip() else "連不上")
+        raise ConnectionError((got.stderr or tr("連不上")).strip().splitlines()[-1][:120] if got.stderr.strip() else tr("連不上"))
     return json.loads(got.stdout.strip().splitlines()[-1])
 
 
@@ -155,6 +157,16 @@ def _collect(op, targets, active=None):
     return rows, reached
 
 
+# keyagent.py 送到各台機器上單獨跑，用不到字串表：它回的說明在這裡才換語言
+AGENT_SAYS = ("檔案讀不到", "程式沒在跑", "容器沒有這個變數", "查不到：", "重啟沒做或失敗：", "檔案裡沒有認得的 key")
+
+
+def _say(text):
+    for known in AGENT_SAYS:
+        text = text.replace(known, tr(known))
+    return text
+
+
 def _public_rows(rows):
     conf, active = _config(), (keys().get(str(_state().get("active"))) or "")
     want = active[-3:]
@@ -162,10 +174,10 @@ def _public_rows(rows):
     for target in conf.get("targets", []):
         row = rows.get(target["id"]) or {}
         tails = row.get("tails") or []
-        out.append({"id": target["id"], "project": target.get("project", ""), "host": target.get("host") or "這台",
+        out.append({"id": target["id"], "project": target.get("project", ""), "host": target.get("host") or tr("這台"),
                     "path": target.get("path", ""), "note": target.get("note", ""), "tails": tails,
-                    "offline": bool(row.get("offline")), "problems": row.get("problems") or [],
-                    "error": row.get("error", ""), "ok": bool(want) and tails == [want] and not row.get("error")})
+                    "offline": bool(row.get("offline")), "problems": [_say(p) for p in row.get("problems") or []],
+                    "error": _say(row.get("error", "")), "ok": bool(want) and tails == [want] and not row.get("error")})
     return out
 
 
@@ -195,7 +207,7 @@ def switch(slot):
     slot = str(slot)
     known = keys()
     if slot not in known:
-        raise ValueError("沒有這把 key")
+        raise ValueError(tr("沒有這把 key"))
     with _lock:
         targets = _config().get("targets", [])
         state = _state()
@@ -243,14 +255,14 @@ def _outside(host, found, conf, tails):
         if why(path):
             skipped += 1
         else:
-            outside.append({"host": host or "這台", "where": path, "tails": ft})
+            outside.append({"host": host or tr("這台"), "where": path, "tails": ft})
     for item in found["containers"]:
-        label = f"容器 {item['name']} 的 {item['var']}"
+        label = tr("容器 {0} 的 {1}", item['name'], item['var'])
         if item["tail"] in tails and item["name"] not in docker:
             if why(label):
                 skipped += 1
             else:
-                outside.append({"host": host or "這台", "where": label, "tails": [item["tail"]]})
+                outside.append({"host": host or tr("這台"), "where": label, "tails": [item["tail"]]})
     return outside, skipped
 
 
@@ -274,13 +286,13 @@ def scan():
             try:
                 _, found = future.result()
             except Exception:
-                result["offline"].append(host or "這台")
+                result["offline"].append(host or tr("這台"))
                 continue
             outside, skipped = _outside(host, found, conf, tails)
             result["outside"] += outside
             result["skipped"] += skipped
             result["scanned"] += found["scanned"]
-            result["procs"][host or "這台"] = {t: n for t, n in found["procs"].items() if t in tails}
+            result["procs"][host or tr("這台")] = {t: n for t, n in found["procs"].items() if t in tails}
         _write_json("scan.json", result)
         return result
     finally:

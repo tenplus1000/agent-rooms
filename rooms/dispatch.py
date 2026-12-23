@@ -34,8 +34,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import paths, perms, procs
-from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME
+from rooms import i18n, paths, perms, procs
+from rooms.i18n import tr
+from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.environ.get("ROOMS_URL", "http://127.0.0.1:8775")
@@ -120,8 +121,10 @@ def call(method, path, **params):
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=70) as resp:
+            i18n.heard(resp.headers)
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
+        i18n.heard(error.headers)
         payload = json.loads(error.read().decode("utf-8"))
         if not payload.get("ok") and 400 <= error.code < 500:
             raise Refused(payload.get("error"))
@@ -176,7 +179,7 @@ def _write_perms_cache(known):
             json.dump(known, fh)
         os.replace(tmp, PERMS_CACHE)
     except OSError as error:
-        log("記不下職位權限的快取", error)
+        log(tr("記不下職位權限的快取"), error)
 
 
 def log(*parts):
@@ -220,10 +223,10 @@ def _start_daemon(home):
         exe = paths.codex_bin(home)
         out = subprocess.run([exe, "app-server", "daemon", "start"], env=dict(os.environ, CODEX_HOME=home),
                              capture_output=True, text=True, timeout=90)
-        log(account_name(home), "背景服務不在，開起來了" if out.returncode == 0 else "背景服務開不起來",
+        log(account_name(home), tr("背景服務不在，開起來了") if out.returncode == 0 else tr("背景服務開不起來"),
             (out.stdout or out.stderr).strip().splitlines()[-1:] if (out.stdout or out.stderr) else "")
     except Exception as error:
-        log(account_name(home), "背景服務開不起來", error)
+        log(account_name(home), tr("背景服務開不起來"), error)
 
 
 def _has_quota(home):
@@ -271,7 +274,7 @@ def locate(thread_id):
     都沒掛就挑還有額度的帳號；每個帳號都沒額度回 ("cli", None, 原因)。
     """
     if _found(DESKTOP_SESSIONS, thread_id):
-        return "desktop", None, "桌面版"
+        return "desktop", None, tr("桌面版")
     # 先問 daemon：剛開、還沒跑過第一輪的對話還沒有紀錄檔。房間開的成員只問它指定的帳號，
     # 免得之前被錯誤載入到別的帳號後，就一直留在那個帳號跑
     member_home = codex_member(thread_id).get("home")
@@ -283,10 +286,10 @@ def locate(thread_id):
         state, error = adapter("cli", sock, {"method": "thread/state", "params": {"threadId": thread_id}})
         if not error and (state.get("threadRuntimeStatus") or {}).get("type") in ("idle", "active"):
             _seen_home(thread_id, home)
-            return "cli", sock, f"{account_name(home)}（對話掛在這個帳號）"
+            return "cli", sock, tr("{0}（對話掛在這個帳號）", account_name(home))
     if seen in ACCOUNTS and member_home not in ACCOUNTS and _running_sock(seen):
         # 上次在這個帳號活著、這次沒問到：留在原帳號，不換到別的帳號去載它
-        return "cli", _sock(seen), f"{account_name(seen)}（上次在這個帳號）"
+        return "cli", _sock(seen), tr("{0}（上次在這個帳號）", account_name(seen))
     if not _found(WSL_SESSIONS, thread_id):
         return None
     # 房間開的成員開在哪個帳號就一直用那個：spawn 指定帳號常是為了額度分配（例如某帳號的額度另有用途），
@@ -294,12 +297,12 @@ def locate(thread_id):
     home = member_home
     if home in ACCOUNTS:
         if _has_quota(home):
-            return "cli", _sock(home), f"{account_name(home)}（開成員時指定的帳號）"
-        return "cli", None, f"{account_name(home)} 的額度用完了（開成員時指定這個帳號，不換）"
+            return "cli", _sock(home), tr("{0}（開成員時指定的帳號）", account_name(home))
+        return "cli", None, tr("{0} 的額度用完了（開成員時指定這個帳號，不換）", account_name(home))
     for home in ACCOUNTS:
         if _has_quota(home):
-            return "cli", _sock(home), f"{account_name(home)}（還有額度）"
-    return "cli", None, "每個 Codex 帳號的額度都用完了"
+            return "cli", _sock(home), tr("{0}（還有額度）", account_name(home))
+    return "cli", None, tr("每個 Codex 帳號的額度都用完了")
 
 
 def account_name(home):
@@ -322,14 +325,14 @@ def check_model(home, model, effort):
     """先問那個帳號有沒有這個模型、支不支援這個推理強度，錯了在開對話前就說。"""
     got, error = adapter("cli", _sock(home), {"method": "model/list", "params": {}})
     if error:
-        raise RuntimeError(f"{account_name(home)} 查不到可用的模型：{error}")
+        raise RuntimeError(tr("{0} 查不到可用的模型：{1}", account_name(home), error))
     models = {m.get("model") or m.get("id"): m for m in got.get("data", [])}
     name = model or next((k for k, m in models.items() if m.get("isDefault")), None)
     if model and model not in models:
-        raise RuntimeError(f"{account_name(home)} 沒有 {model}（有：{'、'.join(models)}）")
+        raise RuntimeError(tr("{0} 沒有 {1}（有：{2}）", account_name(home), model, tr('、').join(models)))
     efforts = [e.get("reasoningEffort") for e in (models.get(name) or {}).get("supportedReasoningEfforts", [])]
     if effort and efforts and effort not in efforts:
-        raise RuntimeError(f"{name} 不支援推理 {effort}（可以：{'、'.join(efforts)}）")
+        raise RuntimeError(tr("{0} 不支援推理 {1}（可以：{2}）", name, effort, tr('、').join(efforts)))
 
 
 def spawn(cwd, account=None, model=None, effort=None):
@@ -343,13 +346,13 @@ def spawn(cwd, account=None, model=None, effort=None):
     by_name = {account_name(h): h for h in ACCOUNTS}
     if account:
         if account not in by_name:
-            raise RuntimeError(f"沒有這個 Codex 帳號：{account}（有：{'、'.join(by_name)}）")
+            raise RuntimeError(tr("沒有這個 Codex 帳號：{0}（有：{1}）", account, tr('、').join(by_name)))
         homes = [by_name[account]]
     else:
         order = [by_name[n] for n in SPAWN_ORDER if n in by_name]
         homes = [h for h in order + [h for h in ACCOUNTS if h not in order] if _has_quota(h)]
         if not homes:
-            raise RuntimeError("Codex 帳號的額度都用完了")
+            raise RuntimeError(tr("Codex 帳號的額度都用完了"))
     errors = []
     for home in homes:
         if model or effort:
@@ -365,8 +368,8 @@ def spawn(cwd, account=None, model=None, effort=None):
             with open(os.path.join(CODEX_MEMBERS, got["threadId"] + ".json"), "w", encoding="utf-8") as fh:
                 json.dump({"model": model, "effort": effort, "account": account_name(home), "home": home}, fh)
             return got["threadId"], home
-        errors.append(f"{account_name(home)}：{error}")
-    raise RuntimeError("開不了新的 Codex 對話：" + "；".join(errors))
+        errors.append(tr("{0}：{1}", account_name(home), error))
+    raise RuntimeError(tr("開不了新的 Codex 對話：") + tr("；").join(errors))
 
 
 def window_holder(thread_id):
@@ -403,7 +406,7 @@ def adapter(kind, sock, request):
     try:
         out = json.loads(proc.stdout.strip().splitlines()[-1])
     except Exception:
-        return None, f"轉接器沒有回 JSON（exit {proc.returncode}）：{proc.stderr.strip()[:200]}"
+        return None, tr("轉接器沒有回 JSON（exit {0}）：{1}", proc.returncode, proc.stderr.strip()[:200])
     if "error" in out:
         return None, out["error"].get("message", "")
     return out.get("result"), None
@@ -436,7 +439,7 @@ def render(room, session, events):
     from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
-    rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
+    rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          maintainer_line=maintainer_line(overview), scope_line=scope_line(overview, session, room, codex=True))
     g = (overview.get("globals") or {}).get(session)
@@ -449,8 +452,8 @@ def render(room, session, events):
     names = room_names(overview, room)
     lines = [line_for(e, names, session, here=room["room_id"], codex=True) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
-    return (REOPEN_MARK + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
-            + "\n\n房間的新訊息：\n" + "\n".join(lines))
+    return (tr(REOPEN_MARK) + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
+            + tr("\n\n房間的新訊息：\n") + "\n".join(lines))
 
 
 def batch_of(got):
@@ -477,7 +480,7 @@ def is_dm(events):
 def render_dm(events):
     """使用者的私訊：等於直接在它的視窗打字，不附房間規則和背景。開頭標 REOPEN_MARK：hook 看得出是房間送進去的。"""
     from rooms.cli import line_for
-    return REOPEN_MARK + "\n".join(line_for(e, "") for e in events)
+    return tr(REOPEN_MARK) + "\n".join(line_for(e, "") for e in events)
 
 
 def room_projects(room_id, session, codex=False):
@@ -486,7 +489,7 @@ def room_projects(room_id, session, codex=False):
     try:
         return room_plan_text(call("GET", "/api/plan", **{"as": session}), room_id, codex)
     except Exception as error:
-        log(session, "讀不到看板", error)
+        log(session, tr("讀不到看板"), error)
         return ""
 
 
@@ -509,13 +512,13 @@ class Worker(threading.Thread):
             call("POST", "/api/delivery", session=self.session, action=action, detail=detail, light=light,
                  notify=list(notify), rooms=list(rooms))
         except Exception as error:
-            log("記錄失敗", error)
+            log(tr("記錄失敗"), error)
 
     def fail(self, action, detail, events):
         """送不到：亮燈，並在房裡告訴找他的人。同一批只通知一次，之後重試只記紀錄。"""
         key = (action, events[-1]["seq"])
         if self.reported == key:
-            log(self.session, action, "（已通知過）", detail)
+            log(self.session, action, tr("（已通知過）"), detail)
             return
         self.reported = key
         senders, rooms = [], []
@@ -538,7 +541,7 @@ class Worker(threading.Thread):
                 if off and last_seen(self.session) > off["at"] + OWN_ECHO:
                     #使用者回到這個對話打字了：標回線上，留著的訊息下一圈就補送
                     call("POST", "/api/off", session=self.session, on=0, **{"as": self.session})
-                    self.note("online", "使用者回到這個對話了，標回線上，補送留著的訊息")
+                    self.note("online", tr("使用者回到這個對話了，標回線上，補送留著的訊息"))
                     continue
                 if not got["events"]:
                     continue
@@ -548,14 +551,14 @@ class Worker(threading.Thread):
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
                 if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):      # 使用者自己打的字不受次數限制
                     if held != ("cap", events[-1]["seq"]):
-                        self.note("capped", f"一小時內已叫醒 {CAP_PER_HOUR} 次，先停；訊息留著", light=True)
+                        self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP_PER_HOUR), light=True)
                         held = ("cap", events[-1]["seq"])
                     time.sleep(60)
                     continue
                 if not self.stop:               # 剛離開房間就不送了
                     self.deliver(room_id, events)
             except Exception as error:
-                log(self.session, "錯誤", error)
+                log(self.session, tr("錯誤"), error)
                 time.sleep(BACKOFF["error"])
 
     def confirm_closed(self, wait=10):
@@ -575,24 +578,24 @@ class Worker(threading.Thread):
         if seen > self.user_seen and not (self.last_sent and abs(seen - self.last_sent) < OWN_ECHO):
             got = call("POST", "/api/user_here", session=self.session)
             if got.get("resumed"):
-                self.note("resumed", "使用者在這個對話講話了，房間解除暫停")
+                self.note("resumed", tr("使用者在這個對話講話了，房間解除暫停"))
         self.user_seen = max(self.user_seen, seen)
 
     def deliver(self, room_id, events):
         where = locate(self.session)
         if where is None:
-            self.fail("not_found", "找不到這個 Codex 對話的紀錄（不是 Codex，或還沒開始過）", events)
+            self.fail("not_found", tr("找不到這個 Codex 對話的紀錄（不是 Codex，或還沒開始過）"), events)
             time.sleep(BACKOFF["unavailable"])
             return
         kind, sock, why = where
         if kind == "cli" and sock is None:
-            self.fail("unavailable", why + "；訊息留著，之後會再試", events)
+            self.fail("unavailable", why + tr("；訊息留著，之後會再試"), events)
             time.sleep(BACKOFF["unavailable"])
             return
         state, error = adapter(kind, sock, {"method": "thread/state", "params": {"threadId": self.session}})
         if error:
             reason = "desktop_closed" if kind == "desktop" else "unavailable"
-            self.fail(reason, f"問不到對話狀態：{error}；訊息留著，之後會再試", events)
+            self.fail(reason, tr("問不到對話狀態：{0}；訊息留著，之後會再試", error), events)
             time.sleep(BACKOFF[reason])
             return
         call("POST", "/api/touch", session=self.session)
@@ -600,7 +603,7 @@ class Worker(threading.Thread):
         if status == "active" and user_active(self.session, self.last_sent):
             # 正在跑的是使用者剛開的那一輪：不插進去，等它跑完（閒下來）馬上送
             if self.held != events[-1]["seq"]:
-                self.note("delayed", "使用者正在跟它講話，等那一輪跑完再送")
+                self.note("delayed", tr("使用者正在跟它講話，等那一輪跑完再送"))
                 self.held = events[-1]["seq"]
             time.sleep(BACKOFF["user_turn"])
             return
@@ -608,22 +611,22 @@ class Worker(threading.Thread):
         if blocked and kind == "desktop":
             # 桌面版走桌面程式內部的 IPC（沒有公開文件、隨版本改），送出的沙盒設定有沒有生效房間確認不了；
             # 確認不了就不送，訊息留著，免得受限的職位拿到一輪可以寫檔的
-            self.fail("readonly_unavailable", "這個對話的職位不允許改檔，但它開在 Codex 桌面版，房間送進去的那一輪沒辦法設成唯讀，"
-                      "所以不替它送；訊息留著。改用 CLI 開這個對話（codex resume），或由使用者在職位的「權限」打開改檔", events)
+            self.fail("readonly_unavailable", tr("這個對話的職位不允許改檔，但它開在 Codex 桌面版，房間送進去的那一輪沒辦法設成唯讀，"
+                      "所以不替它送；訊息留著。改用 CLI 開這個對話（codex resume），或由使用者在職位的「權限」打開改檔"), events)
             time.sleep(BACKOFF["unavailable"])
             return
         if status == "active" and blocked:
             # 插話（turn/steer）只是把訊息加進正在跑的那一輪，沙盒沿用那一輪的；那一輪可能是使用者在視窗裡開的、可以寫檔。
             # 等它跑完，用新的一輪（turn/start 帶唯讀）送進去
             if self.held != ("readonly", events[-1]["seq"]):
-                self.note("delayed", "職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送")
+                self.note("delayed", tr("職位不允許改檔：不插進正在跑的那一輪，等它跑完用唯讀的新一輪送"))
                 self.held = ("readonly", events[-1]["seq"])
             time.sleep(BACKOFF["user_turn"])
             return
         if status == "active" and self.wait_turn:
             # 成員設了「等這一輪做完再收」：不插話（turn/steer），等它跑完用新的一輪（turn/start）送
             if self.held != ("wait_turn", events[-1]["seq"]):
-                self.note("delayed", "這個成員設了等這一輪做完再收：不插進正在跑的那一輪，等它跑完再送")
+                self.note("delayed", tr("這個成員設了等這一輪做完再收：不插進正在跑的那一輪，等它跑完再送"))
                 self.held = ("wait_turn", events[-1]["seq"])
             time.sleep(BACKOFF["user_turn"])
             return
@@ -632,22 +635,22 @@ class Worker(threading.Thread):
         elif status == "idle":
             method = "turn/start"
         elif status == "notLoaded" and kind == "cli" and window_open(self.session):
-            self.fail("detached", "那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
-                      f"關掉那個視窗、用 {resume_hint(self.session, window_holder(self.session))} 重開後會自動補送", events)
+            self.fail("detached", tr("那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
+                      "關掉那個視窗、用 {0} 重開後會自動補送", resume_hint(self.session, window_holder(self.session))), events)
             time.sleep(BACKOFF["detached"])
             return
         elif status == "notLoaded" and kind == "cli" and self.headless:
             method = "turn/start"            # 轉接器會先在背景載入（thread/resume）再送
-            why += "，背景載入（" + ("房間開的" if self.headless.get("spawned") else "被叫回來的") + "）"
+            why += tr("，背景載入（") + (tr("房間開的") if self.headless.get("spawned") else tr("被叫回來的")) + tr("）")
         elif status == "notLoaded" and not self.confirm_closed():
             return
         elif status == "notLoaded":
             # 視窗關了：使用者關掉就是不要它跑。標下線、訊息留著，他回到那個對話打字時才補送
-            call("POST", "/api/off", session=self.session, on=1, reason="視窗關了", **{"as": self.session})
-            self.note("offline", f"視窗關了，標成下線；{len(events)} 則訊息留著，使用者回到那個對話打字時補送")
+            call("POST", "/api/off", session=self.session, on=1, reason=tr("視窗關了"), **{"as": self.session})
+            self.note("offline", tr("視窗關了，標成下線；{0} 則訊息留著，使用者回到那個對話打字時補送", len(events)))
             return
         else:
-            self.fail("unavailable", f"對話狀態是 {status}（可能是額度用完），訊息留著，之後會再試", events)
+            self.fail("unavailable", tr("對話狀態是 {0}（可能是額度用完），訊息留著，之後會再試", status), events)
             time.sleep(BACKOFF["unavailable"])
             return
         room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
@@ -664,12 +667,12 @@ class Worker(threading.Thread):
             params.update({k: v for k, v in chosen.items() if v and k in ("model", "effort")})
         result, error = adapter(kind, sock, {"method": method, "params": params})
         if error and "No message sent" in error:
-            log(self.session, "狀態剛好變了，重試", error)
+            log(self.session, tr("狀態剛好變了，重試"), error)
             time.sleep(BACKOFF["race"])
             return
         if error and DETACHED in error:
-            self.fail("detached", "那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
-                      f"關掉那個視窗、用 {resume_hint(self.session, window_holder(self.session))} 重開後會自動補送", events)
+            self.fail("detached", tr("那個 Codex 視窗沒接上房間（帶了 -c 這類參數開的視窗會自己獨立跑），訊息留著；"
+                      "關掉那個視窗、用 {0} 重開後會自動補送", resume_hint(self.session, window_holder(self.session))), events)
             time.sleep(BACKOFF["detached"])
             return
         # 送出去了，或結果不確定：都推進游標，不自動重送
@@ -680,16 +683,16 @@ class Worker(threading.Thread):
         self.last_sent = time.time()
         self.sent.append(self.last_sent)
         if error:
-            self.fail("uncertain", f"{method} 送出後結果不確定（不會自動重送），請看那個對話有沒有收到：{error}", events)
+            self.fail("uncertain", tr("{0} 送出後結果不確定（不會自動重送），請看那個對話有沒有收到：{1}", method, error), events)
             return
         self.reported = None
-        self.note(method.split("/")[1], f"{why} 送了 {len(events)} 則（到 #{events[-1]['seq']}）")
+        self.note(method.split("/")[1], tr("{0} 送了 {1} 則（到 #{2}）", why, len(events), events[-1]['seq']))
         # 送進去不等於跑得起來（例如額度用完會在幾秒內失敗）：回頭看一眼
         time.sleep(AFTER_CHECK)
         after, error = adapter(kind, sock, {"method": "thread/state", "params": {"threadId": self.session}})
         status = None if error else (after.get("threadRuntimeStatus") or {}).get("type")
         if status == "systemError":
-            self.fail("failed_after", "訊息送進去了，但那一輪沒跑起來（對話變成錯誤狀態，常見是額度用完）", events)
+            self.fail("failed_after", tr("訊息送進去了，但那一輪沒跑起來（對話變成錯誤狀態，常見是額度用完）"), events)
 
 
 def codex_rollout(thread_id):
@@ -734,8 +737,8 @@ def codex_dm_answers(agents):
                 continue
             waiting = [w for w in waiting if w["seq"] not in seqs]
             call("POST", "/api/dm/answer", session=a["session"], text=end["text"], turn=end["turn"], seqs=seqs,
-                 why="這一輪被中斷了，沒有回答。" if end["aborted"] else "")
-            log(a["session"], "私訊的回答貼進對話頻道", seqs)
+                 why=tr("這一輪被中斷了，沒有回答。") if end["aborted"] else "")
+            log(a["session"], tr("私訊的回答貼進對話頻道"), seqs)
 
 
 def spawn_claude(cwd, account, model=None, effort=None, mode=None):
@@ -745,7 +748,7 @@ def spawn_claude(cwd, account, model=None, effort=None, mode=None):
     回 (session id, 帳號資料夾)。"""
     import uuid
     if account not in CLAUDE_NAMES:
-        raise RuntimeError(f"沒有這個 Claude 帳號：{account}（有：{'、'.join(CLAUDE_NAMES)}；在 ROOMS_CLAUDE_HOMES 設）")
+        raise RuntimeError(tr("沒有這個 Claude 帳號：{0}（有：{1}；在 ROOMS_CLAUDE_HOMES 設）", account, tr('、').join(CLAUDE_NAMES)))
     session = str(uuid.uuid4())
     os.makedirs(CLAUDE_MEMBERS, exist_ok=True)
     member = {"account": account, "home": CLAUDE_NAMES[account], "cwd": cwd, "model": model, "effort": effort,
@@ -764,7 +767,7 @@ def claude_member(session):
 
 
 def claude_member_hint(session, member):
-    return f"CLAUDE_CONFIG_DIR={member['home']} claude --resume {session}（在 {member['cwd']}）"
+    return tr("CLAUDE_CONFIG_DIR={0} claude --resume {1}（在 {2}）", member['home'], session, member['cwd'])
 
 
 def claude_homes():
@@ -1022,7 +1025,7 @@ def prepare_resume(path, home, session=""):
     try:
         return claude_records.prepare(path, home, claude_homes(), log=lambda *a: log(session, *a))
     except OSError as error:
-        log(session, "改寫帳號紀錄失敗", error)
+        log(session, tr("改寫帳號紀錄失敗"), error)
         return {"changed": 0, "skipped": [], "remote_control": False, "same_account": True}
 
 
@@ -1065,12 +1068,14 @@ def account_home(kind, name):
     return next((r["home"] for r in window_accounts(kind) if r["name"] == name), None)
 
 
-REOPEN_PROMPT = f"{REOPEN_MARK}你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
+REOPEN_PROMPT = "你的視窗關掉了，房間有人找你；新訊息附在下面，照平常處理。"
 
 
 def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     """開一個新視窗接回這個 Claude 對話。成功回 None，不行就回原因。
     prompt=None：只接回對話、不送任何話（使用者在房間頁面按「開視窗」，要自己接著打）。"""
+    if prompt == REOPEN_PROMPT:
+        prompt = tr(REOPEN_MARK) + tr(REOPEN_PROMPT)
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     # 換帳號接回：先把紀錄裡的帳號改成這次要開的帳號，電腦上不擋、Remote Control 的舊紀錄也照樣看得到
@@ -1085,8 +1090,8 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
         + (["--remote-control"] if remote else []) + ([prompt] if prompt else [])
     with open(script, "w", encoding="utf-8") as fh:
         # shell 的引號用 shlex：json.dumps 會把中文資料夾寫成 \uXXXX，bash 看不懂，cd 失敗就退回家目錄
-        fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
-                 f"cd {shlex.quote(cwd)} || cd ~\n"
+        fh.write(tr("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
+                 "cd {0} || cd ~\n", shlex.quote(cwd))
                  + (f"export CLAUDE_CONFIG_DIR={shlex.quote(home)}\n" if home and home != CLAUDE_HOME else "")
                  + "exec " + " ".join(shlex.quote(a) for a in args) + "\n")
     os.chmod(script, 0o700)
@@ -1113,7 +1118,7 @@ def _launch_mac(script, name):
         subprocess.Popen(mac_command(script, name), start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as error:
-        return f"開不了終端機：{error}"
+        return tr("開不了終端機：{0}", error)
     return None
 
 
@@ -1135,11 +1140,11 @@ def linux_command(script, name):
 def _launch_linux(script, name):
     command = linux_command(script, name)
     if not command:
-        return "這台 Linux 找不到終端機程式（x-terminal-emulator、gnome-terminal、konsole、xterm…），可以設 ROOMS_CLAUDE_OPEN"
+        return tr("這台 Linux 找不到終端機程式（x-terminal-emulator、gnome-terminal、konsole、xterm…），可以設 ROOMS_CLAUDE_OPEN")
     try:
         subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as error:
-        return f"開不了終端機：{error}"
+        return tr("開不了終端機：{0}", error)
     return None
 
 
@@ -1156,7 +1161,7 @@ def launch_window(script, name):
         return _launch_linux(script, name)
     home = paths.windows_home()
     if not home:
-        return "找不到 Windows 的使用者資料夾，開不了 Windows Terminal（可以設 ROOMS_CLAUDE_OPEN 或 ROOMS_WINDOWS_HOME）"
+        return tr("找不到 Windows 的使用者資料夾，開不了 Windows Terminal（可以設 ROOMS_CLAUDE_OPEN 或 ROOMS_WINDOWS_HOME）")
     wt = home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
     wsl = ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-l", script]
     command = [str(wt), "-w", "new", "--title", name] + wsl if wt.exists() else \
@@ -1195,8 +1200,8 @@ def open_codex(thread_id, name, home, cwd):
     script = os.path.join(state, f"reopen-{thread_id}.sh")
     exe = paths.codex_bin(home)
     with open(script, "w", encoding="utf-8") as fh:
-        fh.write("#!/bin/bash -l\n# 房間轉送程式產生：接手 Codex 對話\n"
-                 f"cd {shlex.quote(cwd)} || cd ~\n"
+        fh.write(tr("#!/bin/bash -l\n# 房間轉送程式產生：接手 Codex 對話\n"
+                 "cd {0} || cd ~\n", shlex.quote(cwd))
                  + (f"export CODEX_HOME={shlex.quote(home)}\n" if os.path.realpath(home) != os.path.realpath(os.path.expanduser("~/.codex")) else "")
                  + f"exec {shlex.quote(exe)} resume {shlex.quote(thread_id)}\n")
     os.chmod(script, 0o700)
@@ -1261,10 +1266,10 @@ class ClaudeWorker(Worker):
             return False                            # 不在房裡、或使用者標了下線：不吵它
         quota_woken(self.session, hit)
         hm = lambda t: time.strftime("%H:%M", time.localtime(t))
-        text = (f"@{me['name']} （房間代發）額度已經重置（{hm(reset - 60)}）。你在 {hm(hit)} 撞到額度上限停下來，"
-                f"那之後房間送來的訊息可能沒處理到：先 room read 看 {hm(hit)} 之後的紀錄，再接著做停下來前手上的工作。")
+        text = (tr("@{0} （房間代發）額度已經重置（{1}）。你在 {2} 撞到額度上限停下來，"
+                "那之後房間送來的訊息可能沒處理到：先 room read 看 {3} 之後的紀錄，再接著做停下來前手上的工作。", me['name'], hm(reset - 60), hm(hit), hm(hit)))
         call("POST", f"/api/rooms/{me['room_id']}/post", text=text, **{"as": self.session})
-        self.note("quota_wake", f"額度在 {hm(reset - 60)} 重置，叫醒它接著做（{hm(hit)} 撞到上限）")
+        self.note("quota_wake", tr("額度在 {0} 重置，叫醒它接著做（{1} 撞到上限）", hm(reset - 60), hm(hit)))
         return True
 
     def run(self):
@@ -1289,8 +1294,8 @@ class ClaudeWorker(Worker):
                     events = calls_for(self.session, got["events"])
                     if events and not hook_waiting(self.session) and claude_idle(self.session) \
                             and time.time() - datetime.datetime.fromisoformat(events[0]["at"]).timestamp() > HOOK_GRACE:
-                        self.fail("hook_gone", "視窗開著，但它在背景等房間的 hook 已經結束了（等太久被 Claude Code 收掉）；"
-                                  "在那個視窗打一句話就會接上，訊息留著", events)
+                        self.fail("hook_gone", tr("視窗開著，但它在背景等房間的 hook 已經結束了（等太久被 Claude Code 收掉）；"
+                                  "在那個視窗打一句話就會接上，訊息留著"), events)
                         time.sleep(60)
                         continue
                     time.sleep(15)
@@ -1308,8 +1313,8 @@ class ClaudeWorker(Worker):
                     selfish = any(e.get("self_call") and e.get("from") == self.session for e in events)
                     tries = self.self_tries.get(opened_seq, 1)
                     if not (selfish and tries < SELF_TRIES and time.time() - opened >= SELF_RETRY):
-                        why = f"叫醒自己試了 {tries} 次都沒接起來，不再送" if selfish and tries >= SELF_TRIES else \
-                            "開過視窗接回對話，但它沒有接起來（視窗被關掉、或停在確認畫面）；訊息留著，有新的事再開"
+                        why = tr("叫醒自己試了 {0} 次都沒接起來，不再送", tries) if selfish and tries >= SELF_TRIES else \
+                            tr("開過視窗接回對話，但它沒有接起來（視窗被關掉、或停在確認畫面）；訊息留著，有新的事再開")
                         if not selfish or tries >= SELF_TRIES:
                             self.fail("reopen_failed", why, events)
                         time.sleep(60)
@@ -1322,15 +1327,15 @@ class ClaudeWorker(Worker):
                 name = next((a["name"] for a in call("GET", "/api/overview")["agents"] if a["session"] == self.session), self.session[:8])
                 why = open_claude(self.session, name, found[1], found[2], found[3])
                 if why:
-                    self.fail("desktop_closed", f"視窗關了，{why}；訊息留著", events)
+                    self.fail("desktop_closed", tr("視窗關了，{0}；訊息留著", why), events)
                     time.sleep(BACKOFF["desktop_closed"])
                     continue
                 opened, opened_seq = time.time(), events[-1]["seq"]
                 reopened(self.session, opened_seq)
                 self.reported = None
-                self.note("reopen", f"視窗關了，開新視窗接回這個對話（{len(events)} 則等著）")
+                self.note("reopen", tr("視窗關了，開新視窗接回這個對話（{0} 則等著）", len(events)))
             except Exception as error:
-                log(self.session, "Claude 盯著時出錯", error)
+                log(self.session, tr("Claude 盯著時出錯"), error)
                 time.sleep(BACKOFF["error"])
 
 
@@ -1524,12 +1529,12 @@ class HeadlessClaudeWorker(Worker):
                 room_id, events = batch_of(got)
                 self.sent = [t for t in self.sent if time.time() - t < 3600]
                 if len(self.sent) >= CAP_PER_HOUR and not is_dm(events):
-                    self.note("capped", f"一小時內已叫醒 {CAP_PER_HOUR} 次，先停；訊息留著", light=True)
+                    self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP_PER_HOUR), light=True)
                     time.sleep(60)
                     continue
                 self.turn(room_id, events)
             except Exception as error:
-                log(self.session, "Claude 成員出錯", error)
+                log(self.session, tr("Claude 成員出錯"), error)
                 time.sleep(BACKOFF["error"])
 
     def turn(self, room_id, events, prompt=None):
@@ -1598,9 +1603,9 @@ class HeadlessClaudeWorker(Worker):
                 call("POST", "/api/touch", session=self.session)
                 self.last_sent = time.time()
                 self.sent.append(self.last_sent)
-                self.note("turn", f"背景跑 claude -p（{member['account']}）送了 {len(events)} 則（到 #{events[-1]['seq']}）")
+                self.note("turn", tr("背景跑 claude -p（{0}）送了 {1} 則（到 #{2}）", member['account'], len(events), events[-1]['seq']))
             except Exception as error:
-                log(self.session, "登記那一輪時出錯（那一輪照跑）", error)
+                log(self.session, tr("登記那一輪時出錯（那一輪照跑）"), error)
             running = os.path.join(CLAUDE_MEMBERS, "running", self.session + ".pid")
             os.makedirs(os.path.dirname(running), exist_ok=True)
             with open(running, "w") as fh:
@@ -1643,46 +1648,46 @@ class HeadlessClaudeWorker(Worker):
                 first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
                 call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
             at = datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M")
-            self.fail("quota_wait", f"{member['account']} 的額度用完了，這一批留著，約 {at} 重置後自動補送", events)
+            self.fail("quota_wait", tr("{0} 的額度用完了，這一批留著，約 {1} 重置後自動補送", member['account'], at), events)
             return
         if blocked:
             switched = [r for r in refusals if r.get("subtype") == "model_refusal_fallback" and r.get("fallback_model")]
-            how = (f"已自動換成 {switched[-1]['fallback_model']} 重跑" + ("，換了還是被擋" if errored else "")) if switched \
-                else "沒有換模型"
+            how = (tr("已自動換成 {0} 重跑", switched[-1]['fallback_model']) + (tr("，換了還是被擋") if errored else "")) if switched \
+                else tr("沒有換模型")
             if ran_56:
                 # 5.6 特別容易被擋：不讓它自己換（--settings 帶 switchModelsOnFlag=false），擋一次就請主持跟 使用者 講
                 #
                 if errored:
                     self.mark_off_blocked()
-                self.safeguard_to_hosts(room_id, events, f"這一輪被模型的安全過濾擋下（{said[:80]}…），{how}"
-                                        + ("，已先標下線" if errored else "") + "。這是 5.6 的成員")
+                self.safeguard_to_hosts(room_id, events, tr("這一輪被模型的安全過濾擋下（{0}…），{1}", said[:80], how)
+                                        + (tr("，已先標下線") if errored else "") + tr("。這是 5.6 的成員"))
             elif member["blocked_streak"] == self.BLOCKED_TO_TELL:
                 # 不是 5.6：照 Claude Code 預設，被擋自動換模型重跑；同一個成員連續兩輪被擋（換了重跑也算）才找主持
                 #
                 if errored:
                     self.mark_off_blocked()
-                self.safeguard_to_hosts(room_id, events, f"連續 {member['blocked_streak']} 輪被模型的安全過濾擋下"
-                                        f"（這一輪{how}）" + ("，已先標下線" if errored else ""))
+                self.safeguard_to_hosts(room_id, events, tr("連續 {0} 輪被模型的安全過濾擋下"
+                                        "（這一輪{1}）", member['blocked_streak'], how) + (tr("，已先標下線") if errored else ""))
             elif errored:
                 # 換了也被擋、或沒有能換的模型：照原本的做法標下線、告訴找他的人
                 self.mark_off_blocked()
-                self.fail("safeguard", f"這一輪被模型的安全過濾擋下（{said[:80]}…），{how}。擋過的對話再送也會被擋，"
-                          f"已標下線；同一段請開新成員從頭接，答案檔裡已寫的不用重做", events)
+                self.fail("safeguard", tr("這一輪被模型的安全過濾擋下（{0}…），{1}。擋過的對話再送也會被擋，"
+                          "已標下線；同一段請開新成員從頭接，答案檔裡已寫的不用重做", said[:80], how), events)
             else:
-                self.note("model_fallback", f"這一輪被模型的安全過濾擋下，{how}（連續第 {member['blocked_streak']} 輪）")
+                self.note("model_fallback", tr("這一輪被模型的安全過濾擋下，{0}（連續第 {1} 輪）", how, member['blocked_streak']))
             if errored:
-                self.dm_done("", "這一輪被模型的安全過濾擋下，沒有回答。")
+                self.dm_done("", tr("這一輪被模型的安全過濾擋下，沒有回答。"))
                 return
         if done.returncode or result.get("is_error"):
             # 沒有 result 的錯誤（例如 2.1.355 跨帳號續接被拒：subtype=error_during_execution）原因在 errors 陣列，stderr 也有一份
             errors = result.get("errors") if isinstance(result.get("errors"), list) else []
             why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
-            self.fail("failed_after", f"那一輪沒跑完（{why[:200] or '程式被停掉或中斷，沒有留下原因'}）；"
-                      f"訊息已送過不重送，可用 {claude_member_hint(self.session, member)} 接上看", events)
-            self.dm_done("", "這一輪沒跑完，沒有回答。")
+            self.fail("failed_after", tr("那一輪沒跑完（{0}）；"
+                      "訊息已送過不重送，可用 {1} 接上看", why[:200] or tr('程式被停掉或中斷，沒有留下原因'), claude_member_hint(self.session, member)), events)
+            self.dm_done("", tr("這一輪沒跑完，沒有回答。"))
             return
         self.reported = None
-        log(self.session, "那一輪跑完", f"{result.get('duration_ms', 0) / 1000:.0f} 秒")
+        log(self.session, tr("那一輪跑完"), tr("{0:.0f} 秒", result.get('duration_ms', 0) / 1000))
         # 2.1.353 起，背景工作接著又跑一輪時，result 只剩最後一輪的話，前面幾輪的答案在 earlier_results（舊的在前）；
         # 正式交件常在前面那段，代貼要整段一起貼，不能只貼最後一句
         earlier = result.get("earlier_results")
@@ -1704,7 +1709,7 @@ class HeadlessClaudeWorker(Worker):
             try:
                 return bool(call("POST", "/api/dm/answer", session=self.session, text=text, why=why).get("posted"))
             except Exception as error:
-                log(self.session, "交私訊的回答失敗", error)
+                log(self.session, tr("交私訊的回答失敗"), error)
         return False
 
     def asked_in(self, room_id, events):
@@ -1724,13 +1729,13 @@ class HeadlessClaudeWorker(Worker):
                 if not any(e.get("from") == self.session and e.get("type") == "post" for e in after):
                     silent[rid] = es
             except Exception as error:
-                log(self.session, "看不到它有沒有在房裡回話", rid, error)
+                log(self.session, tr("看不到它有沒有在房裡回話"), rid, error)
         return silent
 
     def private_turn(self, room_id, events):
         silent = [e for es in self.silent_in(room_id, events).values() for e in es]
         if silent:
-            self.fail("no_reply", f"這一輪中途 {USER_NAME} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", silent)
+            self.fail("no_reply", tr("這一輪中途 {0} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", USER_NAME), silent)
 
     # 5.6 的背景成員被安全過濾擋下時不讓 Claude Code 自己換模型（-p 沒設這個鍵就會換模型重跑，房間看起來像正常完成）
     NO_MODEL_SWITCH = json.dumps({"switchModelsOnFlag": False})
@@ -1739,9 +1744,9 @@ class HeadlessClaudeWorker(Worker):
     def mark_off_blocked(self):
         # 擋過的對話再送多半還是被擋：先標下線，不再對它重送、白白多燒一輪；主持可以 on 叫回
         try:
-            call("POST", "/api/off", session=self.session, on=1, reason="被安全過濾擋下", **{"as": self.session})
+            call("POST", "/api/off", session=self.session, on=1, reason=tr("被安全過濾擋下"), **{"as": self.session})
         except Exception as error:
-            log(self.session, "標下線失敗", error)
+            log(self.session, tr("標下線失敗"), error)
 
     def safeguard_to_hosts(self, room_id, events, what):
         """被安全過濾擋下：亮燈，並叫醒這批訊息所在房間的主持（主持再去問 使用者 怎麼辦）。同一批只通知一次。"""
@@ -1756,11 +1761,11 @@ class HeadlessClaudeWorker(Worker):
             try:
                 host = call("GET", f"/api/rooms/{rid}", **{"as": self.session}).get("owner")
             except Exception as error:
-                log(self.session, "找不到主持", rid, error)
+                log(self.session, tr("找不到主持"), rid, error)
                 continue
             if host and host != self.session and host not in hosts:
                 hosts.append(host)
-        self.note("safeguard", f"{what}。主持請跟 {USER_NAME} 講，問他怎麼辦；標了下線的可用 room on 叫回，或照他說的另外安排",
+        self.note("safeguard", tr("{0}。主持請跟 {1} 講，問他怎麼辦；標了下線的可用 room on 叫回，或照他說的另外安排", what, USER_NAME),
                   light=True, notify=hosts, rooms=rooms)
 
     RELAY_CLIP = 3000
@@ -1776,14 +1781,14 @@ class HeadlessClaudeWorker(Worker):
             return
         text = said.strip()
         if len(text) > self.RELAY_CLIP:
-            text = text[:self.RELAY_CLIP] + f"…（全文在 {os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl')}）"
+            text = text[:self.RELAY_CLIP] + tr("…（全文在 {0}）", os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl'))
         silent = self.silent_in(room_id, events)
         if not silent:
             return
         try:
             names = {a["session"]: a["name"] for a in call("GET", "/api/overview")["agents"]}
         except Exception as error:
-            log(self.session, "代貼最後的輸出失敗", error)
+            log(self.session, tr("代貼最後的輸出失敗"), error)
             return
         refused = {}                        # {房號: (原因, 找他的人)}
         for rid, es in silent.items():
@@ -1793,27 +1798,27 @@ class HeadlessClaudeWorker(Worker):
                     who = USER_NAME if e.get("from") == USER else names.get(e.get("from"))
                     if who and who not in askers:
                         askers.append(who)
-            head = "（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）"
+            head = tr("（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）")
             try:
                 call("POST", f"/api/rooms/{rid}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
                      **{"as": self.session})
-                self.note("relayed", f"這一輪沒在房裡回話，最後的輸出已代貼進 {rid}")
+                self.note("relayed", tr("這一輪沒在房裡回話，最後的輸出已代貼進 {0}", rid))
             except Refused as error:
-                refused[rid] = (error, "、".join(askers) or "找你的人")
+                refused[rid] = (error, tr("、").join(askers) or tr("找你的人"))
             except Exception as error:      # 一間貼不了，其他間照貼
-                log(self.session, "代貼最後的輸出失敗", rid, error)
+                log(self.session, tr("代貼最後的輸出失敗"), rid, error)
         if not refused:
             return
         # 房間明確不收（例如判官擋下）：代貼的人改不了內容，交回它自己照原因改寫再說。只補一輪（幾間都不收也是一輪），免得來回打轉
-        why = "；".join(f"{rid}：{error}" for rid, (error, _) in refused.items())
+        why = tr("；").join(tr("{0}：{1}", rid, error) for rid, (error, _) in refused.items())
         if not retry:
-            self.note("relay_refused", f"代貼被房間拒收，補的那一輪也沒在房裡回話：{why}", light=True, rooms=list(refused))
+            self.note("relay_refused", tr("代貼被房間拒收，補的那一輪也沒在房裡回話：{0}", why), light=True, rooms=list(refused))
             return
-        self.note("relay_refused", f"代貼被房間拒收，交回它自己改寫：{why}")
-        to = "、".join(f"{who}（{'' if rid == room_id else '不是你所在的房，要帶 '}--room {rid}）" for rid, (_, who) in refused.items())
+        self.note("relay_refused", tr("代貼被房間拒收，交回它自己改寫：{0}", why))
+        to = tr("、").join(tr("{0}（{1}--room {2}）", who, '' if rid == room_id else tr('不是你所在的房，要帶 '), rid) for rid, (_, who) in refused.items())
         self.turn(room_id, [e for rid in refused for e in silent[rid]], prompt=(
-            f"（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{why}\n"
-            f"請照這個原因改寫，自己用 room say 回給 {to}。"))
+            tr("（房間通知）你這一輪結束時沒在房裡回話，房間想代貼你最後的輸出，但房間沒有收：{0}\n"
+            "請照這個原因改寫，自己用 room say 回給 {1}。", why, to)))
 
 
 def render_claude(room, session, events):
@@ -1823,7 +1828,7 @@ def render_claude(room, session, events):
     from rooms.cli import RULES, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
-    rules = RULES.format(user=USER_NAME, user_id=USER, owner_label=OWNER_LABEL, room=room["name"], room_id=room["room_id"],
+    rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
                          room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview),
                          scope_line=scope_line(overview, session, room))
@@ -1831,9 +1836,9 @@ def render_claude(room, session, events):
     projects = room_projects(room["room_id"], session)
     names = room_names(overview, room)
     lines = [line_for(e, names, session, here=room["room_id"]) for e in events]
-    return (rules + "\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。"
+    return (rules + tr("\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。")
             + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
-            + "\n\n房間的新訊息：\n" + "\n".join(lines))
+            + tr("\n\n房間的新訊息：\n") + "\n".join(lines))
 
 
 HINT_EVERY = 120          # 每隔幾秒看一次有沒有新下線、還沒判過的對話
@@ -1877,11 +1882,11 @@ def own_objective(session):
     from rooms.cli import acc_session, eval_list
     info = acc_session(session)
     if info.get("objective"):
-        return f"{info['objective']}（{info.get('status') or '進行中'}）"
+        return tr("{0}（{1}）", info['objective'], info.get('status') or tr('進行中'))
     history = eval_list(info.get("history"))
     if history:
         last = history[-1]
-        return f"{last.get('objective', '')}（{last.get('status') or last.get('result') or '已結束'}）"
+        return tr("{0}（{1}）", last.get('objective', ''), last.get('status') or last.get('result') or tr('已結束'))
     return ""
 
 
@@ -1996,7 +2001,7 @@ def context_scan():
             got = call("POST", "/api/context_alert", session=a["session"], percent=round(use["pct"]),
                        used=use["used"], window=use["window"], mode=cfg["mode"], warn=cfg["warn"])
             if got:
-                log(a["session"], "上下文快滿，提醒負責人換人", f"{use['pct']:.0f}%（{fmt_tokens(use['used'])}／{fmt_tokens(use['window'])}）")
+                log(a["session"], tr("上下文快滿，提醒負責人換人"), tr("{0:.0f}%（{1}／{2}）", use['pct'], fmt_tokens(use['used']), fmt_tokens(use['window'])))
 
 
 def context_loop():
@@ -2005,7 +2010,7 @@ def context_loop():
         try:
             context_scan()
         except Exception as error:
-            log("context", "量上下文時出錯", error)
+            log("context", tr("量上下文時出錯"), error)
         time.sleep(120)
 
 
@@ -2022,8 +2027,8 @@ def run_spawn(req):
     cwd = req.get("repo") or os.path.join(cli.data_dir(), "files", room_id)
     account = req.get("account") or None
     if account and account not in CLAUDE_NAMES and account not in NAMES.values():
-        return False, (f"這台沒有帳號 {account}（Claude：{'、'.join(CLAUDE_NAMES) or '無'}；"
-                       f"Codex：{'、'.join(NAMES.values()) or '無'}）"), None
+        return False, (tr("這台沒有帳號 {0}（Claude：{1}；"
+                       "Codex：{2}）", account, tr('、').join(CLAUDE_NAMES) or tr('無'), tr('、').join(NAMES.values()) or tr('無'))), None
     out = io.StringIO()
     try:
         if not req.get("repo"):
@@ -2031,10 +2036,10 @@ def run_spawn(req):
         with contextlib.redirect_stdout(out):
             result = cli.spawn(req["by"], room_id, req["name"], req["role"], req["text"], cwd, account, req.get("model"))
     except SystemExit as error:          # cli 出錯用 sys.exit(訊息)
-        return False, str(error.code if error.code is not None else "room spawn 中途停了"), None
+        return False, str(error.code if error.code is not None else tr("room spawn 中途停了")), None
     except Exception as error:           # noqa: BLE001  任何錯都要回報給申請的人，不能讓這筆卡在代開中
         return False, f"{type(error).__name__}: {error}", None
-    return True, "；".join(result.get("notes") or ()), result
+    return True, tr("；").join(result.get("notes") or ()), result
 
 
 def spawn_loop():
@@ -2046,10 +2051,10 @@ def spawn_loop():
                 ok, detail, result = run_spawn(req)
                 call("POST", "/api/spawn_queue/done", id=req["id"], ok=ok, detail=detail,
                      session=(result or {}).get("spawned") or "", account=(result or {}).get("account") or "")
-                log(req["by"], "代開成員", req["id"], req["name"], "開好" if ok else "沒開成", detail)
+                log(req["by"], tr("代開成員"), req["id"], req["name"], tr("開好") if ok else tr("沒開成"), detail)
                 continue
         except Exception as error:
-            log("spawn", "代開成員時出錯", error)
+            log("spawn", tr("代開成員時出錯"), error)
         time.sleep(SPAWN_EVERY)
 
 
@@ -2068,7 +2073,7 @@ def hint_loop():
                 evidence = {"objective": own_objective(a["session"]), "last": last_words(a["session"], a["kind"])}
                 call("POST", "/api/shelve_hint", session=a["session"], evidence=evidence, key=key)
         except Exception as error:
-            log("判官建議收起時出錯", error)
+            log(tr("判官建議收起時出錯"), error)
         time.sleep(HINT_EVERY)
 
 
@@ -2091,22 +2096,22 @@ def start_local_helper():
         return
     if local_service_installed():
         # 有 systemd 服務就交給它（它自己重啟、不跟著轉送程式斷）；這裡再開一個，誰先搶到埠另一個就一直起不來
-        log("本機小幫手交給 systemd 的 rooms-local 服務，不另外開")
+        log(tr("本機小幫手交給 systemd 的 rooms-local 服務，不另外開"))
         return
     import socket
     with socket.socket() as probe:
         probe.settimeout(1)
         if probe.connect_ex(("127.0.0.1", local.PORT)) == 0:
-            log("本機小幫手已經在跑（埠", local.PORT, "），不另外開")
+            log(tr("本機小幫手已經在跑（埠"), local.PORT, tr("），不另外開"))
             return
 
     def run():
         try:
             local.serve(local.PORT)
         except OSError as error:
-            log("本機小幫手開不起來", error)
+            log(tr("本機小幫手開不起來"), error)
     threading.Thread(target=run, daemon=True).start()
-    log("本機小幫手跟著開了，127.0.0.1:", local.PORT)
+    log(tr("本機小幫手跟著開了，127.0.0.1:"), local.PORT)
 
 
 def targets(agents, slack_members, fire_members=()):
@@ -2132,8 +2137,8 @@ def revive(watch):
         if off and last_seen(session) > off.get("at", 0) + OWN_ECHO:
             call("POST", "/api/off", session=session, on=0, **{"as": session})
             call("POST", "/api/delivery", session=session, action="online",
-                 detail="使用者回到這個對話了，標回線上，補送留著的訊息")
-            log(session, "使用者回來了，標回線上")
+                 detail=tr("使用者回到這個對話了，標回線上，補送留著的訊息"))
+            log(session, tr("使用者回來了，標回線上"))
 
 
 WINDOW_EVERY = 15
@@ -2229,15 +2234,15 @@ def window_loop():
         try:
             report_windows()
         except Exception as error:
-            log("回報視窗狀態失敗", error)
+            log(tr("回報視窗狀態失敗"), error)
         try:
             agents = [a for a in call("GET", "/api/overview")["agents"] if not a.get("shelved")]
             call("POST", "/api/accounts", accounts=accounts_of(agents), settings=member_settings(agents))
             got = call("POST", "/api/autonames", found=conversation_names(agents))
             for sid, name in (got.get("renamed") or {}).items():
-                log(sid, "照對話名稱改名為", name)
+                log(sid, tr("照對話名稱改名為"), name)
         except Exception as error:
-            log("回報對話名稱失敗", error)
+            log(tr("回報對話名稱失敗"), error)
         time.sleep(WINDOW_EVERY)
 
 
@@ -2251,7 +2256,7 @@ def report_changes(text):
     sid = next((s for s, g in (ov.get("globals") or {}).items() if g.get("kind") == "maintainer"), None)
     room = next((r["room_id"] for r in ov["rooms"] if sid and r.get("desk") == sid), None)
     if not room:
-        log("Claude Code 有變動，但沒有維修的專屬管道可以寫：", text)
+        log(tr("Claude Code 有變動，但沒有維修的專屬管道可以寫："), text)
         return
     call("POST", f"/api/rooms/{room}/post", text=text, **{"as": sid})
 
@@ -2266,12 +2271,12 @@ def records_loop():
             claude_records.strip_all(claude_homes(), is_open, log=lambda *a: log(*a))
             claude_records.repair_pending(is_open, lambda s: (claude_transcript_path(s) or [None])[0], log=lambda *a: log(*a))
         except Exception as error:
-            log("帳號擁有者紀錄處理失敗", error)
+            log(tr("帳號擁有者紀錄處理失敗"), error)
         try:
             claude_records.clear_codex_creators(ACCOUNTS, log=lambda *a: log(*a))
             claude_records.strip_codex_meta(ACCOUNTS, log=lambda *a: log(*a))
         except Exception as error:
-            log("清 Codex 建立者帳號失敗", error)
+            log(tr("清 Codex 建立者帳號失敗"), error)
         if time.time() - last_watch > WATCH_EVERY:
             last_watch = time.time()
             try:
@@ -2279,11 +2284,12 @@ def records_loop():
                 if changes:
                     report_changes(claude_records.describe(changes))
             except Exception as error:
-                log("查 Claude Code 的變動失敗", error)
+                log(tr("查 Claude Code 的變動失敗"), error)
         time.sleep(RECORDS_EVERY)
 
 
 def main():
+    i18n.follow(BASE)
     workers = {}
     start_local_helper()
     threading.Thread(target=window_loop, daemon=True).start()
@@ -2294,8 +2300,8 @@ def main():
     from rooms import fire, slack
     slack_members = slack.members()
     fire_members = fire.members()
-    log("轉送程式啟動，核心", BASE, f"，Slack 成員 {len(slack_members)} 位" if slack_members else "",
-        f"，網址成員 {len(fire_members)} 位" if fire_members else "")
+    log(tr("轉送程式啟動，核心"), BASE, tr("，Slack 成員 {0} 位", len(slack_members)) if slack_members else "",
+        tr("，網址成員 {0} 位", len(fire_members)) if fire_members else "")
     revived = 0.0
     while True:
         try:
@@ -2307,7 +2313,7 @@ def main():
             try:
                 codex_dm_answers(agents)
             except Exception as error:
-                log("交 Codex 私訊的回答失敗", error)
+                log(tr("交 Codex 私訊的回答失敗"), error)
             for session in wanted.keys() - workers.keys():
                 kind = wanted[session]
                 if session in slack_members:
@@ -2320,12 +2326,12 @@ def main():
                     workers[session] = (Worker if kind == "codex" else
                                         HeadlessClaudeWorker if claude_member(session) else ClaudeWorker)(session)
                 workers[session].start()
-                log(session, "開始替它監聽")
+                log(session, tr("開始替它監聽"))
             for session in list(workers.keys() - wanted):
                 workers.pop(session).stop = True     # 等這輪長輪詢結束就停
-                log(session, "離開房間或標了下線，停止監聽")
+                log(session, tr("離開房間或標了下線，停止監聽"))
         except Exception as error:
-            log("核心連不上", error)
+            log(tr("核心連不上"), error)
         time.sleep(3)
 
 

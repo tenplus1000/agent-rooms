@@ -19,6 +19,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from rooms import paths  # noqa: E402
+from rooms.i18n import tr  # noqa: E402
 
 CMD = f"{REPO / 'bin' / 'room'} hook"
 # Stop／SessionStart 的 hook 在背景等房間，等到 timeout 就被 Claude Code 結束：之後視窗開著也叫不醒。
@@ -58,8 +59,8 @@ def add_hooks(path, cmd):
         added.append(event)
     if added or longer:
         backup_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    said = ([f"加了 {'、'.join(added)}"] if added else []) + ([f"{'、'.join(longer)} 的等待時間拉長" ] if longer else [])
-    print(f"{path}：" + ("；".join(said) if said else "房間 hook 都已經在了"))
+    said = ([tr("加了 {0}", tr('、').join(added))] if added else []) + ([tr("{0} 的等待時間拉長", tr('、').join(longer)) ] if longer else [])
+    print(tr("{0}：", path) + (tr("；").join(said) if said else tr("房間 hook 都已經在了")))
 
 
 # WSL 的 Claude 帳號
@@ -77,7 +78,7 @@ if win and (win / ".claude").is_dir():
     if bridge:
         add_hooks(path, bridge)
     else:
-        print(f"{path}：沒有現成的 wsl.exe 房間 hook 可以照抄，跳過（做法見 README「Windows 上的 Claude」）")
+        print(tr("{0}：沒有現成的 wsl.exe 房間 hook 可以照抄，跳過（做法見 README「Windows 上的 Claude」）", path))
 
 # Codex（WSL）
 block = (f'\n[mcp_servers.agent-rooms]\ncommand = "python3"\nargs = ["{REPO / "adapters" / "mcp" / "server.py"}"]\n'
@@ -90,7 +91,7 @@ for d in [home / ".codex"] + sorted(home.glob(".codex-*")):
     seen.add(os.path.realpath(cfg))
     text = cfg.read_text(encoding="utf-8")
     if "[mcp_servers.agent-rooms]" in text:
-        print(f"{cfg}：房間工具已經在了")
+        print(tr("{0}：房間工具已經在了", cfg))
     else:
         backup_write(Path(os.path.realpath(cfg)), text + block)
-        print(f"{cfg}：加了房間工具（MCP）")
+        print(tr("{0}：加了房間工具（MCP）", cfg))

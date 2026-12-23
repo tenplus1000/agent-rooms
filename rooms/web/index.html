@@ -664,6 +664,11 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
   #toolpane { left: 0; right: 0; width: auto; top: var(--visible-top); bottom: var(--mobile-keyboard-inset, 0px); z-index: 36; }
   #toolpane iframe { min-height: 0; }
   #toolpane header button { min-height: 38px; }
+  /* 英文字比較長：頂列照字長分欄、字小一號 */
+  html[lang=en] #top { grid-template-columns: 1.15fr .95fr 1.6fr .95fr 1.05fr 1.1fr; }
+  html[lang=en] #top button, html[lang=en] #outfix .tchip { padding: 0 2px; font-size: clamp(10px, 2.9vw, 13px); }
+  html[lang=en] #outfix .gchip small { font-size: clamp(9px, 2.45vw, 13px); }
+  html[lang=en] #outfix .loose-label { font-size: clamp(10px, 2.7vw, 13px); }
   /* 下線併入第一排，職位、工具和開房間在第二排，第三、四排整個寬度留給對話晶片。 */
   #outside, #outfix { display: contents; }
   #outfix .sep { display: none; }
@@ -1341,7 +1346,7 @@ function drawChats() {
   const rows = list.map(r => {
     const last = lastEvent(r), n = unread(r);
     const online = r.members.filter(m => !m.off && m.online).map(m => m.name);
-    const flags = [r.paused && "暫停中", r.hidden && !r.desk && "隱藏", noteText(r)].filter(Boolean);
+    const flags = [r.paused && "暫停中", r.hidden && !r.desk && "隱藏"/*狀態*/, noteText(r)].filter(Boolean);
     return el("button", { class: "chatRow", "data-chat": r.room_id, on: { click: () => openWin(r.room_id) } },
       el("span", {}, el("span", { class: "rid", text: r.room_id }), el("b", { text: r.name }),
         n ? el("span", { class: "new", text: "新 " + n + (n === 3 ? "+" : "") }) : null),
@@ -2343,7 +2348,7 @@ function winForm(roomId) {
   return el("div", { class: "wform" }, box, el("button", { text: "送出", on: { click: go } }));
 }
 const NOTES_FOLD = 3;   // 待處理超過這個數就先收成一行
-const NOTE_KIND = { delivery: "送不到", mention: "@你", paused: "暫停", review: "待驗收" };
+const NOTE_KIND = { delivery: "送不到", mention: "@你", paused: "暫停"/*狀態*/, review: "待驗收" };
 function noteText(r) {
   return Object.entries(r.lit_kinds || {}).map(([k, n]) => `${NOTE_KIND[k] || k} ${n}`).join("・");
 }
@@ -3766,7 +3771,7 @@ function calTab(host) {
   const list = el("div", { class: "scroll", style: "max-height:none;flex:1;min-height:0" });
   const date = el("input", { placeholder: "日期 2026-11-08", "data-caldate": "1" }); date.value = localDay();
   const time = el("input", { placeholder: "時間（可不填，14:00 或 14:00-16:00）", "data-caltime": "1" });
-  const title = el("input", { placeholder: "行程", "data-caltitle": "1" });
+  const title = el("input", { placeholder: "行程"/*名稱*/, "data-caltitle": "1" });
   const note = el("input", { placeholder: "備註（可不填）" });
   host.append(el("div", { class: "me-cal" }, el("div", { class: "me-sub", text: "各房共用：全域角色看全部；標了房間的，那間房的成員開口時也看得到" }), list,
     el("h4", { text: "新增" }), el("div", { class: "calform" }, date, time, title, note),
@@ -4791,7 +4796,32 @@ function openSettings() {
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
     el("button", { text: "重新載入", "data-reload": 1, on: { click: () => reloadPage() } })));
+  languageSettings(box);
   contextSettings(box);
+}
+// 介面語言：存在核心，所有裝置共用；網頁由核心送出時就換好語言，所以換了要重新載入
+function languageSettings(box) {
+  const cfg = (S.ov && S.ov.settings) || {}, msg = el("small", { "data-langmsg": 1, text: "畫面、指令和送給成員的規則一起換，所有裝置共用" });
+  if (!cfg.languages) return;
+  box.append(el("div", { class: "line" }, el("span", {}, document.createTextNode("語言 Language"), msg),
+    ...Object.entries(cfg.languages).map(([key, text]) => el("button", { text, "data-lang": key, "aria-pressed": String(cfg.language === key),
+      on: { click: async () => {
+        if (cfg.language === key) return;
+        try { await api("POST", "/api/settings/language", { language: key }); await freshShell(); reloadPage(); }
+        catch (err) { msg.textContent = "沒存成：" + err.message; }
+      } } }))));
+}
+// 換語言等於換一版畫面殼：先等 service worker 換好再重新載入，不然載入後又跳一次「有新版本」
+async function freshShell() {
+  if (!pwa.reg || !navigator.serviceWorker.controller) return;
+  const swapped = new Promise(done => navigator.serviceWorker.addEventListener("controllerchange", done, { once: true }));
+  await pwa.reg.update().catch(() => {});
+  await Promise.race([swapped, new Promise(done => setTimeout(done, 3000))]);
+}
+// 別的裝置換了語言：這一頁還是舊的，跟有新版本一樣請人點一下重新載入（可能正在打字，不自己重載）
+function checkLanguage() {
+  const now = S.ov?.settings?.language;
+  if (now && !document.documentElement.lang.startsWith(now)) offerUpdate();
 }
 // 成員上下文怎麼算：存在核心（使用者層級），手機和電腦打開的是同一份
 function contextSettings(box) {
@@ -6036,6 +6066,7 @@ async function refreshOverview() {
     const firstLoad = !S.ov;
     const calBefore = JSON.stringify((S.ov && S.ov.calendar) || null);
     S.ov = await api("GET", "/api/overview");
+    checkLanguage();
     if (JSON.stringify(S.ov.calendar) !== calBefore) drawQuota();
     // 心跳與判官建議會讓總覽改版，但不影響畫布。線上、下線等狀態仍在比對範圍內。
     const key = S.ov === paintedOverview ? paintedKey : JSON.stringify({

@@ -27,6 +27,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from rooms.i18n import tr
+
 # JWT 的 sub：推播服務出問題時用來聯絡送件人。Apple 不收 localhost 這類假網址，預設寫這個專案的公開網址；
 # 自己架的人可以用 ROOMS_VAPID_SUB 換成自己的 mailto: 或 https 網址。
 DEFAULT_SUBJECT = "https://github.com/tenplus1000/agent-rooms"
@@ -62,9 +64,9 @@ def encrypt(payload, ua_public, auth_secret, *, salt=None, as_private=None):
     """RFC 8291：用瀏覽器給的公鑰（p256dh，65 bytes）和 auth（16 bytes）加密，回整段要 POST 的本文。
     salt、as_private 只給測試帶固定值（對 RFC 附錄 A 的範例）；平常每次隨機。"""
     if len(ua_public) != 65 or ua_public[0] != 4:
-        raise PushError("p256dh 要是 65 bytes 的未壓縮 P-256 公鑰")
+        raise PushError(tr("p256dh 要是 65 bytes 的未壓縮 P-256 公鑰"))
     if len(auth_secret) != 16:
-        raise PushError("auth 要是 16 bytes")
+        raise PushError(tr("auth 要是 16 bytes"))
     salt = salt or os.urandom(16)
     as_private = as_private or ec.generate_private_key(ec.SECP256R1())
     as_public = _point(as_private.public_key())
@@ -76,7 +78,7 @@ def encrypt(payload, ua_public, auth_secret, *, salt=None, as_private=None):
     cek = _hmac(prk, b"Content-Encoding: aes128gcm\x00\x01")[:16]
     nonce = _hmac(prk, b"Content-Encoding: nonce\x00\x01")[:12]
     if len(payload) + 1 + 16 > RECORD_SIZE:
-        raise PushError("通知內容太長")
+        raise PushError(tr("通知內容太長"))
     body = AESGCM(cek).encrypt(nonce, payload + b"\x02", None)      # 0x02：最後一個 record
     return salt + struct.pack(">IB", RECORD_SIZE, len(as_public)) + as_public + body
 
@@ -95,24 +97,24 @@ def vapid_jwt(private_key, endpoint, subject, now=None):
 def check_subscription(sub):
     """瀏覽器 PushSubscription.toJSON() 的格式；回整理過的 dict，不對就丟 PushError。"""
     if not isinstance(sub, dict):
-        raise PushError("訂閱要是 {endpoint, keys: {p256dh, auth}}")
+        raise PushError(tr("訂閱要是 {endpoint, keys: {p256dh, auth}}"))
     endpoint = str(sub.get("endpoint") or "")
     url = urlparse(endpoint)
     if url.scheme != "https" or not url.netloc or len(endpoint) > 2048:
-        raise PushError("推播網址要是 https")
+        raise PushError(tr("推播網址要是 https"))
     keys = sub.get("keys") if isinstance(sub.get("keys"), dict) else {}
     try:
         p256dh, auth = unb64u(keys.get("p256dh")), unb64u(keys.get("auth"))
     except (ValueError, TypeError):
-        raise PushError("p256dh／auth 要是 base64url")
+        raise PushError(tr("p256dh／auth 要是 base64url"))
     if len(p256dh) != 65 or p256dh[0] != 4:
-        raise PushError("p256dh 要是 65 bytes 的未壓縮 P-256 公鑰")
+        raise PushError(tr("p256dh 要是 65 bytes 的未壓縮 P-256 公鑰"))
     try:
         ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh)
     except ValueError:
-        raise PushError("p256dh 不是 P-256 曲線上的點")
+        raise PushError(tr("p256dh 不是 P-256 曲線上的點"))
     if len(auth) != 16:
-        raise PushError("auth 要是 16 bytes")
+        raise PushError(tr("auth 要是 16 bytes"))
     return {"endpoint": endpoint, "keys": {"p256dh": b64u(p256dh), "auth": b64u(auth)}}
 
 
@@ -240,14 +242,14 @@ class Pusher:
             try:
                 status = self.deliver(row, payload, topic)
             except Exception as error:          # 一台裝置出錯不影響其他台
-                print(f"推播送不出去：{urlparse(row['endpoint']).netloc}：{error}", file=sys.stderr, flush=True)
+                print(tr("推播送不出去：{0}：{1}", urlparse(row['endpoint']).netloc, error), file=sys.stderr, flush=True)
                 continue
             if status in (404, 410):
                 gone.append(row["endpoint"])
             elif 200 <= status < 300:
                 ok.append(row["endpoint"])
             else:
-                print(f"推播服務回 {status}：{urlparse(row['endpoint']).netloc}", file=sys.stderr, flush=True)
+                print(tr("推播服務回 {0}：{1}", status, urlparse(row['endpoint']).netloc), file=sys.stderr, flush=True)
         if gone or ok:
             with self._lock:
                 rows = [r for r in self._load() if r["endpoint"] not in gone]

@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 from rooms import dispatch
+from rooms.i18n import tr
 from rooms.dispatch import call, log
 
 FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/{}/fire"
@@ -96,7 +97,7 @@ class FireWorker(dispatch.Worker):
                 elif self.waiting:
                     self.done()
             except Exception as error:
-                log(self.session, "網址成員出錯", error)
+                log(self.session, tr("網址成員出錯"), error)
                 time.sleep(dispatch.BACKOFF["error"])
 
     def step(self, room_id, events, now=None):
@@ -114,27 +115,27 @@ class FireWorker(dispatch.Worker):
         if busy and mark.get("silent") != fired:
             mark["silent"] = fired
             self.save()
-            self.fail("no_reply", f"叫醒 {int(GRACE / 60)} 分鐘了還沒處理，訊息留著；有新的找它的訊息會再叫一次", wakes)
+            self.fail("no_reply", tr("叫醒 {0} 分鐘了還沒處理，訊息留著；有新的找它的訊息會再叫一次", int(GRACE / 60)), wakes)
             return "silent"
         if newest <= fired:
             return "waiting"
         self.sent = [t for t in self.sent if now - t < 3600]
         if len(self.sent) >= CAP:
-            self.fail("capped", f"一小時內已叫醒 {CAP} 次，先停；訊息留著", wakes)
+            self.fail("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", CAP), wakes)
             return "capped"
         try:
-            run_id = fire(self.trigger, self.get_token(), f"房間 {room_id} 有人找你（#{newest}）")
+            run_id = fire(self.trigger, self.get_token(), tr("房間 {0} 有人找你（#{1}）", room_id, newest))
         except Exception as error:
-            self.fail("fire_failed", f"叫醒的網址打不通（{error}），訊息留著，下一圈再試", wakes)
+            self.fail("fire_failed", tr("叫醒的網址打不通（{0}），訊息留著，下一圈再試", error), wakes)
             return "failed"
         self.sent.append(now)
         mark.update(seq=newest, at=now)
         self.save()
         self.waiting = True
-        self.note("fired", f"#{newest} 已叫醒它（{run_id}），等它自己來拿")
+        self.note("fired", tr("#{0} 已叫醒它（{1}），等它自己來拿", newest, run_id))
         return "fired"
 
     def done(self):
         """叫醒它的訊息都 ack 掉了：記一筆，畫面上的「等回覆」換掉。"""
         self.waiting = False
-        self.note("fired_done", "找它的訊息都處理完了")
+        self.note("fired_done", tr("找它的訊息都處理完了"))

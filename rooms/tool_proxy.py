@@ -10,7 +10,10 @@ from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote_plus, urlsplit
 
+from rooms import i18n
 from rooms.core import HELPER_ID, HELPER_PORT, TOOL_HTTPS_OFFSET, TOOL_PORT_BASE, TOOL_SESSION_SECONDS
+from rooms.i18n import tr
+from rooms.i18n import tr
 
 # 不把 cookie、Bearer、代理標頭或只准本機用的指令標頭帶進工具。工具也不能替房間設 cookie 或開 CORS。
 REQUEST_HEADERS = ("Accept", "Accept-Language", "Content-Type", "Range", "If-Range")
@@ -89,7 +92,7 @@ def _valid_action(path, data):
 def _fields(row, names):
     # 只取畫面用到的純量。尤其 accounts.json 的額外欄位會被小幫手原樣帶出來。
     if not isinstance(row, dict):
-        raise ValueError("小幫手格式不符")
+        raise ValueError(tr("小幫手格式不符"))
     return {k: row[k] for k in names.split() if k in row and not isinstance(row[k], (dict, list))}
 
 
@@ -106,9 +109,9 @@ def _public_account(row):
         if usage.get(name):
             view[name] = _fields(usage[name], "used mins resets_at")
     if usage.get("error"):
-        view["error"] = "目前查不到額度"
+        view["error"] = tr("目前查不到額度")
     if usage.get("stale"):
-        view["stale"] = "目前顯示上次查到的額度"
+        view["stale"] = tr("目前顯示上次查到的額度")
     return out
 
 
@@ -121,7 +124,7 @@ _SECRET = re.compile(
 def _redact(value):
     """工作紀錄、建議與程式圖有自由文字。先遮蔽再編碼 JSON，避免跳脫字元干擾比對。"""
     if isinstance(value, str):
-        return _SECRET.sub("[已遮蔽]", value)
+        return _SECRET.sub(tr("[已遮蔽]"), value)
     if isinstance(value, list):
         return [_redact(v) for v in value]
     if isinstance(value, dict):
@@ -177,7 +180,7 @@ def _public_helper(path, data):
         result = data.get("result") or {}
         out = _fields(result, "id status")
         if result.get("failed") or result.get("status") == "failed":
-            out.update(failed=True, error="執行失敗，請在主機確認")
+            out.update(failed=True, error=tr("執行失敗，請在主機確認"))
         return {"ok": data.get("ok") is True, "result": out}
     if path == "/local/tools/status":
         return {tid: up for tid, up in data.items() if _tool_id(tid) and isinstance(up, bool)}
@@ -193,7 +196,7 @@ def _public_helper(path, data):
     if path == "/local/keys/scan":
         return {"started": data.get("started") is True}
     if path not in ("/local/keys", "/local/keys/add", "/local/keys/switch"):
-        raise ValueError("未知的回應")
+        raise ValueError(tr("未知的回應"))
     out = _fields(data, "configured active switched_at checked")
     if not out.get("configured"):
         return {"configured": False}
@@ -204,8 +207,8 @@ def _public_helper(path, data):
     for row in data.get("targets", []):
         target = _fields(row, "id project host path note offline ok")
         target["tails"] = [s[-3:] for s in _strings(row.get("tails"))]
-        target["error"] = "更新失敗" if row.get("error") else ""
-        target["problems"] = ["無法確認狀態"] if row.get("problems") else []
+        target["error"] = tr("更新失敗") if row.get("error") else ""
+        target["problems"] = [tr("無法確認狀態")] if row.get("problems") else []
         out["targets"].append(target)
     scan = data.get("scan") or {}
     out["scan"] = {**_fields(scan, "at scanned skipped"), "offline": _strings(scan.get("offline")),
@@ -273,19 +276,19 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
 
         def _serve(self):
             if self.headers.get_all("Host") != [host] or not self.path.startswith("/"):
-                return self._reply(403, "工具入口不符")
+                return self._reply(403, tr("工具入口不符"))
             lengths = self.headers.get_all("Content-Length", [])
             if ("Transfer-Encoding" in self.headers or len(lengths) > 1
                     or (lengths and not re.fullmatch("[0-9]{1,10}", lengths[0]))):
-                return self._reply(400, "需要單一的內容長度")
+                return self._reply(400, tr("需要單一的內容長度"))
             length = int(lengths[0]) if lengths else 0
             origins = self.headers.get_all("Origin", [])
             if self.path == "/.rooms-ticket":
                 if self.command != "POST" or origins != [origin] or length != 43:
-                    return self._reply(403, "請從房間開啟")
+                    return self._reply(403, tr("請從房間開啟"))
                 result = self._auth("ticket", self.rfile.read(length).decode("ascii"))
                 if not result:
-                    return self._reply(403, "工具票已失效")
+                    return self._reply(403, tr("工具票已失效"))
                 return self._reply(204, session=result["session"])
 
             if helper:
@@ -293,16 +296,16 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
                 method = self.headers.get("Access-Control-Request-Method") if preflight else self.command
                 if (origins != [origin] or self.requestline.split()[1] != self.path
                         or not _helper_allowed(method, self.path)):
-                    return self._reply(403, "小幫手不提供此操作")
+                    return self._reply(403, tr("小幫手不提供此操作"))
                 if preflight:
                     return self._reply(204, preflight=True)
                 if self.headers.get_all("X-Rooms-Local") != ["1"]:
-                    return self._reply(403, "缺少小幫手請求標頭")
+                    return self._reply(403, tr("缺少小幫手請求標頭"))
             elif origins != [tool_origin] and (origins or self.command not in ("GET", "HEAD")):
-                return self._reply(403, "只能從工具自己的頁面送出")
+                return self._reply(403, tr("只能從工具自己的頁面送出"))
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             if cookie not in cookies or not self._auth("session", cookies[cookie].value):
-                return self._reply(403, "工具授權失效，請從房間重新開啟")
+                return self._reply(403, tr("工具授權失效，請從房間重新開啟"))
             if helper:
                 return self._helper(length)
             self._forward(length)
@@ -326,18 +329,18 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
         def _helper(self, length):
             # 不轉送瀏覽器的標頭。只有白名單通過且核心確認 cookie 後才讀本文。
             if length > 65536 or (self.command == "GET" and length):
-                return self._reply(400, "小幫手請求長度不符")
+                return self._reply(400, tr("小幫手請求長度不符"))
             body = self.rfile.read(length) if length else None
             path, _, query = self.path.partition("?")
             if self.command == "POST":
                 data = json.loads(body or b"{}")
                 if (body and len(body) != length) or not _valid_action(path, data):
-                    return self._reply(400, "小幫手請求格式不符")
+                    return self._reply(400, tr("小幫手請求格式不符"))
             headers = {"Origin": "http://127.0.0.1:8775", "X-Rooms-Local": "1", "Content-Type": "application/json"}
             if path in TOOL_ACTIONS or path == "/local/tools/map":
                 tid = data["id"] if path in TOOL_ACTIONS else unquote_plus(query[3:])
                 if not self._registered(tid):
-                    return self._reply(400, "工具不在主機轉送清單，或登記的埠不符")
+                    return self._reply(400, tr("工具不在主機轉送清單，或登記的埠不符"))
                 headers["X-Rooms-Tool-Port"] = str(allowed_tools[tid])
             if path == "/local/tools/status":
                 headers["X-Rooms-Tool-Ports"] = json.dumps(allowed_tools)
@@ -348,13 +351,13 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
                     # 不回送上游的錯誤本文、例外或標頭，避免洩漏憑證或誤重試已送出的寫入。
                     if response.status != 200:
                         if response.status == 400:
-                            return self._reply(400, "小幫手拒絕操作，請確認參數與主機設定")
-                        return self._reply(502, "小幫手無法完成操作")
+                            return self._reply(400, tr("小幫手拒絕操作，請確認參數與主機設定"))
+                        return self._reply(502, tr("小幫手無法完成操作"))
                     data = _public_helper(self.path, json.load(response))
                     # 名字、備註和路徑也可能誤貼了 key。
                     return self._reply(200, json.dumps(_redact(data), allow_nan=False))
             except (ValueError, AttributeError, TypeError, RecursionError):
-                return self._reply(502, "小幫手回應格式不符")
+                return self._reply(502, tr("小幫手回應格式不符"))
             finally:
                 conn.close()
 
@@ -394,10 +397,10 @@ def make_proxy(origin, tool_id, port, core_port=8775, *, tool_ports=None, pass_h
             try:
                 self._serve()
             except (CookieError, ValueError, RecursionError):
-                self._reply(400, "請求格式不符")
+                self._reply(400, tr("請求格式不符"))
             except (OSError, http.client.HTTPException):
                 if not self._sent:
-                    self._reply(502, "連不到核心或本機工具，請確認兩者都在執行")
+                    self._reply(502, tr("連不到核心或本機工具，請確認兩者都在執行"))
 
         def end_headers(self):
             self._sent = True
@@ -415,33 +418,34 @@ def _origin(value):
     http 是 0，https 是 TOOL_HTTPS_OFFSET（環境變數 ROOMS_TOOL_HTTPS_OFFSET，核心和轉送兩邊要設一樣）。"""
     match = re.fullmatch(r"(https?)://[a-z0-9.-]+(?::[0-9]{1,5})?(?:=\+([0-9]{1,5}))?", value)
     if not match:
-        raise argparse.ArgumentTypeError("請指定完整的房間來源，不含路徑或結尾斜線；要寫埠組就寫 來源=+位移")
+        raise argparse.ArgumentTypeError(tr("請指定完整的房間來源，不含路徑或結尾斜線；要寫埠組就寫 來源=+位移"))
     offset = TOOL_HTTPS_OFFSET if match[1] == "https" else 0
     if match[2] and int(match[2]) != offset:
-        raise argparse.ArgumentTypeError(f"{match[1]} 入口的埠組位移是 +{offset}（核心換票照這個回埠）；"
-                                         "要換位移，核心和轉送都設 ROOMS_TOOL_HTTPS_OFFSET")
+        raise argparse.ArgumentTypeError(tr("{0} 入口的埠組位移是 +{1}（核心換票照這個回埠）；"
+                                         "要換位移，核心和轉送都設 ROOMS_TOOL_HTTPS_OFFSET", match[1], offset))
     return value.split("=")[0], offset
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--origin", required=True, action="append", type=_origin, metavar="來源[=+位移]",
-                        help="手機開房間的來源，例如 http://laptop.example:8775；http 和 https 兩個入口各寫一次，"
-                             "各自一組埠（https 預設 +%d）" % TOOL_HTTPS_OFFSET)
-    parser.add_argument("--core-port", type=int, default=8775, help="主機上核心的本機入口")
-    parser.add_argument("--helper", action="store_true", help="另開 18800（https 那組是 18800+位移），轉送小幫手白名單內的操作")
-    parser.add_argument("--pass-header", action="append", default=[], metavar="X-名稱",
-                        help="另外轉給工具的請求標頭（工具自己要的，例如防跨站的自訂標頭）；可以寫好幾次")
-    parser.add_argument("tools", nargs="*", metavar="K編號=本機埠")
+    parser = argparse.ArgumentParser(description=tr(__doc__))
+    parser.add_argument("--origin", required=True, action="append", type=_origin, metavar=tr("來源[=+位移]"),
+                        help=tr("手機開房間的來源，例如 http://laptop.example:8775；http 和 https 兩個入口各寫一次，"
+                             "各自一組埠（https 預設 +%d）") % TOOL_HTTPS_OFFSET)
+    parser.add_argument("--core-port", type=int, default=8775, help=tr("主機上核心的本機入口"))
+    parser.add_argument("--helper", action="store_true", help=tr("另開 18800（https 那組是 18800+位移），轉送小幫手白名單內的操作"))
+    parser.add_argument("--pass-header", action="append", default=[], metavar=tr("X-名稱"),
+                        help=tr("另外轉給工具的請求標頭（工具自己要的，例如防跨站的自訂標頭）；可以寫好幾次"))
+    parser.add_argument("tools", nargs="*", metavar=tr("K編號=本機埠"))
     args = parser.parse_args()
+    i18n.follow(f"http://127.0.0.1:{args.core_port}")
     if not args.tools and not args.helper:
-        parser.error("請指定工具或 --helper")
+        parser.error(tr("請指定工具或 --helper"))
     if not all(EXTRA_HEADER.fullmatch(h) for h in args.pass_header):
-        parser.error("--pass-header 只收 X- 開頭的標頭名稱")
+        parser.error(tr("--pass-header 只收 X- 開頭的標頭名稱"))
     tool_ports = {}
     for item in args.tools:
         if not re.fullmatch(r"K[1-9][0-9]{0,4}=[0-9]{1,5}", item):
-            parser.error("請指定工具代號與本機埠，例如 K1=8790")
+            parser.error(tr("請指定工具代號與本機埠，例如 K1=8790"))
         tid, port = item.split("=")
         tool_ports[tid] = int(port)
     # 先排好每一組要聽的埠，全部檢查過才開：組與組、工具與房間服務都不能撞埠。
@@ -454,11 +458,11 @@ def main():
     listens = [p[0] for p in plan]
     reserved = {args.core_port, 8776, HELPER_PORT, *tool_ports.values()}
     if len({off for _, off in args.origin}) != len(args.origin):
-        parser.error("http 和 https 各只能有一個來源（核心換票只分得出這兩種入口）")
+        parser.error(tr("http 和 https 各只能有一個來源（核心換票只分得出這兩種入口）"))
     if len(set(listens)) != len(listens) or any(p > 65535 or p in reserved for p in listens):
-        parser.error("工具埠不適用、與房間服務重疊，或兩組來源的埠撞在一起（調 ROOMS_TOOL_HTTPS_OFFSET）")
+        parser.error(tr("工具埠不適用、與房間服務重疊，或兩組來源的埠撞在一起（調 ROOMS_TOOL_HTTPS_OFFSET）"))
     if any(not 1024 <= port <= 65535 for port in tool_ports.values()):
-        parser.error("工具埠不適用或與房間服務重疊")
+        parser.error(tr("工具埠不適用或與房間服務重疊"))
     with ExitStack() as stack:
         servers = []
         for listen, origin, offset, tid in plan:

@@ -13,6 +13,8 @@ import os
 import re
 import shlex
 
+from rooms.i18n import tr
+
 # 每個受限職位的預設權限；不在這裡的職位（維修）不受限
 DEFAULTS = {"resident": {"edit": False, "spawn": True, "cross_room": True}}
 LABELS = {"edit": "允許改檔", "spawn": "允許開成員", "cross_room": "允許跨房傳訊"}
@@ -34,12 +36,12 @@ def merged(stored, kind):
 
 def refusal(title, perm, kind="resident"):
     """擋下時給 agent 看的話：說清楚是職位的限制、誰能改、去哪裡改。"""
-    what = {"edit": "改檔（改檔工具、會寫檔或改 repo 的 shell 指令）", "spawn": "開新成員",
-            "cross_room": "在自己的專屬管道以外的房間發言"}[perm]
-    return (f"{title}權限不允許{what}。這是房間給「{title}」這個職位的限制，換誰坐這個位子都一樣，"
-            f"只有使用者能改：房間網頁點上方的「{title}」職位鈕 →「權限」，"
-            f"或使用者執行 `room role-perms {kind} {FLAGS[perm]} on --user`。"
-            "需要改的東西交給負責的房間或成員去做。")
+    what = {"edit": tr("改檔（改檔工具、會寫檔或改 repo 的 shell 指令）"), "spawn": tr("開新成員"),
+            "cross_room": tr("在自己的專屬管道以外的房間發言")}[perm]
+    return (tr("{0}權限不允許{1}。這是房間給「{2}」這個職位的限制，換誰坐這個位子都一樣，"
+            "只有使用者能改：房間網頁點上方的「{3}」職位鈕 →「權限」，"
+            "或使用者執行 `room role-perms {4} {5} on --user`。"
+            "需要改的東西交給負責的房間或成員去做。", title, what, title, title, kind, FLAGS[perm]))
 
 
 # ── 工具把關（PreToolUse）────────────────────────────────
@@ -54,7 +56,7 @@ def tool_verdict(tool, tool_input, perms, session=""):
     if not perms or perms.get("edit"):
         return None
     if tool in EDIT_TOOLS:
-        return f"{tool} 會改檔"
+        return tr("{0} 會改檔", tool)
     if tool in SHELL_TOOLS:
         ok, why = shell_readonly(str((tool_input or {}).get("command") or ""), session)
         return None if ok else why
@@ -149,11 +151,11 @@ def shell_readonly(command, session=""):
         return True, ""
     body, subst = _scan(command)
     if subst:
-        return False, "指令裡有指令替換（$(…) 或反引號），看不出會跑什麼"
+        return False, tr("指令裡有指令替換（$(…) 或反引號），看不出會跑什麼")
     try:
         tokens = _tokens(body)
     except ValueError:
-        return False, "指令解析不了（引號沒配對）"
+        return False, tr("指令解析不了（引號沒配對）")
     words, skip = [], False
     for n, tok in enumerate(tokens):
         if skip:
@@ -172,7 +174,7 @@ def shell_readonly(command, session=""):
             if words and words[-1].isdigit():
                 words.pop()                              # 2> 的 2 是檔案代號，不是參數
             if not (tok.endswith("&") and (target.isdigit() or target == "-")) and target not in SAFE_TARGETS:
-                return False, f"輸出導向到檔案（{tok} {target}）會寫檔"
+                return False, tr("輸出導向到檔案（{0} {1}）會寫檔", tok, target)
             skip = True
         else:
             skip = True                                  # 輸入導向：來源（檔名、heredoc 分隔字）不是參數
@@ -207,37 +209,37 @@ def _simple(words, session):
     if name == "find":
         bad = [a for a in args if a in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
                                         "-fprintf", "-fls")]
-        return (False, f"find {bad[0]} 會執行指令或寫檔") if bad else (True, "")
+        return (False, tr("find {0} 會執行指令或寫檔", bad[0])) if bad else (True, "")
     if name == "sort":
-        return (False, "sort -o 會寫檔") if any(a == "-o" or a.startswith("--output") or
+        return (False, tr("sort -o 會寫檔")) if any(a == "-o" or a.startswith("--output") or
                                                 re.fullmatch(r"-[a-zA-Z]*o.*", a) for a in args) else (True, "")
     if name == "uniq":
-        return (False, "uniq 的第二個檔名參數是輸出檔") if len([a for a in args if not a.startswith("-")]) > 1 else (True, "")
+        return (False, tr("uniq 的第二個檔名參數是輸出檔")) if len([a for a in args if not a.startswith("-")]) > 1 else (True, "")
     if name == "git":
         return _git(args)
     if name == "curl":
         return _curl(args)
     if name == "xargs":
         return _xargs(args, session)
-    return False, f"「{name}」不在確定唯讀的指令裡"
+    return False, tr("「{0}」不在確定唯讀的指令裡", name)
 
 
 def _plain(name, args):
     if name == "rg" and any(a == "--pre" or a.startswith("--pre=") for a in args):
-        return False, "rg --pre 會執行指令"
+        return False, tr("rg --pre 會執行指令")
     if name == "tree" and any(a == "-o" for a in args):
-        return False, "tree -o 會寫檔"
+        return False, tr("tree -o 會寫檔")
     return True, ""
 
 
 def _room(args, session):
     for n, arg in enumerate(args):
         if len(arg) > 2 and arg.startswith("--") and ("--user".startswith(arg) or arg == "--" + _user_id()):
-            return False, "room 指令不能用使用者的身分（--user）"
+            return False, tr("room 指令不能用使用者的身分（--user）")
         if arg == "--session" or arg.startswith("--session="):
             value = arg.split("=", 1)[1] if "=" in arg else (args[n + 1] if n + 1 < len(args) else "")
             if session and value != session:
-                return False, "room 指令只能用自己的 --session"
+                return False, tr("room 指令只能用自己的 --session")
     return True, ""
 
 
@@ -247,10 +249,10 @@ def _user_id():
 
 def _sed(args):
     if any(a == "-i" or a.startswith("-i") and not a.startswith("--") or a.startswith("--in-place") for a in args):
-        return False, "sed -i 會改檔"
+        return False, tr("sed -i 會改檔")
     flags = [a for a in args if a.startswith("-")]
     if not any(a in ("-n", "--quiet", "--silent") or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in flags):
-        return False, "sed 只放行 -n 加印出（例如 sed -n 1,20p）"
+        return False, tr("sed 只放行 -n 加印出（例如 sed -n 1,20p）")
     scripts, rest = [], list(args)
     while rest:
         a = rest.pop(0)
@@ -259,14 +261,14 @@ def _sed(args):
         elif a.startswith("--expression="):
             scripts.append(a.split("=", 1)[1])
         elif a in ("-f", "--file") or a.startswith("--file="):
-            return False, "sed -f 的指令檔看不到內容"
+            return False, tr("sed -f 的指令檔看不到內容")
         elif not a.startswith("-") and not scripts:
             scripts.append(a)
             break
     for script in scripts:
         if not all(SED_PRINT.fullmatch(part) for part in script.split(";") if part.strip()):
-            return False, "sed 只放行印出幾行（p）的寫法"
-    return bool(scripts), "" if scripts else "sed 沒有指令"
+            return False, tr("sed 只放行印出幾行（p）的寫法")
+    return bool(scripts), "" if scripts else tr("sed 沒有指令")
 
 
 def _git(args):
@@ -275,18 +277,18 @@ def _git(args):
         opt = rest.pop(0)
         if opt in ("-C", "-c", "--git-dir", "--work-tree") and rest:
             if opt == "-c":
-                return False, "git -c 可以改設定、帶入會執行的指令"
+                return False, tr("git -c 可以改設定、帶入會執行的指令")
             rest.pop(0)
     if not rest:
         return True, ""
     sub, more = rest[0], rest[1:]
     if any(a.startswith("--output") or a == "--ext-diff" for a in more):
-        return False, f"git {sub} 帶了會寫檔或跑外部程式的參數"
+        return False, tr("git {0} 帶了會寫檔或跑外部程式的參數", sub)
     if sub in GIT_READ:
         return True, ""
     if sub == "branch":
         ok = all(a.startswith("-") and a not in GIT_BRANCH_WRITE for a in more) or (more[:1] in (["--list"], ["-l"]))
-        return (True, "") if ok else (False, "git branch 帶參數會建、刪、改分支")
+        return (True, "") if ok else (False, tr("git branch 帶參數會建、刪、改分支"))
     if sub in ("tag", "remote", "stash", "worktree", "config", "reflog"):
         reads = {"tag": ({"-l", "--list"}, True), "remote": ({"-v", "--verbose", "show", "get-url"}, True),
                  "stash": ({"list", "show"}, False), "worktree": ({"list"}, False),
@@ -294,9 +296,9 @@ def _git(args):
                  "reflog": ({"show"}, True)}[sub]
         allowed, bare_ok = reads
         if not more:
-            return (True, "") if bare_ok else (False, f"git {sub} 不帶參數會改東西")
-        return (True, "") if more[0] in allowed else (False, f"git {sub} {more[0]} 不是唯讀")
-    return False, f"git {sub} 不是確定唯讀的 git 指令"
+            return (True, "") if bare_ok else (False, tr("git {0} 不帶參數會改東西", sub))
+        return (True, "") if more[0] in allowed else (False, tr("git {0} {1} 不是唯讀", sub, more[0]))
+    return False, tr("git {0} 不是確定唯讀的 git 指令", sub)
 
 
 CURL_WRITE_LONG = ("--data", "--form", "--upload-file", "--output", "--remote-name", "--cookie-jar", "--dump-header",
@@ -310,12 +312,12 @@ def _curl(args):
         if a in ("-X", "--request") or a.startswith("--request="):
             method = a.split("=", 1)[1] if "=" in a else (args[n + 1] if n + 1 < len(args) else "")
             if method.upper() not in ("GET", "HEAD"):
-                return False, f"curl 只放行 GET（這裡是 {method or '沒寫'}）"
+                return False, tr("curl 只放行 GET（這裡是 {0}）", method or tr('沒寫'))
             n += 2 if "=" not in a else 1
             continue
         if a.startswith("--"):
             if a.startswith(CURL_WRITE_LONG):
-                return False, f"curl {a.split('=')[0]} 會送資料或寫檔"
+                return False, tr("curl {0} 會送資料或寫檔", a.split('=')[0])
         elif a.startswith("-") and len(a) > 1:
             cluster = a[1:]
             bad = set(cluster) & set("dFToOcDKX")
@@ -324,7 +326,7 @@ def _curl(args):
                 n += 2
                 continue
             if bad:
-                return False, f"curl -{sorted(bad)[0]} 會送資料或寫檔"
+                return False, tr("curl -{0} 會送資料或寫檔", sorted(bad)[0])
         n += 1
     return True, ""
 

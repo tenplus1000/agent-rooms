@@ -2,7 +2,7 @@
 
   ROOMS_USER_ID     房裡 @ 使用者的寫法、資料裡的身分，例如 alex；預設 user
   ROOMS_USER_NAME   顯示的名字，例如 Alex；預設跟 ROOMS_USER_ID 一樣
-  ROOMS_OWNER_LABEL 房間負責人的叫法（給 agent 的規則、畫面上的 ★），例如「主持」「lead」；預設「負責人」
+  ROOMS_OWNER_LABEL 房間負責人的叫法（給 agent 的規則、畫面上的 ★），例如「主持」「lead」；預設「負責人」（英文介面是 lead）
   ROOMS_TZ          命令列與給 agent 的時間用哪個時區（IANA 名稱，例如 Europe/Berlin）；預設跟系統一樣。
                     資料裡一律存 UTC；網頁照瀏覽器所在的時區顯示。
 
@@ -13,12 +13,22 @@
 import datetime
 import os
 
+from rooms import i18n
+from rooms.i18n import tr
 
 USER = (os.environ.get("ROOMS_USER_ID", "").strip() or "user").lower()
 USER_NAME = os.environ.get("ROOMS_USER_NAME", "").strip() or USER
 OWNER_LABEL = os.environ.get("ROOMS_OWNER_LABEL", "").strip() or "負責人"
+
+
+def owner_label():
+    """負責人的叫法，照目前語言：自訂的是中文叫法（例如「主持」）時，英文介面用 lead。"""
+    return tr("負責人") if i18n.lang() == "en" and i18n.CJK.search(OWNER_LABEL) else OWNER_LABEL
+
+
 # 轉送程式替關掉的 Claude 視窗重開時送的第一句開頭：hook 看到它就知道不是使用者開口
 REOPEN_MARK = "【房間叫醒】"
+REOPEN_MARKS = i18n.both(REOPEN_MARK)      # 換過語言：紀錄和開著的視窗裡兩種都有
 
 
 def local_time(iso, fmt="%m-%d %H:%M"):

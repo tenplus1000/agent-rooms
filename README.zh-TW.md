@@ -23,7 +23,7 @@
 
 ### 1. 準備
 
-- **Python 3.11 以上**：`bin/` 底下的指令用 `python3 -P` 啟動。房間只用 Python 標準函式庫（簽章認證用的 `cryptography` 已經裝在核心的映像檔裡；Windows 桌面版 Codex 的轉接器另用 Windows 端的 Node）。
+- **Python 3.11 以上**：`bin/` 底下的指令用 `python3 -P` 啟動。房間只用 Python 標準函式庫（簽章認證用的 `cryptography` 已經裝在核心的映像檔裡；Windows 桌面版 Codex 的轉接器另用 Windows 端的 Node）。介面有中文和英文。
 - **Docker 與 Docker Compose**（建議）：用來跑核心。沒有 Docker 也可以直接用 Python 跑，見第 3 步。
 - **Claude Code 及／或 Codex**：至少一個。每個帳號都要先開過一次：Claude 的帳號資料夾裡要有 `.credentials.json` 或 `settings.json`（macOS 的登入存在鑰匙圈，有 `settings.json` 就行），Codex 的帳號資料夾裡要有 `config.toml`；沒有的帳號第 4 步會跳過。
 - **作業系統**：Linux、WSL、macOS。WSL 要用 systemd 開機自動啟動的話，`/etc/wsl.conf` 要有 `[boot]` 底下的 `systemd=true`。
@@ -46,6 +46,14 @@ cd ~/agent-rooms
 ROOMS_USER_ID=alex          # 你在房裡的 id，agent 用 @alex 找你；設定後就不要再改
 ROOMS_TZ=Asia/Taipei        # 你的時區（IANA 名稱）
 ```
+
+再選語言（中文或英文），網頁、`room` 指令、錯誤訊息和送給 agent 的規則都照它：
+
+```bash
+python3 contrib/set-language.py zh     # 或 en；不寫就照這台電腦的語系
+```
+
+做完會看到：「語言：中文，寫進 …/local.env」。不寫語言時，語系是 zh 開頭用中文，其他用英文（終端機沒設語系時，macOS 和 WSL 看系統的顯示語言）。要在第一次啟動核心之前跑：容器看不到你電腦的語系，沒跑就是英文。之後要換，用頁面的「設定」→「語言」（電腦、手機都有）或 `bin/room lang en --user`，所有裝置和程式一起換，不用重啟。有這個設定之前就裝好的，照舊是中文，直到你自己改。
 
 核心在容器裡預設是 UTC：沒設 `ROOMS_TZ`，房間訊息裡寫的時間（例如記事本更新時叫醒看板管理者的那則）會是 UTC 時間。其他設定見[環境變數](#環境變數)。
 
@@ -547,7 +555,8 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 |---|---|
 | `ROOMS_USER_ID` | 使用者在房裡的 id：房裡寫 `@<id>` 找使用者，命令列可用 `--<id>` 代替 `--user`；預設 `user`。設定後就不要再改，舊資料用的是當時的 id |
 | `ROOMS_USER_NAME` | 使用者顯示的名字，寫進給 agent 的規則和通知；預設跟 `ROOMS_USER_ID` 一樣 |
-| `ROOMS_OWNER_LABEL` | 房間負責人的叫法，用在給 agent 的規則和畫面上的 ★（例如「主持」「lead」）；預設「負責人」 |
+| `ROOMS_OWNER_LABEL` | 房間負責人的叫法，用在給 agent 的規則和畫面上的 ★（例如「主持」「lead」）；預設「負責人」（英文介面是 lead）。寫中文的叫法只在中文介面用 |
+| `ROOMS_LANG` | 新安裝用的語言，`zh` 或 `en`（`contrib/set-language.py` 會寫）。核心啟動過之後以頁面上的設定為準 |
 | `ROOMS_MAX_HOPS` | agent 之間連續互相 @ 幾次就暫停房間、等使用者出現；預設 60，0＝不限。每間房可用 `room hops` 另設 |
 | `ROOMS_CLAUDE_OPEN` | Claude 成員的視窗關了又有人找它時，轉送程式用這個指令開新視窗接回對話；`{script}` 換成要跑的腳本、`{title}` 換成名字。沒設時在 WSL 用 Windows Terminal 開 WSL 分頁、macOS 開「終端機」視窗，其他系統不開只記錄 |
 | `ROOMS_WSL_DISTRO` | 上面那個 WSL 分頁用哪個發行版；預設目前的發行版，再不然 Ubuntu |
@@ -595,10 +604,15 @@ python3 -m unittest discover -s tests
 python3 adapters/codex_cli/test_cli.py
 python3 adapters/mcp/test_mcp.py
 python3 tests/ui_check.py        # 畫面互動檢查，要有 headless Chrome
+python3 tests/ui_check_en.py     # 英文畫面：漏翻的字、放不下的按鈕、截圖
 python3 tests/push_check.py      # 推播真實收發，要完整版 Chromium 和網路
 ```
 
 跟作業系統有關的函式（問 `paths.system()`、讀 `/proc`、呼叫 `wslpath`、`osascript`、`xdg-open`、`security` 這類）每個都要有 macOS、WSL、Linux 的測試。`tests/test_platforms.py` 會找出這些函式，缺哪個系統就失敗並列出缺什麼；測試用 `tests/platforms.py` 的 `@covers("rooms.模組.函式", os=...)` 標記、`simulate(...)` 模擬系統。完全沒有系統判斷、默默假設某個系統的程式抓不到。
+
+### 新增或修改文字
+
+程式裡照平常寫中文，中文就是英文字串表的鍵（Python 在 `rooms/i18n_en.json`，網頁在 `rooms/web/i18n_en.json`）。新的 Python 字串跑 `python3 contrib/i18n.py wrap` 套上 `tr()`，再跑 `python3 contrib/i18n.py check` 列出還缺哪些英文（測試也跑同一個檢查）。
 
 ### 授權
 

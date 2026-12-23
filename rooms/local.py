@@ -28,6 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from rooms import i18n
+from rooms.i18n import tr
+
 PORT = int(os.environ.get("ROOMS_LOCAL_PORT", "8777"))
 ORIGINS = {o.strip().rstrip("/") for o in os.environ.get(
     "ROOMS_LOCAL_ORIGINS", "http://localhost:8775,http://127.0.0.1:8775").split(",") if o.strip()}
@@ -68,7 +71,7 @@ def jl(*args):
     out = subprocess.run([sys.executable, "-m", "jl.suggestions", *args], cwd=jl_dir(), env=env,
                          capture_output=True, text=True, timeout=30)
     if out.returncode:
-        raise RuntimeError((out.stderr or out.stdout).strip()[-400:] or "判斷層回錯")
+        raise RuntimeError((out.stderr or out.stdout).strip()[-400:] or tr("判斷層回錯"))
     return json.loads(out.stdout)
 
 
@@ -123,12 +126,12 @@ def open_folder(room_id):
     import re
     from rooms import cli
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", room_id or ""):
-        raise ValueError("房號不對")
+        raise ValueError(tr("房號不對"))
     path = Path(cli.data_dir()) / "files" / room_id
     path.mkdir(parents=True, exist_ok=True)
     cmd = folder_command(path)
     if not shutil.which(cmd[0]):
-        return {"opened": False, "why": f"這台電腦沒有 {cmd[0]}，資料夾在 {path}", "path": str(path)}
+        return {"opened": False, "why": tr("這台電腦沒有 {0}，資料夾在 {1}", cmd[0], path), "path": str(path)}
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return {"opened": True, "path": str(path)}
 
@@ -138,31 +141,31 @@ def open_window(session, account=""):
     account：使用者在「開視窗」旁的選單挑的帳號名字（只認 dispatch.window_accounts 列的）；沒給就用原本的帳號。"""
     from rooms import dispatch
     if not session:
-        raise ValueError("沒有指定對話")
+        raise ValueError(tr("沒有指定對話"))
     found = dispatch.claude_transcript(session)
     if not found:
         codex = dispatch.codex_target(session)
         if not codex:
-            return {"opened": False, "why": "這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）"}
+            return {"opened": False, "why": tr("這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的）")}
         home = codex[0]
         if account:
             home = dispatch.account_home("codex", account)
             if not home:
-                raise ValueError(f"沒有這個 Codex 帳號：{account}")
+                raise ValueError(tr("沒有這個 Codex 帳號：{0}", account))
         from rooms import windows
         if dispatch.window_open(session) or session in windows.codex_open(dispatch.ACCOUNTS):
-            return {"opened": False, "why": "這個對話已經有視窗開著了"}
+            return {"opened": False, "why": tr("這個對話已經有視窗開著了")}
         why = dispatch.open_codex(session, session[:8], home, codex[1])
         return {"opened": not why, "why": why, "cwd": codex[1]}
     home = found[3]
     if account:
         home = dispatch.account_home("claude", account)
         if not home:
-            raise ValueError(f"沒有這個 Claude 帳號：{account}")
+            raise ValueError(tr("沒有這個 Claude 帳號：{0}", account))
     if dispatch.claude_running(session):
-        return {"opened": False, "background": True, "why": "正在背景跑一輪，做完才能開視窗（按「做完自動開」）"}
+        return {"opened": False, "background": True, "why": tr("正在背景跑一輪，做完才能開視窗（按「做完自動開」）")}
     if dispatch.window_alive(session):
-        return {"opened": False, "why": "這個對話已經有視窗開著了"}
+        return {"opened": False, "why": tr("這個對話已經有視窗開著了")}
     # 權限模式照實際開的那個帳號的設定：選了另一個帳號時，found[2] 是原帳號設定的，不能沿用
     mode = (dispatch.configured_mode(home) or found[4]) if home != found[3] else found[2]
     why = dispatch.open_claude(session, session[:8], found[1], mode, home, prompt=None)
@@ -178,7 +181,7 @@ def open_chat(session):
     視窗真的開好由 _report_when_open 馬上回報核心（不等轉送程式 15 秒一次的回報），頁面看核心的狀態解鎖輸入框。"""
     from rooms import dispatch
     if not session:
-        raise ValueError("沒有指定對話")
+        raise ValueError(tr("沒有指定對話"))
     if session in dispatch.open_windows():
         dispatch.report_windows()
         return {"state": "open"}
@@ -187,7 +190,7 @@ def open_chat(session):
     else:
         r = open_after(session)
         if not (r.get("queued") or r.get("opened")):
-            return {"state": "failed", "why": r.get("why") or "開不了視窗"}
+            return {"state": "failed", "why": r.get("why") or tr("開不了視窗")}
         if r.get("opened"):
             dispatch.reopened(session, 0)          # 轉送程式看得到剛開過：它這時收到找這個人的訊息就不會再開一個
         got = {"state": "queued" if r.get("queued") else "opening"}
@@ -207,7 +210,7 @@ def _report_when_open(session, limit=90, poll=1):
                 dispatch.report_windows(windows)
                 return
         except Exception as error:
-            print("回報視窗開好了失敗", session, error, flush=True)
+            print(tr("回報視窗開好了失敗"), session, error, flush=True)
         time.sleep(poll)
 
 
@@ -229,7 +232,7 @@ def window_states(sessions):
             return []
 
     if not isinstance(sessions, list) or not all(isinstance(s, str) for s in sessions):
-        raise ValueError("sessions 必須是字串清單")
+        raise ValueError(tr("sessions 必須是字串清單"))
     active = {name[:-4] for name in names("running") if name.endswith(".pid")}
     active.update(names("open-after"))
     return {sid: state for sid in active.intersection(sessions)
@@ -272,9 +275,9 @@ def _watch_open_after(poll=3):
                 continue
             try:
                 got = open_window(session)
-                print("做完自動開", session, got, flush=True)
+                print(tr("做完自動開"), session, got, flush=True)
             except Exception as error:
-                print("做完自動開失敗", session, error, flush=True)
+                print(tr("做完自動開失敗"), session, error, flush=True)
             try:
                 os.remove(os.path.join(folder, session))
             except OSError:
@@ -299,7 +302,7 @@ def session_view(sid):
             try:
                 out["log"] = goals.work_log(sid)
             except Exception as exc:
-                out["log"] = f"（讀不到工作紀錄：{exc}）"
+                out["log"] = tr("（讀不到工作紀錄：{0}）", exc)
             project = s.get("project") or ""
             if project:
                 out["super"] = [dict(x, project=project) for x in goals.suggestions_view(project)
@@ -334,15 +337,15 @@ def decide(data):
     """接受／拒絕一則建議：Super 建議交給 acc，判斷層的交給佇列（它自己執行並記下結果）。"""
     choice = data.get("choice")
     if choice not in ("accept", "reject"):
-        raise ValueError("choice 要是 accept 或 reject")
+        raise ValueError(tr("choice 要是 accept 或 reject"))
     if data.get("source") == "super":
         if not acc():
-            raise ValueError("這台沒有 acc")
+            raise ValueError(tr("這台沒有 acc"))
         goals, _, _ = _goals()
         fn = goals.accept_suggestion if choice == "accept" else goals.reject_suggestion
         return fn(data["project"], data["id"])
     if not jl_dir():
-        raise ValueError("這台沒有判斷層")
+        raise ValueError(tr("這台沒有判斷層"))
     from rooms.identity import USER
     return jl("decide", data["id"], choice, "--by", USER, "--via", "room")
 
@@ -370,10 +373,10 @@ def _port_matches(tool, expected_port):
 def _tool(tool_id, expected_port=None):
     tool = next((t for t in core_tools() if t["id"] == tool_id), None)
     if not tool:
-        raise ValueError(f"沒有這個工具：{tool_id}")
+        raise ValueError(tr("沒有這個工具：{0}", tool_id))
     # 轉送驗過後，登記還可能被改動。執行時再核對這次取到的同一份資料。
     if expected_port is not None and not _port_matches(tool, expected_port):
-        raise ToolPortMismatch("工具埠與主機轉送清單不符")
+        raise ToolPortMismatch(tr("工具埠與主機轉送清單不符"))
     return tool
 
 
@@ -406,7 +409,7 @@ def start_tool(tool_id, expected_port=None):
     """照核心登記的啟動指令，在 repo 資料夾裡背景跑起來（關掉頁面也不會停）；輸出寫進記錄檔。"""
     tool = _tool(tool_id, expected_port)
     if not tool.get("start"):
-        raise ValueError(f"{tool['name']} 沒登記怎麼啟動")
+        raise ValueError(tr("{0} 沒登記怎麼啟動", tool['name']))
     if _alive(tool["url"]):
         return {"id": tool_id, "already": True}
     logs = Path(os.path.expanduser("~/.local/state/agent-rooms/tools"))
@@ -432,7 +435,7 @@ def stop_tool(tool_id, expected_port=None):
     import time
     tool = _tool(tool_id, expected_port)
     if not tool.get("start"):
-        raise ValueError(f"{tool['name']} 不是在這台跑的（沒登記啟動指令），不能從這裡停")
+        raise ValueError(tr("{0} 不是在這台跑的（沒登記啟動指令），不能從這裡停", tool['name']))
     pids = _listeners(tool["url"])
     for pid in pids:
         try:
@@ -465,7 +468,7 @@ def tool_map(tool_id, expected_port=None):
     from rooms import codemap
     tool = _tool(tool_id, expected_port)
     if not tool.get("repo"):
-        raise ValueError(f"{tool['name']} 沒登記 repo")
+        raise ValueError(tr("{0} 沒登記 repo", tool['name']))
     path, text = codemap.write(tool_id, os.path.expanduser(tool["repo"]))
     return {"id": tool_id, "path": str(path), "text": text}
 
@@ -632,6 +635,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port=PORT):
+    i18n.follow(CORE)
     from rooms import keyswitch
     keyswitch.background()
     global _after_thread

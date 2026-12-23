@@ -28,6 +28,7 @@ import urllib.request
 from pathlib import Path
 
 from rooms import paths
+from rooms.i18n import tr
 
 CONFIG = Path(os.environ.get("ROOMS_ACCOUNTS_FILE", "").strip() or os.path.expanduser("~/.config/agent-rooms/accounts.json"))
 WARN = 80            # 預設提醒線（%）：5 小時額度到這裡就提醒先停
@@ -92,7 +93,7 @@ def upsert(row):
     kind = row.get("kind")
     home = os.path.expanduser((row.get("home") or "").strip())
     if not name or kind not in ("claude", "codex") or not home:
-        raise ValueError("帳號要有名字、種類（claude／codex）和資料夾")
+        raise ValueError(tr("帳號要有名字、種類（claude／codex）和資料夾"))
     rows = [r for r in accounts() if r["name"] != name]
     warn = row.get("warn")
     rows.append({"name": name, "kind": kind, "home": home, "warn": int(warn) if str(warn or "").strip() else WARN})
@@ -218,16 +219,16 @@ def _claude(home):
     try:
         creds = _claude_creds(home)
     except (OSError, ValueError, KeyError):
-        return {"error": "這個帳號沒有登入（找不到登入檔）"}
+        return {"error": tr("這個帳號沒有登入（找不到登入檔）")}
     if creds.get("expiresAt") and creds["expiresAt"] / 1000 < time.time() + 60:
         if not _claude_refresh(home):
-            return {"error": "通行碼到期了，但這台找不到 claude 程式來換新（可以設 ROOMS_CLAUDE_BIN）", "plan": creds.get("subscriptionType")}
+            return {"error": tr("通行碼到期了，但這台找不到 claude 程式來換新（可以設 ROOMS_CLAUDE_BIN）"), "plan": creds.get("subscriptionType")}
         try:
             creds = _claude_creds(home)
         except (OSError, ValueError, KeyError):
-            return {"error": "這個帳號沒有登入（找不到登入檔）"}
+            return {"error": tr("這個帳號沒有登入（找不到登入檔）")}
         if creds.get("expiresAt") and creds["expiresAt"] / 1000 < time.time():
-            return {"error": "通行碼沒換新成功：用這個帳號開一次 claude 看看是不是要重新登入", "plan": creds.get("subscriptionType")}
+            return {"error": tr("通行碼沒換新成功：用這個帳號開一次 claude 看看是不是要重新登入"), "plan": creds.get("subscriptionType")}
 
     def ask(token):
         req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
@@ -244,10 +245,10 @@ def _claude(home):
             got = ask(_claude_creds(home)["accessToken"])
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            return {"error": "查太頻繁，被用量網址擋了", "limited": True, "plan": creds.get("subscriptionType")}
-        return {"error": f"問不到用量：HTTP {exc.code}", "plan": creds.get("subscriptionType")}
+            return {"error": tr("查太頻繁，被用量網址擋了"), "limited": True, "plan": creds.get("subscriptionType")}
+        return {"error": tr("問不到用量：HTTP {0}", exc.code), "plan": creds.get("subscriptionType")}
     except Exception as exc:
-        return {"error": f"問不到用量：{type(exc).__name__}", "plan": creds.get("subscriptionType")}
+        return {"error": tr("問不到用量：{0}", type(exc).__name__), "plan": creds.get("subscriptionType")}
 
     def win(w):
         return {"used": w.get("utilization"), "resets_at": w.get("resets_at")} if isinstance(w, dict) else None
@@ -256,13 +257,13 @@ def _claude(home):
 
 def _codex(home, timeout=20):
     if not (Path(home) / "auth.json").is_file() and not _codex_keyring(home):
-        return {"error": "這個帳號沒有登入（找不到登入檔）"}
+        return {"error": tr("這個帳號沒有登入（找不到登入檔）")}
     exe = paths.codex_bin(home)
     try:
         p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, env=dict(os.environ, CODEX_HOME=home), text=True)
     except OSError as exc:
-        return {"error": f"開不了 codex：{exc}"}
+        return {"error": tr("開不了 codex：{0}", exc)}
     try:
         def send(obj):
             p.stdin.write(json.dumps(obj) + "\n")
@@ -297,7 +298,7 @@ def _codex(home, timeout=20):
             windows = [w for w in (win(rl.get("primary")), win(rl.get("secondary"))) if w]
             return {"five_hours": next((w for w in windows if (w["mins"] or 0) == 300), None),
                     "week": next((w for w in windows if (w["mins"] or 0) >= 1440 * 6), None), "plan": rl.get("planType")}
-        return {"error": "codex 沒有回應"}
+        return {"error": tr("codex 沒有回應")}
     finally:
         try:
             p.kill()
@@ -342,11 +343,11 @@ def usage(account, force=False):
         good, now = entry.get("good"), time.time()
 
         def from_good(why):
-            return dict(good, stale=f"{why}；這是 {_hhmm(good['checked'])} 查到的") if good else {"error": why, "checked": now}
+            return dict(good, stale=tr("{0}；這是 {1} 查到的", why, _hhmm(good['checked']))) if good else {"error": why, "checked": now}
         if good and not force and now - good["checked"] < CACHE_SECONDS.get(kind, 300):
             return good
         if now < entry.get("retry_at", 0):
-            return from_good(f"查太頻繁被擋，{_hhmm(entry['retry_at'])} 再查")
+            return from_good(tr("查太頻繁被擋，{0} 再查", _hhmm(entry['retry_at'])))
         out = _claude(key) if kind == "claude" else _codex(key)
         out["checked"] = now
         if not out.get("error"):
@@ -354,7 +355,7 @@ def usage(account, force=False):
         elif out.get("limited"):
             fails = entry.get("fails", 0) + 1
             entry = dict(entry, fails=fails, retry_at=now + min(BACKOFF_MAX, BACKOFF * 2 ** (fails - 1)))
-            result = from_good(f"查太頻繁被擋，{_hhmm(entry['retry_at'])} 再查")
+            result = from_good(tr("查太頻繁被擋，{0} 再查", _hhmm(entry['retry_at'])))
         else:
             result = from_good(out["error"]) if good else out
         _save_entry(key, entry)
@@ -389,16 +390,16 @@ def line(row):
     """給命令列看的一行。"""
     u = row.get("usage") or {}
     if u.get("error"):
-        return f"{row['name']}（{row['kind']}）：{u['error']}"
-    note = f"（{u['stale']}）" if u.get("stale") else (f"（{_hhmm(u['checked'])} 查的）" if u.get("checked") else "")
+        return tr("{0}（{1}）：{2}", row['name'], row['kind'], u['error'])
+    note = tr("（{0}）", u['stale']) if u.get("stale") else (tr("（{0} 查的）", _hhmm(u['checked'])) if u.get("checked") else "")
 
     def part(label, w):
         if not w or w.get("used") is None:
             return f"{label} ?"
         at = when(w.get("resets_at"))
-        return f"{label} {w['used']:.0f}%" + (f"（{at} 重置）" if at else "")
-    flag = "　⚠ 到提醒線了" if ((u.get("five_hours") or {}).get("used") or 0) >= row.get("warn", WARN) else ""
-    return f"{row['name']}（{row['kind']}）：{part('5 小時', u.get('five_hours'))}、{part('7 天', u.get('week'))}{flag}{note}"
+        return f"{label} {w['used']:.0f}%" + (tr("（{0} 重置）", at) if at else "")
+    flag = tr("　⚠ 到提醒線了") if ((u.get("five_hours") or {}).get("used") or 0) >= row.get("warn", WARN) else ""
+    return tr("{0}（{1}）：{2}、{3}{4}{5}", row['name'], row['kind'], part(tr('5 小時'), u.get('five_hours')), part(tr('7 天'), u.get('week')), flag, note)
 
 
 if __name__ == "__main__":

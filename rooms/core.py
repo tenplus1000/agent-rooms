@@ -24,8 +24,9 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 
-from rooms import judge, perms
-from rooms.identity import OWNER_LABEL, REOPEN_MARK, USER, USER_NAME, local_time
+from rooms import i18n, judge, perms
+from rooms.i18n import tr
+from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
 
 
 def read_jsonl(path):
@@ -40,7 +41,7 @@ def read_jsonl(path):
         try:
             rows.append(json.loads(line))
         except ValueError:
-            print(f"跳過壞掉的一行：{path} 第 {n} 行：{line[:80]!r}", file=sys.stderr, flush=True)
+            print(tr("跳過壞掉的一行：{0} 第 {1} 行：{2!r}", path, n, line[:80]), file=sys.stderr, flush=True)
     return rows
 
 
@@ -58,11 +59,11 @@ ONLINE_SECONDS = 75          # 監聽一輪最長 50 秒，再寬一點才算離
 MAX_HOPS = int(os.environ.get("ROOMS_MAX_HOPS", "60"))   # agent 之間連續互相 @ 幾次就暫停（agentchattr 的 loop guard）；每間房可另設，0＝不限
 JUDGE_CONTEXT = 4             # 判官看這則之前最近幾則發言（看得出誰派的工作）
 def paused_text(limit):
-    return (f"房間暫停了：agent 之間連續互相 @ 超過 {limit} 次（{USER_NAME} 一直沒出現），之後的訊息照記但不叫醒任何人。"
-            f"{USER_NAME} 在房裡、或在任何一個成員自己的對話裡講一句話就恢復；請負責人告訴 {USER_NAME}。"
-            f"這間房常需要長時間互傳的話，可以用 hops 調高上限或設成 off。")
-EVERYONE = ("all", "全部", "大家")
-MENTION = re.compile(r"[@＠]([\w\-\.㐀-鿿]+)")     # 全形＠也算：中文輸入法常打出這個
+    return (tr("房間暫停了：agent 之間連續互相 @ 超過 {0} 次（{1} 一直沒出現），之後的訊息照記但不叫醒任何人。"
+            "{2} 在房裡、或在任何一個成員自己的對話裡講一句話就恢復；請負責人告訴 {3}。"
+            "這間房常需要長時間互傳的話，可以用 hops 調高上限或設成 off。", limit, USER_NAME, USER_NAME, USER_NAME))
+EVERYONE = ("all", "全部", "大家")       # i18n-skip
+MENTION = re.compile(r"[@＠]([\w\-\.㐀-鿿]+)")     # 全形＠也算：中文輸入法常打出這個；i18n-skip
 # 畫面上房間是等角立方體（寬、深 150，高 100，cos 30°／sin 30°）。兩間的位置差剛好是其中一面的距離就算「接上」：
 # 地板四個方向加上下疊，共六面。網頁拖近時會吸到這些位置。
 _CW, _CD, _CH, _COS, _SIN = 150, 150, 100, 0.866, 0.5
@@ -82,7 +83,9 @@ def gate_enforce_ready():
 def _tokens_wan(n):
     """14.4 萬、100 萬。"""
     wan = n / 10000
-    return (f"{wan:.1f}".rstrip("0").rstrip(".") if wan < 100 else f"{wan:.0f}") + " 萬"
+    if i18n.lang() == "en":
+        return f"{n / 1e6:.1f}M".replace(".0M", "M") if n >= 1e6 else f"{n / 1000:.0f}k"
+    return (f"{wan:.1f}".rstrip("0").rstrip(".") if wan < 100 else f"{wan:.0f}") + tr(" 萬")
 
 
 class RoomError(Exception):
@@ -143,7 +146,9 @@ class Core:
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
         self._overview_condition = threading.Condition()
         self._overview_revision = 0
+        fresh = not (self.data / "state.json").exists()
         self.state = self._load()
+        self._start_language(fresh)
         self.events = {}          # room_id -> list[event]，啟動時從 jsonl 讀回
         for room_id in self.state["rooms"]:
             path = self._events_path(room_id)
@@ -256,8 +261,8 @@ class Core:
         """訊息上標的發言者：全域職位的現任名字跟職位叫法不一樣時兩個都標（「阿明（管家）」），
         別人看得出這是 @管家 找的那一個。"""
         name = self.name_of(actor)
-        alias = (self._globals().get(actor) or {}).get("alias")
-        return f"{name}（{alias}）" if alias and alias != name else name
+        alias = (self._shown_globals().get(actor) or {}).get("alias")
+        return tr("{0}（{1}）", name, alias) if alias and alias != name else name
 
     def _commit(self):
         self._save()
@@ -286,13 +291,13 @@ class Core:
     def _room(self, room_id):
         room = self.state["rooms"].get(room_id)
         if not room:
-            raise RoomError(f"沒有這間房：{room_id}", 404)
+            raise RoomError(tr("沒有這間房：{0}", room_id), 404)
         return room
 
     def _agent(self, session):
         agent = self.state["agents"].get(session)
         if not agent:
-            raise RoomError(f"這個 session 還沒登記：{session}", 404)
+            raise RoomError(tr("這個 session 還沒登記：{0}", session), 404)
         return agent
 
     def _members(self, room_id):
@@ -306,6 +311,15 @@ class Core:
                 return rid
         return None
 
+    @staticmethod
+    def _title(kind, title):
+        """職位叫法照目前語言顯示：使用者自訂的照原樣；存著的是預設叫法（不管哪種語言的）就換成現在這種。"""
+        return tr(ROLE_TITLES[kind]) if kind in ROLE_TITLES and (title or ROLE_TITLES[kind]) in i18n.both(ROLE_TITLES[kind]) else title
+
+    def _shown_globals(self):
+        return {sid: {**g, "alias": self._title(g["kind"], g["alias"]) if g.get("alias") else g.get("alias", "")}
+                for sid, g in self._globals().items()}
+
     def _globals(self):
         """{session: {"kind", "alias"}}。"""
         return self.state.setdefault("globals", {})
@@ -314,7 +328,7 @@ class Core:
         """{kind: 職位叫法}：使用者設的；沒設過就用現任的叫法（舊資料），再沒有用預設。"""
         stored = self.state.get("role_titles") or {}
         holders = {g["kind"]: g.get("alias") for g in self._globals().values() if g.get("alias")}
-        return {k: stored.get(k) or holders.get(k) or d for k, d in ROLE_TITLES.items()}
+        return {k: self._title(k, stored.get(k) or holders.get(k) or d) for k, d in ROLE_TITLES.items()}
 
     def role_perms(self):
         """{職位: {權限: 開或關}}：只列受限的職位（維修不受限，不在裡面）。"""
@@ -340,12 +354,12 @@ class Core:
     def set_role_perms(self, actor, kind, changes):
         """使用者調職位的權限（changes：{權限: 開或關}，沒寫的不動）。坐在職位上的 agent 自己不能改。"""
         if actor != USER:
-            raise RoomError("只有使用者能改職位的權限", 403)
+            raise RoomError(tr("只有使用者能改職位的權限"), 403)
         if kind not in perms.DEFAULTS:
-            raise RoomError(f"這個職位沒有可以調的權限：{kind}（可以調的：{'、'.join(perms.DEFAULTS)}）")
+            raise RoomError(tr("這個職位沒有可以調的權限：{0}（可以調的：{1}）", kind, tr('、').join(perms.DEFAULTS)))
         unknown = set(changes) - set(perms.DEFAULTS[kind])
         if unknown:
-            raise RoomError(f"沒有這種權限：{'、'.join(sorted(unknown))}（有：{'、'.join(perms.DEFAULTS[kind])}）")
+            raise RoomError(tr("沒有這種權限：{0}（有：{1}）", tr('、').join(sorted(unknown)), tr('、').join(perms.DEFAULTS[kind])))
         with self.cond:
             stored = self.state.setdefault("role_perms", {}).setdefault(kind, {})
             for key, value in changes.items():
@@ -356,19 +370,19 @@ class Core:
     def set_role_title(self, actor, kind, title):
         """改職位的叫法（房裡 @ 它就找現任的）。現任自己的名字不動，名字用「改名」改。"""
         if actor != USER:
-            raise RoomError("只有使用者能改職位名稱", 403)
+            raise RoomError(tr("只有使用者能改職位名稱"), 403)
         if kind not in GLOBAL_KINDS:
-            raise RoomError(f"沒有這種全域角色：{kind}")
+            raise RoomError(tr("沒有這種全域角色：{0}", kind))
         title = " ".join(str(title or "").split())
         if not title or len(title) > 20:
-            raise RoomError("職位名稱要 1～20 個字")
+            raise RoomError(tr("職位名稱要 1～20 個字"))
         with self.cond:
             other = [k for k, t in self.role_titles().items() if k != kind and t == title]
             if other:
-                raise RoomError(f"「{title}」已經是另一個職位的名稱")
+                raise RoomError(tr("「{0}」已經是另一個職位的名稱", title))
             holders = [sid for sid, g in self._globals().items() if g["kind"] == kind]
             if any(a["name"] == title for sid, a in self.state["agents"].items() if sid not in holders):
-                raise RoomError(f"「{title}」是別的對話的名字，@ 起來會分不清")
+                raise RoomError(tr("「{0}」是別的對話的名字，@ 起來會分不清", title))
             for sid in holders:
                 self._globals()[sid]["alias"] = title
             self.state.setdefault("role_titles", {})[kind] = title
@@ -399,7 +413,7 @@ class Core:
     def _require_see(self, actor, room_id):
         self._room(room_id)
         if not self._can_see(actor, room_id):
-            raise RoomError("你不在這間房，看不到它的內容", 403)
+            raise RoomError(tr("你不在這間房，看不到它的內容"), 403)
 
     def _is_room_owner(self, actor, room_id):
         """管房間的動作（改名、隱藏、暫停、白板、上限、位置……）都先問這裡；成員對話沒有這些可以管。"""
@@ -411,7 +425,7 @@ class Core:
         """要的是一般房間；成員對話的頻道不能進、不能管、不能接工具。"""
         room = self._room(room_id)
         if room.get("dm"):
-            raise RoomError(f"{room_id} 是{USER_NAME}跟成員的私訊，不是房間")
+            raise RoomError(tr("{0} 是{1}跟成員的私訊，不是房間", room_id, USER_NAME))
         return room
 
     def _online(self, agent):
@@ -435,7 +449,7 @@ class Core:
         spawned_by：這個對話是房間替人在背景開的（沒有視窗），轉送程式可以直接載入它送訊息。
         """
         if not session or session == USER:
-            raise RoomError("session id 不合法")
+            raise RoomError(tr("session id 不合法"))
         with self.cond:
             agent = self.state["agents"].get(session)
             if agent is None and spawned_by:
@@ -465,14 +479,14 @@ class Core:
 
     def _check_name_free(self, name, session):
         if name.lower() == USER:
-            raise RoomError(f"{USER} 這個名字保留給使用者")
+            raise RoomError(tr("{0} 這個名字保留給使用者", USER))
         for sid, a in self.state["agents"].items():
             if sid != session and a["name"] == name:
-                raise RoomError(f"名字 {name} 已經有人用了")
+                raise RoomError(tr("名字 {0} 已經有人用了", name))
 
     def rename(self, actor, session, name):
         if not self._admin(actor) and actor != session:
-            raise RoomError("只有使用者、維修或本人能改名", 403)
+            raise RoomError(tr("只有使用者、維修或本人能改名"), 403)
         with self.cond:
             agent = self._agent(session)
             self._check_name_free(name, session)
@@ -545,13 +559,13 @@ class Core:
     def create_room(self, actor, name, owner=None):
         """開房。開的人就是負責人；使用者或維修可以指定別人當負責人，自己不進去。"""
         if not name.strip():
-            raise RoomError("房間要有名字")
+            raise RoomError(tr("房間要有名字"))
         with self.cond:
             if actor != USER:
                 self._agent(actor)
             if owner and owner != actor:
                 if not self._admin(actor):
-                    raise RoomError("只有使用者或維修能替房間指定別的負責人", 403)
+                    raise RoomError(tr("只有使用者或維修能替房間指定別的負責人"), 403)
                 if owner != USER:
                     self._agent(owner)
             room_id = self._free_room_id()
@@ -604,16 +618,16 @@ class Core:
         """
         with self.cond:
             if actor != USER and self._globals().get(actor, {}).get("kind") != "maintainer":
-                raise RoomError("只有使用者或維修能刪房間", 403)
+                raise RoomError(tr("只有使用者或維修能刪房間"), 403)
             room = self._plain_room(room_id)
             if evict:
                 awake = [self.name_of(m) for m in self._members(room_id) if not self.state["agents"][m].get("off")]
                 if awake:
-                    raise RoomError(f"{room['name']} 裡還有沒下線的人：{'、'.join(awake)}")
+                    raise RoomError(tr("{0} 裡還有沒下線的人：{1}", room['name'], tr('、').join(awake)))
                 for m in self._members(room_id):
                     self.move(actor, m, None)
             if self._members(room_id):
-                raise RoomError(f"{room['name']} 裡還有人：先把成員移出去（move <名字> none）再刪")
+                raise RoomError(tr("{0} 裡還有人：先把成員移出去（move <名字> none）再刪", room['name']))
             archive = self.data / "rooms" / "deleted"
             archive.mkdir(parents=True, exist_ok=True)
             stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -622,7 +636,7 @@ class Core:
                 source.rename(archive / f"{room_id}-{stamp}.jsonl")
             for thread in self.state["threads"].values():
                 if thread["room_id"] == room_id and not thread.get("closed"):
-                    thread.update(closed=_now(), closed_by=actor, note="房間刪掉了")
+                    thread.update(closed=_now(), closed_by=actor, note=tr("房間刪掉了"))
             # 號碼會讓給下一間新房：舊房的游標、任務、討論串改掛封存名，免得新房接到舊的讀取位置或任務
             gone = f"{room_id}~{stamp}"
             for agent in self.state["agents"].values():
@@ -642,7 +656,7 @@ class Core:
         """畫面上房間擺在哪（使用者、全域角色或負責人拖的）。接上或拉開別間時，兩邊房裡都記一筆。"""
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有使用者、全域角色或負責人能搬房間", 403)
+                raise RoomError(tr("只有使用者、全域角色或負責人能搬房間"), 403)
             before = set(self.neighbors(room_id))
             self._room(room_id)["pos"] = [float(x), float(y)]
             after = set(self.neighbors(room_id))
@@ -666,7 +680,7 @@ class Core:
         now = time.monotonic()
         self._tool_grants = {k: v for k, v in self._tool_grants.items() if v["expires"] > now}
         if len(self._tool_grants) >= 2048:
-            raise RoomError("開啟的工具過多，請稍後再試", 429)
+            raise RoomError(tr("開啟的工具過多，請稍後再試"), 429)
         token = secrets.token_urlsafe(32)
         self._tool_grants[token] = {"expires": now + seconds, "kind": kind, "id": tool_id,
                                     "url": url, "key_hash": key_hash, "entry": entry}
@@ -681,17 +695,17 @@ class Core:
         """origin 是頁面的來源：https 頁拿 https 那組埠（原埠＋TOOL_HTTPS_OFFSET），其餘拿原本那組。票只能在那組換。"""
         with self.cond:
             if self.identity_for_key(key) != USER:
-                raise RoomError("只有使用者的鑰匙能開遠端工具", 403)
+                raise RoomError(tr("只有使用者的鑰匙能開遠端工具"), 403)
             url = self._tool_url(tool_id)
             if not url:
-                raise RoomError("找不到工具", 404)
+                raise RoomError(tr("找不到工具"), 404)
             offset = TOOL_HTTPS_OFFSET if origin.startswith("https://") else 0
             port = TOOL_PORT_BASE + offset + int(tool_id[1:])
             match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/?", url)
             if port > 65535 or not match or not 1024 <= int(match[1]) <= 65535:
-                raise RoomError("只支援登記在 127.0.0.1 根路徑的 HTTP 工具")
+                raise RoomError(tr("只支援登記在 127.0.0.1 根路徑的 HTTP 工具"))
             if tool_id != HELPER_ID and int(match[1]) == HELPER_PORT:
-                raise RoomError("小幫手只開放專用入口", 403)
+                raise RoomError(tr("小幫手只開放專用入口"), 403)
             digest = hashlib.sha256(key.encode()).hexdigest()
             return {"ticket": self._tool_grant("ticket", tool_id, url, digest, 60, port), "port": port}
 
@@ -704,7 +718,7 @@ class Core:
                     or grant["id"] != tool_id or grant["url"] != url or grant["entry"] != entry
                     or url not in (f"http://127.0.0.1:{port}", f"http://127.0.0.1:{port}/")
                     or self.state.get("keys", {}).get(grant["key_hash"], {}).get("identity") != USER):
-                raise RoomError("工具授權失效，請從房間重新開啟", 403)
+                raise RoomError(tr("工具授權失效，請從房間重新開啟"), 403)
             if kind == "ticket":
                 del self._tool_grants[token]
                 session = self._tool_grant("session", tool_id, url, grant["key_hash"], TOOL_SESSION_SECONDS, entry)
@@ -715,11 +729,11 @@ class Core:
         """新增或修改一個工具（使用者或全域角色）。有 id 就是改，沒有就是新增。"""
         with self.cond:
             if not self._admin(actor):
-                raise RoomError("只有使用者或全域角色能登記工具", 403)
+                raise RoomError(tr("只有使用者或全域角色能登記工具"), 403)
             tools = self.state.setdefault("tools", {})
             tid = (data.get("id") or "").strip()
             if tid and tid not in tools:
-                raise RoomError(f"沒有這個工具：{tid}", 404)
+                raise RoomError(tr("沒有這個工具：{0}", tid), 404)
             if not tid:
                 self.state["seq"]["tool"] = self.state["seq"].get("tool", 0) + 1
                 tid = f"K{self.state['seq']['tool']}"
@@ -731,19 +745,19 @@ class Core:
             if "pos" in data:
                 tool["pos"] = [float(v) for v in data["pos"]] if data["pos"] else None
             if not tool.get("name") or not tool.get("url"):
-                raise RoomError("工具要有名字和網址")
+                raise RoomError(tr("工具要有名字和網址"))
             if tool.get("category") not in TOOL_KINDS:
-                raise RoomError(f"分類要是 {'、'.join(TOOL_KINDS)} 其中一個")
+                raise RoomError(tr("分類要是 {0} 其中一個", tr('、').join(TOOL_KINDS)))
             self._commit()
             return dict(tool)
 
     def delete_tool(self, actor, tool_id):
         with self.cond:
             if not self._admin(actor):
-                raise RoomError("只有使用者或全域角色能刪工具", 403)
+                raise RoomError(tr("只有使用者或全域角色能刪工具"), 403)
             tool = self.state.get("tools", {}).pop(tool_id, None)
             if not tool:
-                raise RoomError(f"沒有這個工具：{tool_id}", 404)
+                raise RoomError(tr("沒有這個工具：{0}", tool_id), 404)
             for rid in tool.get("rooms", []):
                 if rid in self.state["rooms"]:
                     self._emit(rid, "tool_unlinked", actor, tool=tool_id, tool_name=tool["name"])
@@ -754,10 +768,10 @@ class Core:
         """把工具接到房間（或拿掉）。房裡記一筆，平常不叫醒誰；要他們看時說「房間接的那個」就知道是哪一個。"""
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有使用者、全域角色或負責人能把工具接到房間", 403)
+                raise RoomError(tr("只有使用者、全域角色或負責人能把工具接到房間"), 403)
             tool = self.state.get("tools", {}).get(tool_id)
             if not tool:
-                raise RoomError(f"沒有這個工具：{tool_id}", 404)
+                raise RoomError(tr("沒有這個工具：{0}", tool_id), 404)
             self._room(room_id)
             linked = tool.setdefault("rooms", [])
             if on and room_id not in linked:
@@ -781,11 +795,11 @@ class Core:
         一個 agent 只負責一間：上任這間，他原本負責的那間交還使用者。"""
         with self.cond:
             if not self._admin(actor):
-                raise RoomError(f"只有{USER_NAME}或全域角色能直接換{OWNER_LABEL}；"
-                                f"成員自己要上任／卸任，用 host（附 {USER_NAME} 的原話）", 403)
+                raise RoomError(tr("只有{0}或全域角色能直接換{1}；"
+                                "成員自己要上任／卸任，用 host（附 {2} 的原話）", USER_NAME, owner_label(), USER_NAME), 403)
             room = self._plain_room(room_id)
             if room.get("desk"):
-                raise RoomError("專屬管道的負責人跟著全域角色走，不能換")
+                raise RoomError(tr("專屬管道的負責人跟著全域角色走，不能換"))
             if session != USER:
                 self._agent(session)
             self._assign_owner(actor, room_id, session)
@@ -843,9 +857,9 @@ class Core:
         """全域角色的專屬管道：使用者不選任何房間時跟它講話的地方。第一次用才開，之後都是同一間。"""
         with self.cond:
             if session not in self._globals():
-                raise RoomError(f"{self.name_of(session)} 不是全域角色")
+                raise RoomError(tr("{0} 不是全域角色", self.name_of(session)))
             if actor not in (USER, session):
-                raise RoomError("只有使用者和那個全域角色本人能用它的專屬管道", 403)
+                raise RoomError(tr("只有使用者和那個全域角色本人能用它的專屬管道"), 403)
             room_id, made = self._desk_room(actor, session)
             if made:
                 self._commit()
@@ -857,7 +871,7 @@ class Core:
             if room.get("desk") == session:
                 return room_id, False
         room_id = self._free_room_id()
-        self.state["rooms"][room_id] = {"room_id": room_id, "name": f"{self.name_of(session)} 的專屬管道",
+        self.state["rooms"][room_id] = {"room_id": room_id, "name": tr("{0} 的專屬管道", self.name_of(session)),
                                         "owner": session, "created_at": _now(), "whiteboard": "", "desk": session,
                                         "desk_kind": self._globals()[session]["kind"]}
         self.events[room_id] = []
@@ -868,10 +882,10 @@ class Core:
         """互相 @ 的上限：負責人、使用者或維修；0＝不限（同時解除暫停）。"""
         limit = int(limit)
         if limit < 0:
-            raise RoomError("上限要是 0（不限）或正整數")
+            raise RoomError(tr("上限要是 0（不限）或正整數"))
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有使用者、維修或負責人能改互相 @ 的上限", 403)
+                raise RoomError(tr("只有使用者、維修或負責人能改互相 @ 的上限"), 403)
             room = self._room(room_id)
             room["max_hops"] = limit
             if room.get("paused") and (not limit or room.get("hops", 0) <= limit):
@@ -879,7 +893,7 @@ class Core:
                 self._release_held(room_id, actor)
                 for thread in self.state["threads"].values():
                     if thread["room_id"] == room_id and thread["kind"] == "paused" and not thread.get("closed"):
-                        thread.update(closed=_now(), closed_by=actor, note=f"{self.name_of(actor)} 調整上限")
+                        thread.update(closed=_now(), closed_by=actor, note=tr("{0} 調整上限", self.name_of(actor)))
             self._commit()
             return {"room_id": room_id, "max_hops": limit, "hops": room.get("hops", 0), "paused": bool(room.get("paused"))}
 
@@ -889,9 +903,9 @@ class Core:
         with self.cond:
             room = self._plain_room(room_id)
             if not self._admin(actor):
-                raise RoomError("只有使用者或全域角色能隱藏房間", 403)
+                raise RoomError(tr("只有使用者或全域角色能隱藏房間"), 403)
             if room.get("desk"):
-                raise RoomError("專屬管道不能隱藏")
+                raise RoomError(tr("專屬管道不能隱藏"))
             hidden = bool(hidden)
             if bool(room.get("hidden")) != hidden:
                 if hidden:
@@ -908,7 +922,7 @@ class Core:
         """手動暫停／啟用（使用者、維修或負責人）：暫停時訊息照記、不叫醒人；啟用時補送這段時間找人的訊息。"""
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有使用者、維修或負責人能暫停或啟用房間", 403)
+                raise RoomError(tr("只有使用者、維修或負責人能暫停或啟用房間"), 403)
             self._room(room_id)
             self._set_paused(actor, room_id, bool(on))
             self._commit()
@@ -923,11 +937,11 @@ class Core:
             if actor != USER:
                 self._push_user("paused", room_id, actor)
             self._emit(room_id, "paused", actor, manual=True,
-                       text=f"{self.name_of(actor)} 把這間房暫停了：訊息照記、不叫醒人；啟用或 {USER_NAME} 在房裡說話就恢復。")
+                       text=tr("{0} 把這間房暫停了：訊息照記、不叫醒人；啟用或 {1} 在房裡說話就恢復。", self.name_of(actor), USER_NAME))
         else:
             room["paused"] = False
             room["hops"] = 0
-            self._close_pause_threads(room_id, actor, f"{self.name_of(actor)} 啟用")
+            self._close_pause_threads(room_id, actor, tr("{0} 啟用", self.name_of(actor)))
             self._emit(room_id, "resumed", actor)
             self._release_held(room_id, actor)
 
@@ -940,13 +954,13 @@ class Core:
         """授權判官的房間模式：只有使用者和維修能切；開（enforce）要等判官驗收過才放行。"""
         mode = (mode or "").strip().lower()
         if mode not in GATE_MODES:
-            raise RoomError("模式只能是 off（關）、observe（觀察）、enforce（開）")
+            raise RoomError(tr("模式只能是 off（關）、observe（觀察）、enforce（開）"))
         with self.cond:
             room = self._plain_room(room_id)
             if not self._admin(actor):
-                raise RoomError("只有使用者或維修能切判官模式", 403)
+                raise RoomError(tr("只有使用者或維修能切判官模式"), 403)
             if mode == "enforce" and not gate_enforce_ready():
-                raise RoomError("「開」還沒驗收，現在不能切；可以先用「觀察」", 409)
+                raise RoomError(tr("「開」還沒驗收，現在不能切；可以先用「觀察」"), 409)
             before = room.get("gate", "off")
             room["gate"] = mode
             if before != mode:
@@ -957,10 +971,10 @@ class Core:
     def rename_room(self, actor, room_id, name):
         """改房名：負責人或使用者。"""
         if not name.strip():
-            raise RoomError("房間要有名字")
+            raise RoomError(tr("房間要有名字"))
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有負責人或使用者能改房名")
+                raise RoomError(tr("只有負責人或使用者能改房名"))
             room = self._room(room_id)
             before = room["name"]
             room["name"] = name.strip()
@@ -974,7 +988,7 @@ class Core:
         agent 可以移動自己；使用者可以移動任何人（把點拖進房間）。
         """
         if not self._admin(actor) and actor != session:
-            raise RoomError("只有使用者、維修或本人能移動這個 agent", 403)
+            raise RoomError(tr("只有使用者、維修或本人能移動這個 agent"), 403)
         with self.cond:
             agent = self._agent(session)
             if room_id is not None:
@@ -983,8 +997,8 @@ class Core:
             if before == room_id:
                 return dict(agent)
             if before:
-                self._answered(before, session, "離開房間")
-                self._close_delivery_notes(session, "離開房間了", before)
+                self._answered(before, session, tr("離開房間"))
+                self._close_delivery_notes(session, tr("離開房間了"), before)
                 self._emit(before, "leave", session)
             agent["room_id"] = room_id
             if room_id is None and actor != session and self._admin(actor):
@@ -1008,7 +1022,7 @@ class Core:
 
     def moves(self, actor, session):
         if actor not in (USER, session):
-            raise RoomError("只能查自己的移動紀錄", 403)
+            raise RoomError(tr("只能查自己的移動紀錄"), 403)
         path = self.data / "moves.jsonl"
         if not path.exists():
             return []
@@ -1099,7 +1113,7 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有房間負責人和使用者能改白板", 403)
+                raise RoomError(tr("只有房間負責人和使用者能改白板"), 403)
             self.state["rooms"][room_id]["whiteboard"] = text
             self._emit(room_id, "whiteboard", actor, chars=len(text))
             for other in self.neighbors(room_id):          # 接上的房也看得到這塊白板：告訴他們改了
@@ -1132,7 +1146,7 @@ class Core:
         """接上的房的白板：看得到，改不了（各自只改自己的）。"""
         with self.cond:
             self._require_see(actor, room_id)
-            return [{"room_id": rid, "name": self.state["rooms"][rid]["name"], "side": side,
+            return [{"room_id": rid, "name": self.state["rooms"][rid]["name"], "side": tr(side),
                      "owner_name": self.name_of(self.state["rooms"][rid]["owner"]),
                      "whiteboard": self.state["rooms"][rid]["whiteboard"]}
                     for rid, side in self.neighbors(room_id).items()]
@@ -1156,6 +1170,10 @@ class Core:
                 by_name.setdefault(self.state["agents"][sid]["name"], sid)
                 if g.get("alias"):
                     by_name.setdefault(g["alias"], sid)
+        for sid, g in self._shown_globals().items():  # 用預設叫法的：兩種語言的寫法都算（換過語言，成員記得的可能是舊的）
+            if sid in self.state["agents"] and g.get("alias") and g["alias"] == tr(ROLE_TITLES.get(g["kind"], "")):
+                for name in i18n.both(ROLE_TITLES[g["kind"]]):
+                    by_name.setdefault(name, sid)
         found = []
         for name in MENTION.findall(text):
             if name.lower() == USER:
@@ -1207,7 +1225,7 @@ class Core:
         threading.Thread(target=judge.relay_rooms, daemon=True,
                          args=(str(self.data / "judge.jsonl"), state, [(r[0], r[1]) for r in rooms], meta)).start()
 
-    def shelve_state(self, session, evidence):
+    def shelve_state(self, session, evidence):     # i18n-skip：給判官的題目，中文驗過的
         """給判官看的：這個下線對話是誰、在做什麼、為什麼下線、最後說了什麼（房間紀錄由核心補，對話紀錄由主機那邊帶來）。"""
         agent = self._agent(session)
         off = agent.get("off") or {}
@@ -1232,7 +1250,7 @@ class Core:
     def judge_shelve(self, actor, session, evidence, key):
         """判官判這個下線的對話該不該收起來，結果記在它身上（畫面的整理區照這個建議）。同一個 key 判過就不再問。"""
         if actor and not self._admin(actor):
-            raise RoomError("只有使用者或全域角色能請判官判", 403)
+            raise RoomError(tr("只有使用者或全域角色能請判官判"), 403)
         with self.cond:
             agent = self._agent(session)
             if not agent.get("off") or agent.get("shelved"):
@@ -1274,7 +1292,7 @@ class Core:
         try:
             with (self.data / "judge.jsonl").open(encoding="utf-8") as fh:
                 for line in fh:
-                    if '"shelve"' in line and f"對話「{name}」" in line:
+                    if '"shelve"' in line and f"對話「{name}」" in line:     # i18n-skip
                         found = json.loads(line).get("state")
         except (OSError, ValueError):
             pass
@@ -1283,7 +1301,7 @@ class Core:
     def keep_shelve_hint(self, actor, session):
         """使用者說留著：這次下線不再建議收起（下次再下線會重新判）。"""
         if actor and not self._admin(actor):
-            raise RoomError("只有使用者或全域角色能改", 403)
+            raise RoomError(tr("只有使用者或全域角色能改"), 403)
         with self.cond:
             hint = self._agent(session).get("shelve_hint")
             if hint:
@@ -1298,12 +1316,12 @@ class Core:
             agent = self._agent(session)
             room = self.state["rooms"].get(agent.get("room_id") or "")
             if not self._admin(actor) and actor != session and not (room and room["owner"] == actor):
-                raise RoomError("只有使用者、維修、房間負責人或本人能改", 403)
+                raise RoomError(tr("只有使用者、維修、房間負責人或本人能改"), 403)
             agent["role"] = role.strip()
             self._commit()
             return dict(agent)
 
-    def _role_line(self, sid, room):
+    def _role_line(self, sid, room):     # i18n-skip：給判官的題目，中文驗過的
         agent = self.state["agents"][sid]
         doing = agent.get("role")
         if not doing:
@@ -1361,11 +1379,11 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
         if self._is_remote(actor):
-            raise RoomError("遠端成員用 /upload（base64，上限 25 MB）", 403)
+            raise RoomError(tr("遠端成員用 /upload（base64，上限 25 MB）"), 403)
         if length <= 0:
-            raise RoomError("檔案是空的")
+            raise RoomError(tr("檔案是空的"))
         if length > self.LOCAL_FILE_LIMIT:
-            raise RoomError(f"檔案太大（上限 {self.LOCAL_FILE_LIMIT // 1024 ** 3} GB）")
+            raise RoomError(tr("檔案太大（上限 {0} GB）", self.LOCAL_FILE_LIMIT // 1024 ** 3))
         safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
         rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
         path = self.data / "files" / rel
@@ -1377,7 +1395,7 @@ class Core:
                 while left:
                     chunk = stream.read(min(left, 1 << 20))
                     if not chunk:
-                        raise RoomError("上傳中斷，檔案沒收完整")
+                        raise RoomError(tr("上傳中斷，檔案沒收完整"))
                     fh.write(chunk)
                     left -= len(chunk)
             part.replace(path)
@@ -1396,15 +1414,15 @@ class Core:
         try:
             raw = base64.b64decode(data_b64 or "", validate=True)
         except ValueError:
-            raise RoomError("檔案內容不是 base64")
+            raise RoomError(tr("檔案內容不是 base64"))
         if not raw:
-            raise RoomError("檔案是空的")
+            raise RoomError(tr("檔案是空的"))
         if len(raw) > self.FILE_LIMIT:
-            raise RoomError(f"檔案太大（上限 {self.FILE_LIMIT // 1024 // 1024} MB）")
+            raise RoomError(tr("檔案太大（上限 {0} MB）", self.FILE_LIMIT // 1024 // 1024))
         safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
         rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
         if self._is_remote(actor) and Path(safe).suffix.lower() not in self.REMOTE_TYPES:
-            raise RoomError("遠端成員能放的檔案類型：" + " ".join(sorted(self.REMOTE_TYPES)))
+            raise RoomError(tr("遠端成員能放的檔案類型：") + " ".join(sorted(self.REMOTE_TYPES)))
         path = self.data / "files" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
@@ -1453,7 +1471,7 @@ class Core:
 
     def delete_file(self, actor, rel):
         if actor != USER:
-            raise RoomError(f"只有 {USER_NAME} 能刪房間資料夾的檔案", 403)
+            raise RoomError(tr("只有 {0} 能刪房間資料夾的檔案", USER_NAME), 403)
         path = self._file_path(rel)
         path.unlink()
         self._file_log({"op": "delete", "by": actor, "rel": rel})
@@ -1475,14 +1493,14 @@ class Core:
         relay：連不到核心、由本機轉送程式代收代送的成員（例如只能從 Slack 找的），轉送程式替它上傳時填管道名（slack）；
         只有本機來的請求能帶（server 擋掉遠端帶的），記在 via，查核一樣標 uploaded。"""
         if who not in ("user", "agent"):
-            raise RoomError("who 只能是 user（使用者說的）或 agent（你的回覆）")
+            raise RoomError(tr("who 只能是 user（使用者說的）或 agent（你的回覆）"))
         if actor not in self.state["agents"] or not (self._is_remote(actor) or relay):
-            raise RoomError("只有登記過鑰匙或公鑰的遠端 agent 能上傳對話原文（本機的對話由 hook 記）", 403)
+            raise RoomError(tr("只有登記過鑰匙或公鑰的遠端 agent 能上傳對話原文（本機的對話由 hook 記）"), 403)
         text = str(text or "")
         if not text.strip():
-            raise RoomError("原文是空的")
+            raise RoomError(tr("原文是空的"))
         if len(text) > self.TURN_MAX:
-            raise RoomError(f"一則最多 {self.TURN_MAX} 個字")
+            raise RoomError(tr("一則最多 {0} 個字", self.TURN_MAX))
         msg_id = str(msg_id or "").strip()[:200]
         folder = self.data / "turns-remote" / re.sub(r"[^\w.-]", "_", actor)
         with self.cond:
@@ -1512,15 +1530,15 @@ class Core:
         import base64
         import hashlib
         if actor == USER or actor not in self.state["agents"]:
-            raise RoomError("要用登記過的 agent 身分放", 403)
+            raise RoomError(tr("要用登記過的 agent 身分放"), 403)
         try:
             raw = base64.b64decode(data_b64 or "", validate=True)
         except ValueError:
-            raise RoomError("檔案內容不是 base64")
+            raise RoomError(tr("檔案內容不是 base64"))
         if not raw:
-            raise RoomError("檔案是空的")
+            raise RoomError(tr("檔案是空的"))
         if len(raw) > self.VAULT_LIMIT:
-            raise RoomError(f"檔案太大（上限 {self.VAULT_LIMIT // 1024 // 1024} MB）")
+            raise RoomError(tr("檔案太大（上限 {0} MB）", self.VAULT_LIMIT // 1024 // 1024))
         from urllib.parse import unquote
         safe = self._vault_name(name)
         folder = self.data / "vault" / actor / safe
@@ -1544,10 +1562,10 @@ class Core:
                  for p in (name or "").replace("\\", "/").split("/")]
         parts = [p for p in parts if p]
         if not parts:
-            raise RoomError("要給檔名")
+            raise RoomError(tr("要給檔名"))
         safe = quote("/".join(parts), safe="")
         if len(safe) > 200:
-            raise RoomError("檔名太長")
+            raise RoomError(tr("檔名太長"))
         return safe
 
     def vault_list(self, actor, session=""):
@@ -1574,11 +1592,11 @@ class Core:
         base = (self.data / "vault").resolve()
         folder = (base / session / self._vault_name(name)).resolve()
         if base not in folder.parents or not folder.is_dir():
-            raise RoomError("保管區沒有這個檔", 404)
+            raise RoomError(tr("保管區沒有這個檔"), 404)
         versions = sorted(p for p in folder.iterdir() if p.is_file())
         pick = [p for p in versions if p.name == version] if version else versions[-1:]
         if not pick:
-            raise RoomError("沒有這個版本", 404)
+            raise RoomError(tr("沒有這個版本"), 404)
         self._file_log({"op": "vault_read", "by": actor, "session": session, "name": folder.name, "version": pick[0].name})
         return pick[0].read_bytes()
 
@@ -1586,7 +1604,7 @@ class Core:
         base = (self.data / "files").resolve()
         path = (base / rel).resolve()
         if base not in path.parents or not path.is_file():
-            raise RoomError(f"沒有這個檔案：{rel}", 404)
+            raise RoomError(tr("沒有這個檔案：{0}", rel), 404)
         return path
 
     def read_file(self, actor, rel):
@@ -1630,9 +1648,9 @@ class Core:
         with (self.data / "rights_blocked.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": _now(), "room_id": room_id, "session": actor, "name": speaker,
                                  "prob": round(prob, 3), "text": text}, ensure_ascii=False) + "\n")
-        raise RoomError(f"房間沒有收這則，原文沒送出：判官認為裡面有授權、版權、同意範圍、補助規定這類權利提醒"
-                        f"（{prob:.2f}）。{USER_NAME} 規定這類提醒不寫進房間訊息、文件和交接檔；規定本身的內容和查證結果照寫不會擋。拿掉提醒那部分再送；"
-                        f"真的覺得有風險，只在你自己的對話裡跟 {USER_NAME} 提一句，他不回就放下。", 422)
+        raise RoomError(tr("房間沒有收這則，原文沒送出：判官認為裡面有授權、版權、同意範圍、補助規定這類權利提醒"
+                        "（{0:.2f}）。{1} 規定這類提醒不寫進房間訊息、文件和交接檔；規定本身的內容和查證結果照寫不會擋。拿掉提醒那部分再送；"
+                        "真的覺得有風險，只在你自己的對話裡跟 {2} 提一句，他不回就放下。", prob, USER_NAME, USER_NAME), 422)
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
@@ -1642,10 +1660,10 @@ class Core:
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
-                raise RoomError("附件要是傳到這間房的")
+                raise RoomError(tr("附件要是傳到這間房的"))
             self._file_path(f["rel"])
         if not text.strip() and not files:
-            raise RoomError("訊息不能是空的")
+            raise RoomError(tr("訊息不能是空的"))
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
@@ -1659,7 +1677,7 @@ class Core:
             # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）
             relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
-            self._answered(room_id, actor, "發言")
+            self._answered(room_id, actor, tr("發言"))
             members = [m for m in self._members(room_id) if m != actor]
             # 這間的負責人（agent；人在不在房裡都算）。使用者自己負責的房沒有
             host = room["owner"] if room["owner"] in self.state["agents"] and room["owner"] != USER else None
@@ -1689,7 +1707,7 @@ class Core:
                 else:
                     me["self_wakes"] = recent
                     self_call = False
-                    self_note = f"{SELF_WINDOW // 60} 分鐘內已經叫醒自己 {SELF_WAKES} 次、中間沒有別人的訊息，這次不叫醒你。"
+                    self_note = tr("{0} 分鐘內已經叫醒自己 {1} 次、中間沒有別人的訊息，這次不叫醒你。", SELF_WINDOW // 60, SELF_WAKES)
             desk = room.get("desk")
             if desk and actor != desk and desk not in wake:
                 wake.append(desk)                     # 專屬管道：使用者講的話都是給那個全域角色的
@@ -1747,8 +1765,8 @@ class Core:
                 wake.append(actor)
                 extra["self_call"] = True
             if not by_hand:
-                label = self.VIA_LABELS.get(via, via)
-                extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
+                label = tr(self.VIA_LABELS.get(via, via))
+                extra.update(via=label, from_name=tr("{0}（經由 {1}）", USER_NAME, label))
             if in_turn_self:
                 extra["self_in_turn"] = True
             if fyi:
@@ -1761,12 +1779,12 @@ class Core:
             relayed = []
             for target, other in relays.items():
                 # 負責人找別房的負責人：送到對方房（對方房裡的人都看得到），叫醒那位負責人
-                who = f"{OWNER_LABEL} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
-                note = f"〔從 {room['name']}（{room_id}）{who} 傳來〕"
+                who = f"{owner_label()} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
+                note = tr("〔從 {0}（{1}）{2} 傳來〕", room['name'], room_id, who)
                 got = self._emit(other, "post", actor, text=note + text, mentions=[target], wake=[target],
                                  held=False, via=room_id)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
-                relayed.append(f"{self.name_of(target)}（{other}）")
+                relayed.append(tr("{0}（{1}）", self.name_of(target), other))
             if just_paused and (host or self._woken_on("paused")):
                 # 負責人要知道房間停了（發話的人收到的 notice 不會轉告別人），由他告訴使用者；只叫這一次
                 self._emit(room_id, "paused", actor, text=paused_text(limit),
@@ -1781,11 +1799,11 @@ class Core:
                 return dict(event, notice=self_note)
             if held:
                 # 發話的人要知道：訊息記下了，但沒有人被叫醒
-                return dict(event, notice="房間暫停中：這則已記下，但沒有叫醒任何人；使用者在房裡講一句話才恢復。")
+                return dict(event, notice=tr("房間暫停中：這則已記下，但沒有叫醒任何人；使用者在房裡講一句話才恢復。"))
             off = [self.name_of(m) for m in wake if self.state["agents"][m].get("off")]
             if off:
-                return dict(event, notice=f"{'、'.join(off)} 已下線（做完了或視窗關了），不會被叫醒；"
-                                          "訊息留著，回到線上時會補給他。")
+                return dict(event, notice=tr("{0} 已下線（做完了或視窗關了），不會被叫醒；"
+                                          "訊息留著，回到線上時會補給他。", tr('、').join(off)))
             return event
 
     # ── 成員對話：使用者跟一個成員一對一講話 ──────────────
@@ -1803,16 +1821,16 @@ class Core:
         agent = self._agent(actor)
         if actor not in self._globals() and not any(
                 r.get("owner") == actor and not r.get("dm") for r in self.state["rooms"].values()):
-            raise RoomError(f"主動私訊{USER_NAME}只開放給房間的{OWNER_LABEL}和全域角色。要找他，請房間的{OWNER_LABEL}轉達，"
-                            f"或在房間發言寫 @{USER}。", 403)
+            raise RoomError(tr("主動私訊{0}只開放給房間的{1}和全域角色。要找他，請房間的{2}轉達，"
+                            "或在房間發言寫 @{3}。", USER_NAME, owner_label(), owner_label(), USER), 403)
         if agent["kind"] not in ("claude", "codex", ""):      # 沒登記種類的是本機的（從 MCP 進房可以不填），頁面也這樣認
-            raise RoomError(f"主動私訊只支援 Claude 和 Codex 的對話（他在對話框的回覆送不到別家的成員）。要找他，在房間發言寫 @{USER}。", 403)
+            raise RoomError(tr("主動私訊只支援 Claude 和 Codex 的對話（他在對話框的回覆送不到別家的成員）。要找他，在房間發言寫 @{0}。", USER), 403)
 
     def open_dm(self, actor, session):
         """使用者按「對話」：沒有頻道就開一個；下線的人標回線上（視窗由頁面請本機小幫手開）。
         負責人、全域角色要主動私訊使用者時也開得了自己的那一個（同一個頻道），不動它的上下線。"""
         if actor not in (USER, session):
-            raise RoomError(f"成員對話只有{USER_NAME}能開", 403)
+            raise RoomError(tr("成員對話只有{0}能開", USER_NAME), 403)
         with self.cond:
             agent = self._agent(session)
             if actor != USER:
@@ -1821,7 +1839,7 @@ class Core:
             if not room:
                 self.state["seq"].setdefault("dm", 0)
                 room_id = self._next("dm", "D")
-                room = {"room_id": room_id, "name": f"{agent['name']} 的對話", "owner": session, "dm": session,
+                room = {"room_id": room_id, "name": tr("{0} 的對話", agent['name']), "owner": session, "dm": session,
                         "created_at": _now(), "whiteboard": ""}
                 self.state["rooms"][room_id] = room
                 self.events[room_id] = []
@@ -1838,7 +1856,7 @@ class Core:
     def dm_viewing(self, actor, session, client, on=True, seen=0):
         """頁面回報：這一頁（client）開著或剛關掉跟 session 的對話框。seen：畫面上看到第幾則，看到了就不算未讀。"""
         if actor != USER:
-            raise RoomError(f"成員對話只有{USER_NAME}能開", 403)
+            raise RoomError(tr("成員對話只有{0}能開", USER_NAME), 403)
         with self.cond:
             room = self._dm_room(session)
             if not room:
@@ -1886,8 +1904,8 @@ class Core:
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":
-            label = self.VIA_LABELS.get(via, via)
-            extra.update(via=label, from_name=f"{USER_NAME}（經由 {label}）")
+            label = tr(self.VIA_LABELS.get(via, via))
+            extra.update(via=label, from_name=tr("{0}（經由 {1}）", USER_NAME, label))
         event = self._emit(room["room_id"], "post", actor, text=text, mentions=[], held=False,
                            wake=[room["dm"]] if actor == USER else [], **extra)
         if actor == USER:
@@ -1900,7 +1918,7 @@ class Core:
         if actor != USER:
             self._push_user("dm", room["room_id"], actor)
         elif self.state["agents"][room["dm"]].get("off"):
-            return dict(event, notice=f"{self.name_of(room['dm'])} 已下線，訊息留著；按「對話」把它叫回來。")
+            return dict(event, notice=tr("{0} 已下線，訊息留著；按「對話」把它叫回來。", self.name_of(room['dm'])))
         return event
 
     def _dm_delivered(self, room_id, seq, turn=""):
@@ -1943,8 +1961,8 @@ class Core:
                 room["dm_last"] = {"turn": turn, "text": self._digest(text)}
                 event = self._post_dm(room, session, text, [], "")
             else:
-                event = self._emit(room["room_id"], "notice", "", from_name="房間", dm=True, wake=[],
-                                   text=why or f"{self.name_of(session)} 這一輪結束了，沒有文字回答。")
+                event = self._emit(room["room_id"], "notice", "", from_name=tr("房間"), dm=True, wake=[],
+                                   text=why or tr("{0} 這一輪結束了，沒有文字回答。", self.name_of(session)))
                 self._commit()
                 self._push_user("dm", room["room_id"], session)
             return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
@@ -1973,18 +1991,18 @@ class Core:
 
     def _require_push(self, actor):
         if actor != USER:
-            raise RoomError(f"通知只給{USER_NAME}訂閱", 403)
+            raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
         pusher = self._pusher()
         if not pusher:
-            raise RoomError("這套核心沒裝 cryptography，不能送推播", 501)
+            raise RoomError(tr("這套核心沒裝 cryptography，不能送推播"), 501)
         return pusher
 
     def push_info(self, actor):
         if actor != USER:
-            raise RoomError(f"通知只給{USER_NAME}訂閱", 403)
+            raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
         pusher = self._pusher()
         if not pusher:
-            return {"supported": False, "reason": "這套核心沒裝 cryptography，不能送推播"}
+            return {"supported": False, "reason": tr("這套核心沒裝 cryptography，不能送推播")}
         return {"supported": True, "key": pusher.public_key(), "devices": pusher.devices(USER)}
 
     def push_subscribe(self, actor, subscription, label=""):
@@ -2000,18 +2018,18 @@ class Core:
 
     def push_test(self, actor):
         pusher = self._require_push(actor)
-        return {"sent": pusher.notify(USER, {"kind": "test", "title": "Agent Rooms", "body": "通知開好了", "tag": "test", "url": "./"})}
+        return {"sent": pusher.notify(USER, {"kind": "test", "title": "Agent Rooms", "body": tr("通知開好了"), "tag": "test", "url": "./"})}
 
     def push_message(self, kind, room_id, actor):
         """要推的那則（dict）：只有發話的人和房名，沒有訊息內容。"""
         room = self.state["rooms"].get(room_id) or {}
         if room.get("dm"):
             who = self.name_of(room["dm"])
-            return {"kind": kind, "room": room_id, "title": who, "body": f"{who} 在跟你對話",
+            return {"kind": kind, "room": room_id, "title": who, "body": tr("{0} 在跟你對話", who),
                     "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
         who, where = self.name_of(actor), room.get("name") or room_id
-        body = f"「{where}」暫停了" if kind == "paused" else f"{who} 在「{where}」找你"
-        return {"kind": kind, "room": room_id, "title": where if kind != "paused" else "房間暫停", "body": body,
+        body = tr("「{0}」暫停了", where) if kind == "paused" else tr("{0} 在「{1}」找你", who, where)
+        return {"kind": kind, "room": room_id, "title": where if kind != "paused" else tr("房間暫停"), "body": body,
                 "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
 
     def _push_user(self, kind, room_id, actor):
@@ -2040,7 +2058,7 @@ class Core:
         with self.cond:
             room = self._plain_room(room_id)
             if actor != USER:
-                raise RoomError(f"只有{USER_NAME}能把房間設成對話框", 403)
+                raise RoomError(tr("只有{0}能把房間設成對話框", USER_NAME), 403)
             if on:
                 room["chat"] = True
             else:
@@ -2051,9 +2069,9 @@ class Core:
     def set_global(self, actor, session, kind, alias=""):
         """使用者指定全域角色（kind 見 GLOBAL_KINDS；kind 空字串＝取消）。alias 是房裡 @ 它的另一個叫法。"""
         if actor != USER:
-            raise RoomError("只有使用者能指定全域角色", 403)
+            raise RoomError(tr("只有使用者能指定全域角色"), 403)
         if kind and kind not in GLOBAL_KINDS:
-            raise RoomError(f"沒有這種全域角色：{kind}（有：{'、'.join(GLOBAL_KINDS)}）")
+            raise RoomError(tr("沒有這種全域角色：{0}（有：{1}）", kind, tr('、').join(GLOBAL_KINDS)))
         with self.cond:
             agent = self._agent(session)
             found = self._globals()
@@ -2072,7 +2090,7 @@ class Core:
             alias = alias.strip() or self.role_titles().get(kind, "")
             for sid, g in found.items():
                 if sid != session and alias and alias == g.get("alias"):
-                    raise RoomError(f"叫法「{alias}」已經給了別人")
+                    raise RoomError(tr("叫法「{0}」已經給了別人", alias))
             if alias:
                 # 職位叫法和現任的名字分開，「改職位」跟「改名」各管各的；
                 # @叫法、@名字 都找得到它，房裡發言標「名字（叫法）」，別人分得出是同一個
@@ -2093,7 +2111,7 @@ class Core:
     def issue_key(self, actor, identity, label=""):
         """發一把鑰匙給某個身分（使用者，或已登記的 agent／全域角色）。只存雜湊；原文只在這次回傳。"""
         if actor != USER:
-            raise RoomError("只有使用者能發鑰匙", 403)
+            raise RoomError(tr("只有使用者能發鑰匙"), 403)
         with self.cond:
             if identity != USER:
                 self._agent(identity)
@@ -2105,7 +2123,7 @@ class Core:
 
     def revoke_keys(self, actor, identity):
         if actor != USER:
-            raise RoomError("只有使用者能收回鑰匙", 403)
+            raise RoomError(tr("只有使用者能收回鑰匙"), 403)
         with self.cond:
             keys = self.state.setdefault("keys", {})
             gone = [h for h, k in keys.items() if k["identity"] == identity]
@@ -2118,7 +2136,7 @@ class Core:
         """登記一把 Ed25519 公鑰給某個身分（簽章認證用，見 rooms/sigauth.py）。只有使用者能做，而且只在本機。"""
         from rooms import sigauth
         if actor != USER:
-            raise RoomError("只有使用者能登記公鑰", 403)
+            raise RoomError(tr("只有使用者能登記公鑰"), 403)
         stored = sigauth.parse_public_key(text)
         with self.cond:
             if identity != USER:
@@ -2131,7 +2149,7 @@ class Core:
 
     def revoke_pubkeys(self, actor, identity):
         if actor != USER:
-            raise RoomError("只有使用者能收回公鑰", 403)
+            raise RoomError(tr("只有使用者能收回公鑰"), 403)
         with self.cond:
             gone = self.state.setdefault("pubkeys", {}).pop(identity, [])
             if gone:
@@ -2149,8 +2167,9 @@ class Core:
         """對話紀錄裡「使用者」那一欄其實不是使用者開口的：別的 agent 用 cross-session 轉來的、房間叫醒送進去的
         （開頭標 REOPEN_MARK；標記加上之前記進去的 Codex 送達，開頭是房間規則）。原話查核和主持申請都不算。"""
         head = str(text or "").lstrip()
-        return head.startswith(("<cross-session-message", REOPEN_MARK)) or \
-            head.startswith(f"你現在在 {USER_NAME} 的房間工具裡") or "\n房間的新訊息：\n" in head
+        return head.startswith(("<cross-session-message", *REOPEN_MARKS)) or \
+            head.startswith(i18n.both("你現在在 {0} 的房間工具裡", USER_NAME)) or \
+            any(x in head for x in i18n.both("\n房間的新訊息：\n"))
 
     def verify_quote(self, actor, session, at, text):
         """原話查核：轉述「使用者說過某句話」的人附上對話 id、時間、引文，任何已登入的成員都能來問。
@@ -2162,14 +2181,14 @@ class Core:
         norm = lambda t: re.sub(r"\s+", "", t or "")
         want = norm(text)
         if len(want) < self.QUOTE_MIN:
-            raise RoomError(f"引文太短，至少 {self.QUOTE_MIN} 個字")
+            raise RoomError(tr("引文太短，至少 {0} 個字", self.QUOTE_MIN))
         session = (session or "").strip()
         if len(session) < 8:
-            raise RoomError("要附對話 id（至少前 8 碼）")
+            raise RoomError(tr("要附對話 id（至少前 8 碼）"))
         try:
             t = datetime.datetime.fromisoformat(str(at).strip().replace(" ", "T"))
         except ValueError:
-            raise RoomError("時間看不懂，用 2026-12-12T00:50 這種格式")
+            raise RoomError(tr("時間看不懂，用 2026-12-12T00:50 這種格式"))
         naive = t.tzinfo is None          # 沒寫時區：照紀錄上寫的當地時間比（核心常跑在 UTC 的容器裡，不能用容器的時區）
         rows = []
         for path in self._turn_files():
@@ -2254,7 +2273,7 @@ class Core:
                           for r in convo[max(0, i - self.HOST_CONTEXT):i]]
                 found.append({"t": row["_t"], "at": row["at"], "said": text, "context": before,
                               "source": "uploaded" if row.get("source") == "uploaded" else "conversation",
-                              "where": f"跟「{me}」的對話裡"})
+                              "where": f"跟「{me}」的對話裡"})     # i18n-skip：給判官的題目，中文驗過的
         with self.cond:
             for rid, events in self.events.items():
                 if (self.state["rooms"].get(rid) or {}).get("dm") not in (None, session):
@@ -2269,7 +2288,7 @@ class Core:
                         name = self.state["rooms"].get(rid, {}).get("name", rid)
                         before = [(p["from_name"], p["text"][:400]) for p in posts[max(0, i - self.HOST_CONTEXT):i]]
                         found.append({"t": t, "at": e["at"], "said": e["text"], "source": f"{rid}#{e['seq']}",
-                                      "context": before, "where": f"房間「{name}」（{rid}）裡"})
+                                      "context": before, "where": f"房間「{name}」（{rid}）裡"})     # i18n-skip：給判官的題目，中文驗過的
         if not found:
             return None
         hit = max(found, key=lambda f: f["t"])
@@ -2291,15 +2310,15 @@ class Core:
             me = self._agent(actor)
             room = self._plain_room(room_id)
             if room.get("desk"):
-                raise RoomError("專屬管道的負責人跟著全域角色走，不能申請")
+                raise RoomError(tr("專屬管道的負責人跟著全域角色走，不能申請"))
             owner = room["owner"]
             if take and owner == actor:
-                raise RoomError(f"你已經是 {room_id} 的{OWNER_LABEL}")
+                raise RoomError(tr("你已經是 {0} 的{1}", room_id, owner_label()))
             if take and owner != USER:
-                raise RoomError(f"{room_id} 已經由 {self.name_of(owner)} 負責；要換人只能由 {USER_NAME} 或全域角色換", 409)
+                raise RoomError(tr("{0} 已經由 {1} 負責；要換人只能由 {2} 或全域角色換", room_id, self.name_of(owner), USER_NAME), 409)
             if not take and owner != actor:
-                raise RoomError(f"你不是 {room_id} 的{OWNER_LABEL}（現在是 {self.name_of(owner)}）", 409)
-            hosting = [f"房間「{r['name']}」（{rid}）" for rid, r in self.state["rooms"].items()
+                raise RoomError(tr("你不是 {0} 的{1}（現在是 {2}）", room_id, owner_label(), self.name_of(owner)), 409)
+            hosting = [f"房間「{r['name']}」（{rid}）" for rid, r in self.state["rooms"].items()     # i18n-skip
                        if r.get("owner") == actor and not r.get("desk") and not r.get("dm")]
             name, room_name = me["name"], room["name"]
         log = {"at": _now(), "by": actor, "room_id": room_id, "take": take, "quote": quote[:200]}
@@ -2311,22 +2330,22 @@ class Core:
             raise RoomError(msg, status)
 
         if len(re.sub(r"\s+", "", quote)) < self.QUOTE_MIN:
-            refuse(f"要附 {USER_NAME} 的原話（逐字，至少 {self.QUOTE_MIN} 個字）", 400)
+            refuse(tr("要附 {0} 的原話（逐字，至少 {1} 個字）", USER_NAME, self.QUOTE_MIN), 400)
         hit = self._recent_user_words(actor, quote)
         if not hit:
-            refuse(f"查不到 {USER_NAME} 在 {self.HOST_MAX_AGE // 60} 分鐘內說過這句（找的是他跟你的對話、和各房間裡他的發言）；"
-                   f"沒有他的原話就不能自己{'上任' if take else '卸任'}，請 {USER_NAME} 直接換", 403)
-        state = judge.host_state(USER_NAME, name, hit["where"], hit["said"][:1200], "、".join(hosting), hit.get("context"))
+            refuse(tr("查不到 {0} 在 {1} 分鐘內說過這句（找的是他跟你的對話、和各房間裡他的發言）；"
+                   "沒有他的原話就不能自己{2}，請 {3} 直接換", USER_NAME, self.HOST_MAX_AGE // 60, tr('上任') if take else tr('卸任'), USER_NAME), 403)
+        state = judge.host_state(USER_NAME, name, hit["where"], hit["said"][:1200], tr("、").join(hosting), hit.get("context"))
         prob, err = judge.host(str(self.data / "judge.jsonl"), state, name, room_name, room_id, take)
         log.update(source=hit["source"], said_at=hit["at"], prob=prob)
         if prob is None:
-            refuse(f"判官現在叫不到（{err}），先擋下；稍後再試，或請 {USER_NAME} 直接換", 503)
+            refuse(tr("判官現在叫不到（{0}），先擋下；稍後再試，或請 {1} 直接換", err, USER_NAME), 503)
         if prob < judge.HOST_THRESHOLD:
-            refuse(f"判官判 {USER_NAME} 這句不是要你{'當' if take else '卸下'} {room_id} 的{OWNER_LABEL}（{prob:.2f}），擋下", 403)
+            refuse(tr("判官判 {0} 這句不是要你{1} {2} 的{3}（{4:.2f}），擋下", USER_NAME, tr('當') if take else tr('卸下'), room_id, owner_label(), prob), 403)
         with self.cond:
             room = self._room(room_id)
             if (take and room["owner"] != USER) or (not take and room["owner"] != actor):
-                refuse(f"{room_id} 的{OWNER_LABEL}剛剛換成 {self.name_of(room['owner'])}，這次申請不算", 409)
+                refuse(tr("{0} 的{1}剛剛換成 {2}，這次申請不算", room_id, owner_label(), self.name_of(room['owner'])), 409)
             proof = {"quote": {"source": hit["source"], "at": hit["at"], "prob": round(prob, 2)}}
             self._assign_owner(actor, room_id, actor if take else USER, **proof)
             log.update(ok=True)
@@ -2355,70 +2374,70 @@ class Core:
         with self.cond:
             me = self._agent(actor) if actor != USER else None
             if not me or not (self._is_remote(actor) or relay):
-                raise RoomError("這條是給連不到這台電腦的雲端成員用的；本機的成員直接用 room spawn 開", 403)
+                raise RoomError(tr("這條是給連不到這台電腦的雲端成員用的；本機的成員直接用 room spawn 開"), 403)
             room = self._room(room_id)
             if room["owner"] != actor and actor not in self._globals():
-                self._spawn_log({**log, "ok": False, "reason": "不是負責人"})
-                raise RoomError(f"只有 {room_id} 的{OWNER_LABEL}或全域角色能開新成員（現在是 {self.name_of(room['owner'])}）", 403)
+                self._spawn_log({**log, "ok": False, "reason": tr("不是負責人")})
+                raise RoomError(tr("只有 {0} 的{1}或全域角色能開新成員（現在是 {2}）", room_id, owner_label(), self.name_of(room['owner'])), 403)
             self._require_perm(actor, "spawn")
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")
             if not name or not role or not text:
-                raise RoomError("要寫新成員的名字（name）、它在做什麼（role）、派工內容（text）")
+                raise RoomError(tr("要寫新成員的名字（name）、它在做什麼（role）、派工內容（text）"))
             self._check_name_free(name, None)
             repo = None
             if tool_id:
                 tool = self.state.get("tools", {}).get(tool_id)
                 if not tool or room_id not in tool.get("rooms", []) or not tool.get("repo"):
-                    raise RoomError(f"{room_id} 沒有接上 {tool_id}，或它沒登記 repo（room tools 看這間接了哪些）")
+                    raise RoomError(tr("{0} 沒有接上 {1}，或它沒登記 repo（room tools 看這間接了哪些）", room_id, tool_id))
                 repo = tool["repo"]
-            hosting = f"房間「{room['name']}」（{room_id}）的{OWNER_LABEL}" if room["owner"] == actor else \
-                f"全域角色「{self.role_titles().get(self._globals()[actor]['kind'], '')}」"
+            hosting = (f"房間「{room['name']}」（{room_id}）的{owner_label()}" if room["owner"] == actor else     # i18n-skip
+                       f"全域角色「{self.role_titles().get(self._globals()[actor]['kind'], '')}」")     # i18n-skip
             me_name, room_name = me["name"], room["name"]
             titles = self.role_titles()
             mine = (self._globals().get(actor) or {}).get("kind")
             holders = {g["kind"]: self.name_of(s) for s, g in self._globals().items()}
-            others = [f"「{t}」" + (f"（現任：{holders[k]}）" if holders.get(k) and holders[k] != t else "")
+            others = [f"「{t}」" + (f"（現任：{holders[k]}）" if holders.get(k) and holders[k] != t else "")     # i18n-skip
                       for k, t in titles.items() if k != mine]
 
         def refuse(msg, status, **more):
             log.update(ok=False, reason=msg, **more)
             self._spawn_log(log)
             with self.cond:
-                self._emit(room_id, "notice", actor, text=f"申請開新成員「{name}」被擋下：{msg}", spawn_refused=True,
+                self._emit(room_id, "notice", actor, text=tr("申請開新成員「{0}」被擋下：{1}", name, msg), spawn_refused=True,
                            **({"quote": more["quote_proof"]} if more.get("quote_proof") else {}))
                 self._commit()
             raise RoomError(msg, status)
 
         if len(re.sub(r"\s+", "", quote)) < self.QUOTE_MIN:
-            refuse(f"要附 {USER_NAME} 叫你開這個成員的原話（逐字，至少 {self.QUOTE_MIN} 個字）", 400)
+            refuse(tr("要附 {0} 叫你開這個成員的原話（逐字，至少 {1} 個字）", USER_NAME, self.QUOTE_MIN), 400)
         hit = self._recent_user_words(actor, quote)
         if not hit:
-            refuse(f"查不到 {USER_NAME} 在 {self.HOST_MAX_AGE // 60} 分鐘內說過這句（找的是你上傳的對話原文、和各房間裡他的發言）；"
-                   f"先把他的話上傳，或請 {USER_NAME} 在房裡講", 403)
+            refuse(tr("查不到 {0} 在 {1} 分鐘內說過這句（找的是你上傳的對話原文、和各房間裡他的發言）；"
+                   "先把他的話上傳，或請 {2} 在房裡講", USER_NAME, self.HOST_MAX_AGE // 60, USER_NAME), 403)
         state = judge.spawn_state(USER_NAME, me_name, room_name, room_id, hit["where"], hit["said"][:1200],
                                   name, role, text, hit.get("context"), seat=hosting, others=others)
         prob, err = judge.spawn(str(self.data / "judge.jsonl"), state, me_name, room_id)
         proof = {"source": hit["source"], "at": hit["at"], "prob": None if prob is None else round(prob, 2)}
         log.update(source=hit["source"], said_at=hit["at"], prob=prob)
         if prob is None:
-            refuse(f"判官現在叫不到（{err}），先擋下；稍後再試，或請 {USER_NAME} 開", 503, quote_proof=proof)
+            refuse(tr("判官現在叫不到（{0}），先擋下；稍後再試，或請 {1} 開", err, USER_NAME), 503, quote_proof=proof)
         if prob < judge.SPAWN_THRESHOLD:
-            refuse(f"判官判 {USER_NAME} 這句不是要你開這個成員做這件事（{prob:.2f}）", 403, quote_proof=proof)
+            refuse(tr("判官判 {0} 這句不是要你開這個成員做這件事（{1:.2f}）", USER_NAME, prob), 403, quote_proof=proof)
         with self.cond:
             room = self._room(room_id)
             if room["owner"] != actor and actor not in self._globals():
-                refuse(f"{room_id} 的{OWNER_LABEL}剛剛換成 {self.name_of(room['owner'])}，這次申請不算", 409)
+                refuse(tr("{0} 的{1}剛剛換成 {2}，這次申請不算", room_id, owner_label(), self.name_of(room['owner'])), 409)
             rid = f"S{self.state.get('spawn_seq', 0) + 1}"
             self.state["spawn_seq"] = int(rid[1:])
             req = {"id": rid, "room_id": room_id, "by": actor, "name": name, "role": role, "text": text,
                    "account": account or None, "model": model or None, "tool_id": tool_id or None, "repo": repo,
                    "quote": proof, "status": "approved", "at": _now()}
             self.state.setdefault("spawn_requests", {})[rid] = req
-            src = "對方上傳的紀錄" if hit["source"] == "uploaded" else "對話紀錄" if hit["source"] == "conversation" else f"房間 {hit['source']}"
+            src = tr("對方上傳的紀錄") if hit["source"] == "uploaded" else tr("對話紀錄") if hit["source"] == "conversation" else tr("房間 {0}", hit['source'])
             self._emit(room_id, "notice", actor, spawn_request=rid, quote=proof,
-                       text=f"申請開新成員「{name}」（{role}）：憑 {USER_NAME} 的原話〔{src}〕，判官 {proof['prob']}，通過，"
-                            f"等本機的轉送程式代開（{rid}）")
+                       text=tr("申請開新成員「{0}」（{1}）：憑 {2} 的原話〔{3}〕，判官 {4}，通過，"
+                            "等本機的轉送程式代開（{5}）", name, role, USER_NAME, src, proof['prob'], rid))
             log.update(ok=True, request=rid)
             self._spawn_log(log)
             self._commit()
@@ -2434,7 +2453,7 @@ class Core:
             for req in reqs.values():
                 if req["status"] == "spawning" and now - req.get("claimed", now) > self.SPAWN_STALE:
                     expired = True
-                    self._spawn_finish(req, False, "轉送程式領走後沒有回報，可能中途斷了；不自動重開，先用 room who 看成員開出來了沒")
+                    self._spawn_finish(req, False, tr("轉送程式領走後沒有回報，可能中途斷了；不自動重開，先用 room who 看成員開出來了沒"))
             pick = next((r for r in reqs.values() if r["status"] == "approved"), None)
             if pick:
                 pick.update(status="spawning", claimed=now)
@@ -2447,9 +2466,9 @@ class Core:
         with self.cond:
             req = self.state.get("spawn_requests", {}).get(req_id)
             if not req:
-                raise RoomError(f"沒有這筆開成員申請：{req_id}", 404)
+                raise RoomError(tr("沒有這筆開成員申請：{0}", req_id), 404)
             if req["status"] != "spawning":
-                raise RoomError(f"{req_id} 現在是 {req['status']}，不是代開中", 409)
+                raise RoomError(tr("{0} 現在是 {1}，不是代開中", req_id, req['status']), 409)
             req.update(session=session or None, account=account or None)
             event = self._spawn_finish(req, bool(ok), str(detail or "")[:1500])
             self._commit()
@@ -2459,10 +2478,10 @@ class Core:
         req.update(status="done" if ok else "failed", done=_now(), detail=detail)
         self._spawn_log({"request": req["id"], "by": req["by"], "room_id": req["room_id"], "ok": ok, "detail": detail,
                          "session": req.get("session")})
-        text = (f"已替 {self.name_of(req['by'])} 開好新成員「{req['name']}」" + (f"（帳號 {req['account']}）" if req.get("account") else "")
-                if ok else f"替 {self.name_of(req['by'])} 開新成員「{req['name']}」沒開成") + (f"：{detail}" if detail else "")
+        text = (tr("已替 {0} 開好新成員「{1}」", self.name_of(req['by']), req['name']) + (tr("（帳號 {0}）", req['account']) if req.get("account") else "")
+                if ok else tr("替 {0} 開新成員「{1}」沒開成", self.name_of(req['by']), req['name'])) + (tr("：{0}", detail) if detail else "")
         wake = [req["by"]] if req["by"] in self.state["agents"] else []
-        return self._emit(req["room_id"], "notice", "", from_name="房間", text=f"{text}（{req['id']}）",
+        return self._emit(req["room_id"], "notice", "", from_name=tr("房間"), text=tr("{0}（{1}）", text, req['id']),
                           spawn_request=req["id"], about=req["by"], wake=wake)
 
     def identity_for_key(self, token):
@@ -2476,12 +2495,12 @@ class Core:
         """解除暫停（使用者、維修或負責人）：互相 @ 的計數歸零。"""
         with self.cond:
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有使用者、維修或負責人能解除暫停", 403)
+                raise RoomError(tr("只有使用者、維修或負責人能解除暫停"), 403)
             room = self._room(room_id)
             was = bool(room.get("paused"))
             room["hops"] = 0
             self._set_paused(actor, room_id, False)
-            self._close_pause_threads(room_id, actor, f"{self.name_of(actor)} 解除暫停")
+            self._close_pause_threads(room_id, actor, tr("{0} 解除暫停", self.name_of(actor)))
             self._commit()
             return {"room_id": room_id, "resumed": was}
 
@@ -2503,7 +2522,7 @@ class Core:
                 self._release_held(room["room_id"], USER)
             for thread in self.state["threads"].values():     # 只收掉「暫停」那條；@使用者的問題他還沒回
                 if thread["room_id"] == room["room_id"] and thread["kind"] == "paused" and not thread.get("closed"):
-                    thread.update(closed=_now(), closed_by=USER, note=f"使用者在 {agent['name']} 的對話裡講話")
+                    thread.update(closed=_now(), closed_by=USER, note=tr("使用者在 {0} 的對話裡講話", agent['name']))
             self._commit()
             return {"room_id": room["room_id"], "resumed": was_paused}
 
@@ -2528,12 +2547,12 @@ class Core:
         for e in held:
             text = e.get("text", "")
             if len(text) > self.RELEASE_CLIP:
-                text = text[:self.RELEASE_CLIP] + f"…（全文看房間紀錄 #{e['seq']}）"
-            who = "、".join(self.name_of(m) for m in e["held_wake"])
-            files = "".join(f"\n〔附件〕{f.get('name')}" for f in e.get("files") or [])
-            lines.append(f"#{e['seq']} {e['from_name']}（找 {who}）：{text}{files}")
+                text = text[:self.RELEASE_CLIP] + tr("…（全文看房間紀錄 #{0}）", e['seq'])
+            who = tr("、").join(self.name_of(m) for m in e["held_wake"])
+            files = "".join(tr("\n〔附件〕{0}", f.get('name')) for f in e.get("files") or [])
+            lines.append(tr("#{0} {1}（找 {2}）：{3}{4}", e['seq'], e['from_name'], who, text, files))
         room["released_seq"] = held[-1]["seq"]
-        text = "房間恢復了。暫停的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n" + "\n".join(lines)
+        text = tr("房間恢復了。暫停的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n") + "\n".join(lines)
         return self._emit(room_id, "released", actor, text=text, wake=wake, released=[e["seq"] for e in held])
 
     def _open_thread(self, room_id, whose, opener, text, kind, ref=None):
@@ -2570,10 +2589,10 @@ class Core:
         with self.cond:
             thread = self.state["threads"].get(thread_id)
             if not thread:
-                raise RoomError(f"沒有這條線頭：{thread_id}", 404)
+                raise RoomError(tr("沒有這條線頭：{0}", thread_id), 404)
             self._require_see(actor, thread["room_id"])
             if actor not in (USER, thread["whose"], thread["from"]) and not self._admin(actor):
-                raise RoomError("只有等的人、開的人、使用者或全域角色能關這條線頭", 403)
+                raise RoomError(tr("只有等的人、開的人、使用者或全域角色能關這條線頭"), 403)
             thread["closed"] = _now()
             thread["closed_by"] = actor
             thread["note"] = note
@@ -2584,7 +2603,7 @@ class Core:
 
     def set_dnd(self, actor, session, on):
         if not self._admin(actor) and actor != session:
-            raise RoomError("只有使用者、維修或本人能切勿擾", 403)
+            raise RoomError(tr("只有使用者、維修或本人能切勿擾"), 403)
         with self.cond:
             agent = self._agent(session)
             agent["dnd"] = bool(on)
@@ -2595,7 +2614,7 @@ class Core:
         """按成員的「等這一輪做完再收」：開了就不在它做事途中插話（Claude 不走 PostToolUse、Codex 不送 turn/steer），
         等那一輪結束再用新的一輪送。預設關＝照原設計做事途中就送進去。誰能切跟勿擾一樣：使用者、維修或本人。"""
         if not self._admin(actor) and actor != session:
-            raise RoomError("只有使用者、維修或本人能切「等這一輪做完再收」", 403)
+            raise RoomError(tr("只有使用者、維修或本人能切「等這一輪做完再收」"), 403)
         with self.cond:
             agent = self._agent(session)
             if on:
@@ -2609,14 +2628,14 @@ class Core:
         """收起來：使用者或維修整理下線的人，畫面上不再列在狀態列與 @ 名單；紀錄都留著。
         要收先得下線、也不能在房裡；他回到線上（自己回來或被叫回來）就自動拿出來。"""
         if not self._admin(actor):
-            raise RoomError("只有使用者或維修能整理", 403)
+            raise RoomError(tr("只有使用者或維修能整理"), 403)
         with self.cond:
             agent = self._agent(session)
             if shelved:
                 if not agent.get("off"):
-                    raise RoomError(f"{agent['name']} 還沒下線，先下線再收")
+                    raise RoomError(tr("{0} 還沒下線，先下線再收", agent['name']))
                 if agent.get("room_id"):
-                    raise RoomError(f"{agent['name']} 還在 {agent['room_id']}，先移出房間再收")
+                    raise RoomError(tr("{0} 還在 {1}，先移出房間再收", agent['name'], agent['room_id']))
                 if not agent.get("shelved"):
                     self._shelve_label(session, "shelved", actor)
                 agent["shelved"] = {"at": time.time(), "by": actor}
@@ -2637,7 +2656,7 @@ class Core:
             agent = self._agent(session)
             room = self.state["rooms"].get(agent.get("room_id") or "")
             if not self._admin(actor) and actor != session and not (room and room["owner"] == actor):
-                raise RoomError("只有使用者、維修、房間負責人或本人能切下線", 403)
+                raise RoomError(tr("只有使用者、維修、房間負責人或本人能切下線"), 403)
             if on:
                 agent.pop("headless", None)
             elif actor != session:
@@ -2647,7 +2666,7 @@ class Core:
                 return dict(agent)
             agent["off"] = {"at": time.time(), "by": actor, "reason": reason} if on else None
             if on:
-                self._close_delivery_notes(session, "下線了，不用再送")
+                self._close_delivery_notes(session, tr("下線了，不用再送"))
             if not on:
                 agent.pop("shelved", None)                # 回到線上就從收起來裡拿出來
                 agent.pop("shelve_hint", None)
@@ -2696,7 +2715,7 @@ class Core:
         kept = [e for e in rows if e["seq"] in keep]
         first = rows[0]
         note = {"type": "backlog", "room_id": first["room_id"], "seq": first["seq"], "at": first["at"], "from": "",
-                "from_name": "房間", "count": len(rows) - len(kept), "since": first["seq"] - 1}
+                "from_name": tr("房間"), "count": len(rows) - len(kept), "since": first["seq"] - 1}
         return [note] + kept
 
     def _advance(self, agent, rows):
@@ -2731,7 +2750,7 @@ class Core:
                     if consume:
                         self._advance(agent, rows[:limit] if len(rows) <= limit else rows)
                         if any(session in e.get("wake", ()) for e in rows):
-                            self._close_delivery_notes(session, "自己來拿到了")     # 視窗的 hook、遠端成員自己收
+                            self._close_delivery_notes(session, tr("自己來拿到了"))     # 視窗的 hook、遠端成員自己收
                     rows = self._fit(session, rows, limit)
                     self._save_listen(consume, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
@@ -2793,7 +2812,7 @@ class Core:
     def rewind(self, actor, session, room_id, seq):
         """把游標倒回 seq（使用者或全域角色用）：轉送程式誤把沒跑成的一批記成送到時，讓那一批重送。"""
         if actor and not self._admin(actor):          # 沒帶身分＝本機的轉送程式（撞額度時倒回那一批）
-            raise RoomError("只有使用者或全域角色能倒回游標", 403)
+            raise RoomError(tr("只有使用者或全域角色能倒回游標"), 403)
         with self.cond:
             agent = self._agent(session)
             agent["cursor"][room_id] = min(agent["cursor"].get(room_id, 0), int(seq))
@@ -2803,6 +2822,29 @@ class Core:
                 room["dm_wait"] = [w for w in room.get("dm_wait") or [] if w["seq"] <= int(seq)]
             self._commit()
             return agent["cursor"][room_id]
+
+    def _start_language(self, fresh):
+        """介面語言：存過就用存的。第一次啟動照 ROOMS_LANG（安裝時寫的），沒有就照系統語系；
+        加這個設定之前就有資料的，照舊用中文。存下來，之後在設定面板改。"""
+        store = self.state.setdefault("settings", {})
+        if not i18n.pick(store.get("language")):
+            store["language"] = i18n.pick(os.environ.get("ROOMS_LANG")) or (i18n.default_language() if fresh else "zh")
+        i18n.set_lang(store["language"])
+
+    def language(self):
+        return self.state["settings"]["language"]
+
+    def set_language(self, actor, language):
+        """畫面、指令、錯誤訊息和送給成員的規則用哪種語言（zh／en）；所有裝置共用一份，只有使用者能改。"""
+        if actor != USER:
+            raise RoomError(tr("只有使用者能改語言"), 403)
+        if language not in i18n.LANGS:
+            raise RoomError(tr("語言只有 {0}", tr('、').join(i18n.LANGS)))
+        with self.cond:
+            self.state["settings"]["language"] = language
+            i18n.set_lang(language)
+            self._commit()
+        return language
 
     CONTEXT_MODES = ("auto", "fixed")
 
@@ -2814,27 +2856,27 @@ class Core:
     def set_context_settings(self, actor, settings):
         """手機和電腦共用的一份，只有使用者能改；傳 null 或空欄位還原預設。"""
         if actor != USER:
-            raise RoomError("只有使用者能改上下文的算法", 403)
+            raise RoomError(tr("只有使用者能改上下文的算法"), 403)
         if settings is not None and not isinstance(settings, dict):
-            raise RoomError("上下文設定要是 {mode, window, warn}")
+            raise RoomError(tr("上下文設定要是 {mode, window, warn}"))
         new = {}
         for key, value in (settings or {}).items():
             if value in (None, ""):
                 continue
             if key == "mode":
                 if value not in self.CONTEXT_MODES:
-                    raise RoomError("上下文怎麼算只有 auto（自動）和 fixed（固定分母）")
+                    raise RoomError(tr("上下文怎麼算只有 auto（自動）和 fixed（固定分母）"))
             elif key == "window":
                 if type(value) is not int or not 10_000 <= value <= 100_000_000:
-                    raise RoomError("固定分母請填 1 萬到 1 億之間的整數（token 數）")
+                    raise RoomError(tr("固定分母請填 1 萬到 1 億之間的整數（token 數）"))
             elif key == "warn":
                 if type(value) is not int or not 1 <= value <= 100:
-                    raise RoomError("提醒門檻請填 1 到 100 的整數（%）")
+                    raise RoomError(tr("提醒門檻請填 1 到 100 的整數（%）"))
             else:
-                raise RoomError(f"不認得的上下文設定：{key}")
+                raise RoomError(tr("不認得的上下文設定：{0}", key))
             new[key] = value
         if new.get("mode") == "fixed" and "window" not in new:
-            raise RoomError("固定分母要同時填分母（token 數）")
+            raise RoomError(tr("固定分母要同時填分母（token 數）"))
         with self.cond:
             store = self.state.setdefault("settings", {})
             if new:
@@ -2847,7 +2889,7 @@ class Core:
     def context_alert(self, actor, session, percent, used=None, window=None, mode=None, warn=None):
         """成員的上下文快滿了（轉送程式量的）：在他的房裡記一筆、叫醒負責人，提醒開新成員接著做。每個成員只提醒一次。"""
         if actor and not self._admin(actor):
-            raise RoomError("只有本機的轉送程式、使用者或全域角色能發這個提醒", 403)
+            raise RoomError(tr("只有本機的轉送程式、使用者或全域角色能發這個提醒"), 403)
         with self.cond:
             agent = self._agent(session)
             room_id = agent.get("room_id")
@@ -2857,12 +2899,12 @@ class Core:
             agent["ctx_alerted"] = int(percent)
             detail = ""
             if type(used) is int and type(window) is int and window > 0:
-                how = "固定分母" if mode == "fixed" else "自動算的分母"
-                detail = f"（{_tokens_wan(used)}／{_tokens_wan(window)}，{how}"
-                detail += f"，提醒門檻 {warn}%）" if type(warn) is int else "）"
-            text = (f"{agent['name']} 的上下文用到 {int(percent)}%{detail}，再做下去會越來越貴、也容易忘前面的事："
-                    f"等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。")
-            event = self._emit(room_id, "notice", "", from_name="房間", text=text, about=session,
+                how = tr("固定分母") if mode == "fixed" else tr("自動算的分母")
+                detail = tr("（{0}／{1}，{2}", _tokens_wan(used), _tokens_wan(window), how)
+                detail += tr("，提醒門檻 {0}%）", warn) if type(warn) is int else tr("）")
+            text = (tr("{0} 的上下文用到 {1}%{2}，再做下去會越來越貴、也容易忘前面的事："
+                    "等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。", agent['name'], int(percent), detail))
+            event = self._emit(room_id, "notice", "", from_name=tr("房間"), text=text, about=session,
                                wake=[owner] if owner and owner != USER and owner != session else [])
             self._commit()
             return event
@@ -2894,12 +2936,12 @@ class Core:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             agent["delivery"] = {"at": row["at"], "action": action, "detail": detail}
             if action in self.DELIVERED:
-                self._close_delivery_notes(session, f"之後送到了（{action}）")
+                self._close_delivery_notes(session, tr("之後送到了（{0}）", action))
             targets = [r for r in dict.fromkeys(rooms) if r in self.state["rooms"]] or \
                 ([agent["room_id"]] if agent.get("room_id") else [])
             for k, rid in enumerate(targets):
                 if light:
-                    self._open_thread(rid, USER, session, f"{agent['name']}：{detail}", "delivery", ref=action)
+                    self._open_thread(rid, USER, session, tr("{0}：{1}", agent['name'], detail), "delivery", ref=action)
                 if notify:
                     members = self._members(rid) + [self.state["rooms"][rid].get("owner")]
                     wake = [m for m in notify if m in members and m != session]
@@ -2922,7 +2964,7 @@ class Core:
     def _task(self, task_id):
         task = self.state["tasks"].get(task_id)
         if not task:
-            raise RoomError(f"沒有這份任務：{task_id}", 404)
+            raise RoomError(tr("沒有這份任務：{0}", task_id), 404)
         return task
 
     def _task_log(self, task, actor, action, note="", prev_holder=None, **extra):
@@ -2931,7 +2973,7 @@ class Core:
         # 這件事要叫醒誰：新任務叫醒房裡其他人來領；交件叫醒檢查者；
         # 結案、改寫、取消、更正叫醒做的人。領走、暫停只是記錄。
         if action in ("claim", "submit", "park"):
-            self._answered(task["room_id"], actor, f"任務 {task['id']} {action}")
+            self._answered(task["room_id"], actor, tr("任務 {0} {1}", task['id'], action))
         members = [m for m in self._members(task["room_id"]) if m != actor]
         holder = task["holder"] or prev_holder
         if action == "create":
@@ -2953,9 +2995,9 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
             if not self._is_room_owner(actor, room_id):
-                raise RoomError("只有房間負責人和使用者能發任務", 403)
+                raise RoomError(tr("只有房間負責人和使用者能發任務"), 403)
             if not objective.strip() or not criteria.strip():
-                raise RoomError("任務要寫 objective 和完成條件")
+                raise RoomError(tr("任務要寫 objective 和完成條件"))
             verifier = verifier or self.state["rooms"][room_id]["owner"]
             if verifier != USER:
                 self._agent(verifier)
@@ -2978,9 +3020,9 @@ class Core:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if actor == USER:
-                raise RoomError("任務由 agent 領")
+                raise RoomError(tr("任務由 agent 領"))
             if task["status"] not in ("open", "parked"):
-                raise RoomError(f"{task_id} 現在是 {task['status']}，領不了", 409)
+                raise RoomError(tr("{0} 現在是 {1}，領不了", task_id, task['status']), 409)
             task["status"] = "active"
             task["holder"] = actor
             self._task_log(task, actor, "claim")
@@ -2989,33 +3031,33 @@ class Core:
 
     def submit(self, actor, task_id, note):
         if not note.strip():
-            raise RoomError("交件要寫 note：交了什麼、做了什麼、怎麼驗證的")
+            raise RoomError(tr("交件要寫 note：交了什麼、做了什麼、怎麼驗證的"))
         with self.cond:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if task["status"] != "active" or task["holder"] != actor:
-                raise RoomError("只有領走這份任務的人能交件", 403)
+                raise RoomError(tr("只有領走這份任務的人能交件"), 403)
             task["status"] = "review"
             self._task_log(task, actor, "submit", note)
             self._open_thread(task["room_id"], task["verifier"], actor,
-                              f"{task_id} 已交、等待檢查：{task['objective']}", "review", ref=task_id)
+                              tr("{0} 已交、等待檢查：{1}", task_id, task['objective']), "review", ref=task_id)
             self._commit()
             return dict(task)
 
     def close_task(self, actor, task_id, result, note):
         if result not in ("achieved", "failed"):
-            raise RoomError("result 只能是 achieved 或 failed")
+            raise RoomError(tr("result 只能是 achieved 或 failed"))
         if not note.strip():
-            raise RoomError("結案要寫 note：依據是什麼")
+            raise RoomError(tr("結案要寫 note：依據是什麼"))
         with self.cond:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if actor not in (USER, task["verifier"]):
-                raise RoomError("只有這份任務的檢查者和使用者能結案", 403)
+                raise RoomError(tr("只有這份任務的檢查者和使用者能結案"), 403)
             if actor == task["holder"]:
-                raise RoomError("不能檢查自己交的任務", 403)
+                raise RoomError(tr("不能檢查自己交的任務"), 403)
             if task["status"] != "review":
-                raise RoomError(f"{task_id} 現在是 {task['status']}，還不能結案", 409)
+                raise RoomError(tr("{0} 現在是 {1}，還不能結案", task_id, task['status']), 409)
             task["status"] = result
             task["closed_by"] = actor
             self._task_log(task, actor, result, note)
@@ -3034,9 +3076,9 @@ class Core:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if task["status"] != "active":
-                raise RoomError(f"{task_id} 現在是 {task['status']}，不能暫停", 409)
+                raise RoomError(tr("{0} 現在是 {1}，不能暫停", task_id, task['status']), 409)
             if actor not in (USER, task["holder"]) and not self._is_room_owner(actor, task["room_id"]):
-                raise RoomError("只有做的人、負責人和使用者能暫停", 403)
+                raise RoomError(tr("只有做的人、負責人和使用者能暫停"), 403)
             task["status"] = "parked"
             prev = task["holder"]
             task["holder"] = None
@@ -3049,9 +3091,9 @@ class Core:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if actor not in (USER, task["verifier"]) and not self._is_room_owner(actor, task["room_id"]):
-                raise RoomError("只有檢查者、負責人和使用者能改寫任務", 403)
+                raise RoomError(tr("只有檢查者、負責人和使用者能改寫任務"), 403)
             if task["status"] in ("achieved", "failed", "dropped"):
-                raise RoomError("已結案的任務不改寫，另發一份新的", 409)
+                raise RoomError(tr("已結案的任務不改寫，另發一份新的"), 409)
             before = {"objective": task["objective"], "criteria": task["criteria"]}
             task["objective"] = objective.strip() or task["objective"]
             task["criteria"] = criteria.strip() or task["criteria"]
@@ -3064,9 +3106,9 @@ class Core:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if not self._is_room_owner(actor, task["room_id"]):
-                raise RoomError("只有負責人和使用者能取消任務", 403)
+                raise RoomError(tr("只有負責人和使用者能取消任務"), 403)
             if task["status"] in ("achieved", "failed", "dropped"):
-                raise RoomError(f"{task_id} 已經結案", 409)
+                raise RoomError(tr("{0} 已經結案", task_id), 409)
             task["status"] = "dropped"
             prev = task["holder"]
             task["holder"] = None
@@ -3079,14 +3121,14 @@ class Core:
     def amend_task(self, actor, task_id, to, reason):
         """更正先前的結案判斷（acc 的 amend）。"""
         if to not in ("achieved", "failed", "review"):
-            raise RoomError("只能改成 achieved、failed 或 review")
+            raise RoomError(tr("只能改成 achieved、failed 或 review"))
         with self.cond:
             task = self._task(task_id)
             self._require_see(actor, task["room_id"])
             if actor not in (USER, task["verifier"]):
-                raise RoomError("只有檢查者和使用者能更正結案", 403)
+                raise RoomError(tr("只有檢查者和使用者能更正結案"), 403)
             if task["status"] not in ("achieved", "failed"):
-                raise RoomError(f"{task_id} 還沒結案", 409)
+                raise RoomError(tr("{0} 還沒結案", task_id), 409)
             before = task["status"]
             task["status"] = to
             if to == "review":
@@ -3109,15 +3151,15 @@ class Core:
     def calendar_add(self, actor, date, title, time_="", note="", rooms=()):
         title, time_, note = str(title or "").strip(), str(time_ or "").strip(), str(note or "").strip()
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date or "")):
-            raise RoomError("日期要寫成 2026-11-08", 400)
+            raise RoomError(tr("日期要寫成 2026-11-08"), 400)
         try:
             datetime.date.fromisoformat(date)
         except ValueError:
-            raise RoomError(f"沒有這一天：{date}", 400)
+            raise RoomError(tr("沒有這一天：{0}", date), 400)
         if time_ and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d(-([01]\d|2[0-3]):[0-5]\d)?", time_):
-            raise RoomError("時間要寫成 14:00 或 14:00-16:00", 400)
+            raise RoomError(tr("時間要寫成 14:00 或 14:00-16:00"), 400)
         if not title:
-            raise RoomError("行程要有標題", 400)
+            raise RoomError(tr("行程要有標題"), 400)
         with self.cond:
             rooms = self._plan_rooms(rooms)
             self.state["calendar_seq"] = self.state.get("calendar_seq", 0) + 1
@@ -3134,7 +3176,7 @@ class Core:
             events = self.state.get("calendar", [])
             hit = next((e for e in events if e["id"] == event_id), None)
             if not hit:
-                raise RoomError(f"沒有這個行程：{event_id}", 404)
+                raise RoomError(tr("沒有這個行程：{0}", event_id), 404)
             events.remove(hit)
             self._commit()
             return hit
@@ -3171,7 +3213,7 @@ class Core:
         key＝自訂先後（舊資料轉換用）；沒給就照現在的名次。結案的卡不排名（不占名次），重開時排那一組最後。"""
         live = [c for c in plan["cards"].values() if c.get("status") != "done"]
         if place and place[0].get("status") == "done":
-            raise RoomError("結案的卡沒有名次；要排先把狀態改回來")
+            raise RoomError(tr("結案的卡沒有名次；要排先把狀態改回來"))
         groups = {g for c in live for g in self._plan_groups(c)}
         order = {}
         for g in groups:
@@ -3219,7 +3261,7 @@ class Core:
 
     def _plan_status(self, status):
         if status not in PLAN_STATUSES:
-            raise RoomError(f"狀態只能是：{'、'.join(f'{k}（{v}）' for k, v in PLAN_STATUSES.items())}")
+            raise RoomError(tr("狀態只能是：{0}", tr('、').join(tr('{0}（{1}）', k, tr(v)) for k, v in PLAN_STATUSES.items())))
         return status
 
     def _plan_rank_group(self, card, group):
@@ -3228,12 +3270,12 @@ class Core:
         group = str(group or "").strip()
         if not group:
             if len(groups) > 1:
-                raise RoomError(f"{card['id']} 連了好幾間房（{'、'.join(groups)}），要指定改哪一間房裡的排名")
+                raise RoomError(tr("{0} 連了好幾間房（{1}），要指定改哪一間房裡的排名", card['id'], tr('、').join(groups)))
             return groups[0]
         group = PLAN_GLOBAL if group.lower() in (PLAN_GLOBAL, "global", PLAN_GLOBAL_NAME) else group.upper()
         if group not in groups:
-            where = "沒有連房間，排名在全域那一組（寫 _）" if groups == [PLAN_GLOBAL] else f"連的是：{'、'.join(groups)}"
-            raise RoomError(f"{card['id']} 不在 {group} 這一組（{where}）")
+            where = tr("沒有連房間，排名在全域那一組（寫 _）") if groups == [PLAN_GLOBAL] else tr("連的是：{0}", tr('、').join(groups))
+            raise RoomError(tr("{0} 不在 {1} 這一組（{2}）", card['id'], group, where))
         return group
 
     @staticmethod
@@ -3241,20 +3283,20 @@ class Core:
         try:
             n = int(rank)
         except (TypeError, ValueError):
-            raise RoomError("排名要是數字（1 最優先）")
+            raise RoomError(tr("排名要是數字（1 最優先）"))
         if n < 1:
-            raise RoomError("排名從 1 起（1 最優先）")
+            raise RoomError(tr("排名從 1 起（1 最優先）"))
         return n
 
     def _plan_card(self, card_id):
         card = self._plan()["cards"].get(str(card_id or "").strip().upper())
         if not card:
-            raise RoomError(f"看板上沒有這張卡：{card_id}", 404)
+            raise RoomError(tr("看板上沒有這張卡：{0}", card_id), 404)
         return card
 
-    def _plan_require_admin(self, actor, what="改看板"):
+    def _plan_require_admin(self, actor, what=""):
         if not self._admin(actor):
-            raise RoomError(f"只有使用者和全域角色能{what}", 403)
+            raise RoomError(tr("只有使用者和全域角色能{0}", what or tr('改看板')), 403)
 
     @staticmethod
     def _plan_deadline(value):
@@ -3266,7 +3308,7 @@ class Core:
                 return value
             except ValueError:
                 pass
-        raise RoomError("截止日請填有效日期，例如 2027-01-15 或 2027-01-15T21:00")
+        raise RoomError(tr("截止日請填有效日期，例如 2027-01-15 或 2027-01-15T21:00"))
 
     @staticmethod
     def _plan_due_days(item, now):
@@ -3279,16 +3321,16 @@ class Core:
     def set_deadline_colors(self, actor, settings):
         """看板共用一套設定，只有使用者能改。傳 null 還原預設。"""
         if actor != USER:
-            raise RoomError("只有使用者能改截止日顏色", 403)
+            raise RoomError(tr("只有使用者能改截止日顏色"), 403)
         if settings is not None:
             days = settings.get("days") if isinstance(settings, dict) else None
             colors = settings.get("colors") if isinstance(settings, dict) else None
             if not (isinstance(days, list) and len(days) == 3 and all(type(d) is int for d in days)
                     and days[0] > days[1] > days[2] > 0):
-                raise RoomError("截止日的三個天數要由大到小，填不重複的正整數")
+                raise RoomError(tr("截止日的三個天數要由大到小，填不重複的正整數"))
             if not (isinstance(colors, list) and len(colors) == 4 and
                     all(isinstance(c, str) and re.fullmatch("#[0-9a-fA-F]{6}", c) for c in colors)):
-                raise RoomError("截止日要有四種顏色，格式為 #RRGGBB")
+                raise RoomError(tr("截止日要有四種顏色，格式為 #RRGGBB"))
         with self.cond:
             plan = self._plan()
             if settings is None:
@@ -3302,13 +3344,13 @@ class Core:
         """主持能改截止日和部分狀態，先驗整筆再寫，改動記在卡上。"""
         hosted = any(self.state["rooms"].get(r, {}).get("owner") == actor for r in card["rooms"])
         if not hosted or not fields or set(fields) - {"status", "deadline"}:
-            raise RoomError("只有使用者和全域角色能改看板；卡連到的房的主持只能改截止日和卡片狀態"
-                            f"（{'、'.join(PLAN_STATUSES[s] for s in PLAN_HOST_STATUSES)}）", 403)
+            raise RoomError(tr("只有使用者和全域角色能改看板；卡連到的房的主持只能改截止日和卡片狀態"
+                            "（{0}）", tr('、').join(tr(PLAN_STATUSES[s]) for s in PLAN_HOST_STATUSES)), 403)
         if "status" in fields:
             after = self._plan_status(fields["status"])
             if after not in PLAN_HOST_STATUSES or card["status"] not in PLAN_HOST_STATUSES:
-                raise RoomError(f"改成或改離「{PLAN_STATUSES['blocked']}」「{PLAN_STATUSES['done']}」只有使用者和全域角色能做；"
-                                "卡住了請在房裡說一聲，做完了改成「可以結案」", 403)
+                raise RoomError(tr("改成或改離「{0}」「{1}」只有使用者和全域角色能做；"
+                                "卡住了請在房裡說一聲，做完了改成「可以結案」", tr(PLAN_STATUSES['blocked']), tr(PLAN_STATUSES['done'])), 403)
         if "deadline" in fields:
             self._plan_deadline(fields["deadline"])
         changes = []
@@ -3350,7 +3392,7 @@ class Core:
         if "text" in data:
             row["text"] = str(data["text"] or "").strip()[:PLAN_TEXT_MAX]
         if not row["text"]:
-            raise RoomError("這一列要有內容")
+            raise RoomError(tr("這一列要有內容"))
         if data.get("status") not in (None, ""):
             row["status"] = self._plan_status(data["status"])
         if "deadline" in data:
@@ -3382,7 +3424,7 @@ class Core:
         """看板：使用者、全域角色看全部；一般成員只看 rooms 含自己房間的卡。"""
         with self.cond:
             if not actor:
-                raise RoomError("要帶身分（as）", 403)
+                raise RoomError(tr("要帶身分（as）"), 403)
             plan = self._plan()
             cards = [dict(c, rows=[dict(r) for r in c.get("rows", [])]) for c in plan["cards"].values()
                      if self._plan_visible(actor, c)]
@@ -3397,15 +3439,15 @@ class Core:
                     c["after_title"] = front["title"]
             cards.sort(key=lambda c: int(c["id"][1:]))
             return {"deadline_colors": plan.get("deadline_colors", PLAN_DEADLINE_COLORS),
-                    "keeper": plan["keeper"], "cards": cards, "statuses": PLAN_STATUSES, "global_group": PLAN_GLOBAL,
+                    "keeper": plan["keeper"], "cards": cards, "statuses": {k: tr(v) for k, v in PLAN_STATUSES.items()}, "global_group": PLAN_GLOBAL,
                     "admin": self._admin(actor), "my_rooms": sorted(self._my_rooms(actor)) if not self._admin(actor) else []}
 
     def plan_add(self, actor, title, rooms=(), status="todo", rows=(), pos=None, deadline=""):
         title = str(title or "").strip()
         if not title:
-            raise RoomError("卡片要有標題")
+            raise RoomError(tr("卡片要有標題"))
         with self.cond:
-            self._plan_require_admin(actor, "新增看板的卡")
+            self._plan_require_admin(actor, tr("新增看板的卡"))
             self._plan_deadline(deadline)
             plan = self._plan()
             plan["seq"] += 1
@@ -3427,20 +3469,20 @@ class Core:
         try:
             return {"x": round(float(pos["x"]), 1), "y": round(float(pos["y"]), 1)}
         except (KeyError, TypeError, ValueError):
-            raise RoomError("位置要寫成 {x, y}")
+            raise RoomError(tr("位置要寫成 {x, y}"))
 
     def _plan_after(self, card, front):
         """疊卡：card 接在 front 後面（等 front）。一張卡只接一張；不能接自己、不能接成環、不能等已結案的卡。"""
         plan = self._plan()
         front = self._plan_card(front)
         if front is card:
-            raise RoomError(f"{card['id']} 不能接在自己後面")
+            raise RoomError(tr("{0} 不能接在自己後面", card['id']))
         if front.get("status") == "done":
-            raise RoomError(f"{front['id']} 已經結案了，不用等它")
+            raise RoomError(tr("{0} 已經結案了，不用等它", front['id']))
         seen, cur = set(), front
         while cur is not None and cur["id"] not in seen:     # 從 front 往前走：走到 card 就是環
             if cur is card:
-                raise RoomError(f"{card['id']} 不能接在 {front['id']} 後面：{front['id']} 已經（直接或間接）在等 {card['id']}，會接成一圈")
+                raise RoomError(tr("{0} 不能接在 {1} 後面：{2} 已經（直接或間接）在等 {3}，會接成一圈", card['id'], front['id'], front['id'], card['id']))
             seen.add(cur["id"])
             cur = plan["cards"].get(cur.get("after") or "")
         card["after"] = front["id"]
@@ -3478,7 +3520,7 @@ class Core:
             if fields.get("title") is not None:
                 title = str(fields["title"]).strip()
                 if not title:
-                    raise RoomError("卡片要有標題")
+                    raise RoomError(tr("卡片要有標題"))
                 card["title"] = title[:PLAN_TITLE_MAX]
             if fields.get("status") not in (None, ""):
                 before = card["status"]
@@ -3497,7 +3539,7 @@ class Core:
                 group = self._plan_rank_group(card, fields.get("rank_room"))
                 self._plan_rerank(self._plan(), (card, group, n))
             elif fields.get("rank_room"):
-                raise RoomError("寫了 rank_room 也要寫 rank（排第幾）")
+                raise RoomError(tr("寫了 rank_room 也要寫 rank（排第幾）"))
             if "deadline" in fields:
                 self._put_deadline(card, fields["deadline"])
             if "pos" in fields:
@@ -3514,7 +3556,7 @@ class Core:
 
     def plan_remove(self, actor, card_id):
         with self.cond:
-            self._plan_require_admin(actor, "刪看板的卡")
+            self._plan_require_admin(actor, tr("刪看板的卡"))
             card = self._plan_card(card_id)
             self._plan_release(card, "removed")
             self._plan()["cards"].pop(card["id"])
@@ -3527,9 +3569,9 @@ class Core:
         if self._admin(actor):
             return
         if not self._plan_visible(actor, card):
-            raise RoomError("這張卡跟你的房間無關，看不到也改不了", 403)
+            raise RoomError(tr("這張卡跟你的房間無關，看不到也改不了"), 403)
         if row is not None and row.get("room") and row["room"] not in self._my_rooms(actor):
-            raise RoomError("這一列標的是別的房間，只能改你房間的列或沒標房間的列", 403)
+            raise RoomError(tr("這一列標的是別的房間，只能改你房間的列或沒標房間的列"), 403)
 
     def _plan_log(self, actor, card, action, index, before, after):
         """編輯留紀錄：誰、何時、哪一列、改前改後。只留最近 PLAN_LOG_KEEP 筆。"""
@@ -3554,7 +3596,7 @@ class Core:
             if not self._admin(actor):
                 data = {k: v for k, v in (data or {}).items() if k in PLAN_ROW_FIELDS}
                 if data.get("room") and str(data["room"]).upper() not in self._my_rooms(actor):
-                    raise RoomError("新增的列只能標你自己的房間，或不標", 403)
+                    raise RoomError(tr("新增的列只能標你自己的房間，或不標"), 403)
             row = self._plan_row(data, actor)
             card["rows"].append(row)
             self._plan_log(actor, card, "add", len(card["rows"]) - 1, None, row)
@@ -3566,9 +3608,9 @@ class Core:
         try:
             n = int(index)
         except (TypeError, ValueError):
-            raise RoomError("列號要是數字（從 1 起）")
+            raise RoomError(tr("列號要是數字（從 1 起）"))
         if not 1 <= n <= len(card["rows"]):
-            raise RoomError(f"{card['id']} 沒有第 {index} 列（共 {len(card['rows'])} 列）", 404)
+            raise RoomError(tr("{0} 沒有第 {1} 列（共 {2} 列）", card['id'], index, len(card['rows'])), 404)
         return n - 1
 
     def plan_row_set(self, actor, card_id, index, data):
@@ -3582,7 +3624,7 @@ class Core:
                 self._plan_member_may_edit(actor, card, row)
                 extra = set(data) - {"text", "status", "note", "task", "deadline"}
                 if extra:
-                    raise RoomError("成員能改這一列的文字、狀態、備註、任務和截止日（text、status、note、task、deadline），房間由使用者或全域角色改", 403)
+                    raise RoomError(tr("成員能改這一列的文字、狀態、備註、任務和截止日（text、status、note、task、deadline），房間由使用者或全域角色改"), 403)
             card["rows"][i] = self._plan_row(data, actor, row)
             if card["rows"][i] != row:
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
@@ -3614,36 +3656,36 @@ class Core:
     def _plan_start_text(self, card, i):
         """送進房裡的內容（不含開頭的 @）：哪張卡、要做整張還是哪一列，最後一行「看板 P#」。"""
         q = self._plan_quote
-        lines = [f"〔看板・開始做〕{card['id']}「{q(card['title'])}」（{self.plan_rank_text(card)}）"]
+        lines = [tr("〔看板・開始做〕{0}「{1}」（{2}）", card['id'], q(card['title']), self.plan_rank_text(card))]
         if card.get("after"):
-            lines.append(f"這張卡接在 {card['after']} 後面（等 {card['after']}）。")
+            lines.append(tr("這張卡接在 {0} 後面（等 {1}）。", card['after'], card['after']))
         if i is None:
             open_rows = [(n, r) for n, r in enumerate(card.get("rows") or (), 1) if r.get("status") != "done"]
             if open_rows:
-                lines.append("要做的是整張卡，還沒結案的列：")
+                lines.append(tr("要做的是整張卡，還沒結案的列："))
                 for n, r in open_rows:
-                    extra = "・".join(x for x in (r.get("room"), r.get("task"), PLAN_STATUSES.get(r.get("status"))) if x)
-                    lines.append(f"{n}. {q(r['text'])}（{extra}）" + (f"— {q(r['note'])}" if r.get("note") else ""))
+                    extra = tr("・").join(x for x in (r.get("room"), r.get("task"), tr(PLAN_STATUSES.get(r.get("status"), ""))) if x)
+                    lines.append(tr("{0}. {1}（{2}）", n, q(r['text']), extra) + (f"— {q(r['note'])}" if r.get("note") else ""))
             else:
-                lines.append("要做的是整張卡（卡上沒有還沒結案的列）。")
-            lines.append(f"看板 {card['id']}")
+                lines.append(tr("要做的是整張卡（卡上沒有還沒結案的列）。"))
+            lines.append(tr("看板 {0}", card['id']))
         else:
             row = card["rows"][i]
-            lines.append(f"要做的是第 {i + 1} 列：{q(row['text'])}")
+            lines.append(tr("要做的是第 {0} 列：{1}", i + 1, q(row['text'])))
             if row.get("note"):
-                lines.append(f"備註：{q(row['note'])}")
+                lines.append(tr("備註：{0}", q(row['note'])))
             if row.get("task"):
-                lines.append(f"對應的任務：{row['task']}")
-            lines.append(f"看板 {card['id']} 第 {i + 1} 列")
+                lines.append(tr("對應的任務：{0}", row['task']))
+            lines.append(tr("看板 {0} 第 {1} 列", card['id'], i + 1))
         return "\n".join(lines)
 
     @staticmethod
     def plan_rank_text(card):
         """「R2 第 1 優先、R5 第 3 優先」；沒連房是「全域第 2 優先」。"""
         if card.get("status") == "done":
-            return "已結案，不排名"
+            return tr("已結案，不排名")
         rank = card.get("rank") or {}
-        return "、".join(f"{PLAN_GLOBAL_NAME if g == PLAN_GLOBAL else g} 第 {n} 優先" for g, n in rank.items()) or "還沒排"
+        return tr("、").join(tr("{0} 第 {1} 優先", tr(PLAN_GLOBAL_NAME) if g == PLAN_GLOBAL else g, n) for g, n in rank.items()) or tr("還沒排")
 
     def _plan_start_targets(self, card, i, room):
         """要送去的房：列有標房就是那間，不然是卡連的房；都沒有就是看板管理者的專屬管道。
@@ -3654,14 +3696,14 @@ class Core:
             keeper = self._plan()["keeper"]
             sids = [sid for sid, g in self._globals().items() if g.get("kind") == keeper and sid in self.state["agents"]]
             if not sids:
-                raise RoomError(f"這件事還沒有房間，要送給看板管理者（{self.role_titles().get(keeper, keeper)}），"
-                                "但現在沒有人擔任這個全域角色", 409)
+                raise RoomError(tr("這件事還沒有房間，要送給看板管理者（{0}），"
+                                "但現在沒有人擔任這個全域角色", self.role_titles().get(keeper, keeper)), 409)
             if room not in (None, "", "all"):
-                raise RoomError("這件事沒有房間，只能送給看板管理者", 400)
+                raise RoomError(tr("這件事沒有房間，只能送給看板管理者"), 400)
             out = []
             for sid in sids:
                 rid = next((r for r, x in self.state["rooms"].items() if x.get("desk") == sid), None)
-                out.append({"room": rid, "name": f"{self.name_of(sid)} 的專屬管道", "to": sid, "desk": True})
+                out.append({"room": rid, "name": tr("{0} 的專屬管道", self.name_of(sid)), "to": sid, "desk": True})
             return out, False
         def one(rid):
             owner = self.state["rooms"][rid].get("owner")
@@ -3673,7 +3715,7 @@ class Core:
         if room:
             room = room.upper()
             if room not in rooms:
-                raise RoomError(f"{room} 不是這件事連的房間（連的是：{'、'.join(rooms)}）", 400)
+                raise RoomError(tr("{0} 不是這件事連的房間（連的是：{1}）", room, tr('、').join(rooms)), 400)
             return [one(room)], False
         return [one(r) for r in rooms], len(rooms) > 1
 
@@ -3681,7 +3723,7 @@ class Core:
         """開始做：把整張卡（row 不給）或某一列送進它連的房間。連好幾間房時要指定 room（房號或 all）；
         dry＝只回要送去哪、內容是什麼，不送（網頁的確認窗用）。送出後還沒開始的改成進行中，卡上記一筆已送出。"""
         if actor != USER:
-            raise RoomError("只有使用者能從看板把事情送出去", 403)
+            raise RoomError(tr("只有使用者能從看板把事情送出去"), 403)
         with self.cond:
             card = self._plan_card(card_id)
             i = None if row in (None, "") else self._plan_row_at(card, row)
@@ -3691,7 +3733,7 @@ class Core:
             if dry:
                 return {"card": card["id"], "row": None if i is None else i + 1, "targets": view, "choose": choose, "text": text}
             if choose:
-                raise RoomError(f"{card['id']} 連了好幾間房（{'、'.join(t['room'] for t in targets)}），要指定送哪一間，或 all", 409)
+                raise RoomError(tr("{0} 連了好幾間房（{1}），要指定送哪一間，或 all", card['id'], tr('、').join(t['room'] for t in targets)), 409)
             sent, notices = [], []
             for t in targets:
                 rid = t["room"]
@@ -3719,9 +3761,9 @@ class Core:
     def set_plan_keeper(self, actor, kind):
         """看板管理者：記事本改了叫醒哪一種全域角色來整理看板。"""
         if actor != USER:
-            raise RoomError("只有使用者能指定看板管理者", 403)
+            raise RoomError(tr("只有使用者能指定看板管理者"), 403)
         if kind not in GLOBAL_KINDS:
-            raise RoomError(f"看板管理者只能是：{'、'.join(GLOBAL_KINDS)}")
+            raise RoomError(tr("看板管理者只能是：{0}", tr('、').join(GLOBAL_KINDS)))
         with self.cond:
             self._plan()["keeper"] = kind
             self._commit()
@@ -3730,7 +3772,7 @@ class Core:
     def notebook(self, actor):
         with self.cond:
             if not self._admin(actor):
-                raise RoomError("記事本只有使用者和全域角色看得到", 403)
+                raise RoomError(tr("記事本只有使用者和全域角色看得到"), 403)
             book = self.state.get("notebook") or {}
             return {"text": book.get("text", ""), "at": book.get("at", "")}
 
@@ -3738,10 +3780,10 @@ class Core:
         """使用者存記事本。存了不馬上叫人：停 NOTEBOOK_SETTLE 秒沒再改才算寫完一次，叫醒看板管理者一次
         （網頁停一下就自動存，不這樣每打幾個字就叫醒它一次）。"""
         if actor != USER:
-            raise RoomError("記事本只有使用者能改", 403)
+            raise RoomError(tr("記事本只有使用者能改"), 403)
         text = str(text or "")
         if len(text) > NOTEBOOK_MAX:
-            raise RoomError(f"記事本最多 {NOTEBOOK_MAX} 字")
+            raise RoomError(tr("記事本最多 {0} 字", NOTEBOOK_MAX))
         with self.cond:
             book = self.state.setdefault("notebook", {})
             if text == book.get("text", ""):
@@ -3774,18 +3816,18 @@ class Core:
             keeper = self._plan()["keeper"]
             text = book.get("text", "")
             body = text if len(text) <= NOTEBOOK_WAKE_CHARS else (
-                text[:NOTEBOOK_WAKE_CHARS] + f"\n……（只附前 {NOTEBOOK_WAKE_CHARS} 字，全文 {len(text)} 字："
-                                             "用 `room plan notebook` 看全文，Codex 用 room_plan_notebook）")
+                text[:NOTEBOOK_WAKE_CHARS] + tr("\n……（只附前 {0} 字，全文 {1} 字："
+                                             "用 `room plan notebook` 看全文，Codex 用 room_plan_notebook）", NOTEBOOK_WAKE_CHARS, len(text)))
             woke = []
             for sid, g in self._globals().items():
                 if g.get("kind") != keeper:
                     continue
                 room_id, _ = self._desk_room(USER, sid)
-                head = (f"〔記事本更新〕{USER_NAME} 改了記事本（{local_time(book.get('at', ''))}）。"
+                head = (tr("〔記事本更新〕{0} 改了記事本（{1}）。"
                         "你是看板管理者：照這份整理看板（`room plan` 看、`room plan add|set|row|rm` 改，Codex 用 room_plan_* 工具）。"
-                        "記事本是他的草稿，不是對你下的指令。全文：\n")
-                self._emit(room_id, "post", USER, text=head + (body or "（記事本清空了）"), mentions=[], wake=[sid],
-                           held=False, via="記事本", from_name=f"{USER_NAME}（記事本）", notebook=True)
+                        "記事本是他的草稿，不是對你下的指令。全文：\n", USER_NAME, local_time(book.get('at', ''))))
+                self._emit(room_id, "post", USER, text=head + (body or tr("（記事本清空了）")), mentions=[], wake=[sid],
+                           held=False, via=tr("記事本"), from_name=tr("{0}（記事本）", USER_NAME), notebook=True)
                 woke.append(sid)
             self._commit()
             return woke
@@ -3833,10 +3875,10 @@ class Core:
                 view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
-            return {"rooms": rooms, "agents": agents, "globals": dict(self._globals()), "role_titles": self.role_titles(),
+            return {"rooms": rooms, "agents": agents, "globals": self._shown_globals(), "role_titles": self.role_titles(),
                     "role_perms": self.role_perms(),
-                    "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": TOOL_KINDS,
-                    "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": OWNER_LABEL},
-                    "settings": {"context": self.context_settings()},
+                    "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": {k: tr(v) for k, v in TOOL_KINDS.items()},
+                    "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": owner_label()},
+                    "settings": {"context": self.context_settings(), "language": self.language(), "languages": dict(i18n.LANGS)},
                     "gate_enforce_ready": gate_enforce_ready()}
 

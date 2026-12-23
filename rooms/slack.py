@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 
 from rooms import dispatch
+from rooms.i18n import tr
 from rooms.dispatch import call, log
 
 API = "https://slack.com/api/"
@@ -62,8 +63,8 @@ FOOTER = ("（在這則的討論串回覆，就是在這則標的那間房說話
           "失敗或查詢類才回（每回一則都會用掉你一次觸發）。"
           "不用等房間找你：直接在這個頻道發新訊息（不回在某一串）也會貼進你所在的房，指令一樣能用）")
 # 靠叫醒網址醒來的成員（頻道新訊息叫不醒它）：觸發額度那句不成立，換成這句
-FOOTER_FIRE = FOOTER.replace("（每回一則都會用掉你一次觸發）", "（回你的那則會再叫醒你一次）")
-assert FOOTER_FIRE != FOOTER
+FOOTER_COST = ("（每回一則都會用掉你一次觸發）", "（回你的那則會再叫醒你一次）")     # 靠網址叫醒的成員換成第二句
+assert FOOTER_COST[0] in FOOTER
 # 轉給 room 指令跑的（它的身分、核心判權限）。不放：host、spawn（要附使用者原話，各自先存原話再申請，見 host()、spawn()）、
 # 保管區、刪房、發鑰匙、全域角色這類只給使用者或本機的
 PASSTHROUGH = {"read", "who", "board", "threads", "close-thread", "task", "off", "on", "role", "create", "hosts", "quota"}
@@ -214,18 +215,18 @@ def render(event, room_name, before=(), attached=(), me=None):
         line = line_for(e, room_name, me)
         if e.get("files"):
             # 附件在本機：叫醒它的那則自己帶的才傳過去，其他只給檔名
-            line = line.split("\n〔附件〕")[0] + "".join(
-                f"\n〔附件〕{f.get('name')}（" + ("附在這則）" if f.get("rel") in attached else "沒有傳過來，要看請對方 @ 你重貼）")
+            line = line.split(tr("\n〔附件〕"))[0] + "".join(
+                tr("\n〔附件〕{0}（", f.get('name')) + (tr("附在這則）") if f.get("rel") in attached else tr("沒有傳過來，要看請對方 @ 你重貼）"))
                 for f in e["files"])
         return line
     # 找它的那則放最前面、標清楚；前情整段包起來放後面。原本前情在前、中間只隔空行，
     # 它把整則都當前情跳過（2026-12-13 B9 補測沒回）
-    parts = ["〔找你的，請處理〕\n" + one(event)]
+    parts = [tr("〔找你的，請處理〕\n") + one(event)]
     if before:
         lines = [one(e) for e in before][-CONTEXT:]
-        parts.append("〔前情，參考用，在上面那則之前發生〕\n" + "\n".join(l if len(l) <= CLIP else l[:CLIP] + "…" for l in lines)
-                     + "\n〔前情結束〕")
-    return escape("\n\n".join(parts)) + "\n" + FOOTER
+        parts.append(tr("〔前情，參考用，在上面那則之前發生〕\n") + "\n".join(l if len(l) <= CLIP else l[:CLIP] + "…" for l in lines)
+                     + tr("\n〔前情結束〕"))
+    return escape("\n\n".join(parts)) + "\n" + tr(FOOTER)
 
 
 class SlackWorker(dispatch.Worker):
@@ -266,7 +267,7 @@ class SlackWorker(dispatch.Worker):
                 if got["events"] and not self.stop:
                     self.sent = [t for t in self.sent if time.time() - t < 3600]
                     if len(self.sent) >= dispatch.CAP_PER_HOUR:
-                        self.note("capped", f"一小時內已叫醒 {dispatch.CAP_PER_HOUR} 次，先停；訊息留著", light=True)
+                        self.note("capped", tr("一小時內已叫醒 {0} 次，先停；訊息留著", dispatch.CAP_PER_HOUR), light=True)
                         time.sleep(60)
                     else:
                         self.deliver(got["room_id"], got["events"])
@@ -276,7 +277,7 @@ class SlackWorker(dispatch.Worker):
                     self.hourly()
                     last_poll = time.time()
             except Exception as error:
-                log(self.session, "Slack 成員出錯", error)
+                log(self.session, tr("Slack 成員出錯"), error)
                 time.sleep(dispatch.BACKOFF["error"])
 
     def deliver(self, room_id, events):
@@ -311,9 +312,9 @@ class SlackWorker(dispatch.Worker):
             if board:
                 text += "\n" + escape(board)
             if len(text) > LONG:
-                name = f"房間訊息-{room_id}-{event['seq']}.md"
+                name = tr("房間訊息-{0}-{1}.md", room_id, event['seq'])
                 files = files + [{"name": name, "data": unescape(text).encode("utf-8")}]
-                text = (text[:PREVIEW] + f"…\n\n（這則太長，Slack 會截斷；全文在附檔 {name}，請讀附檔）\n" + self.footer())
+                text = (text[:PREVIEW] + tr("…\n\n（這則太長，Slack 會截斷；全文在附檔 {0}，請讀附檔）\n", name) + self.footer())
             try:
                 if files:
                     got = {"ts": self.upload(text, files)}
@@ -321,13 +322,13 @@ class SlackWorker(dispatch.Worker):
                     got = slack("chat.postMessage", self.get_token(),
                                 body={"channel": self.conf["channel"], "text": text, "unfurl_links": False})
             except SlackError as error:
-                self.fail("unavailable", f"Slack 拒絕發文（{error}），#{event['seq']} 起的訊息留著，之後會再試", events[k:])
+                self.fail("unavailable", tr("Slack 拒絕發文（{0}），#{1} 起的訊息留著，之後會再試", error, event['seq']), events[k:])
                 time.sleep(dispatch.BACKOFF["unavailable"] if str(error) != "ratelimited" else 30)
                 return
             except Exception as error:
                 # 送出後連線斷了：不知道 Slack 收了沒有，不重送
                 call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
-                self.fail("uncertain", f"#{event['seq']} 發到 Slack 後結果不確定（不會自動重送），請看頻道有沒有：{error}", [event])
+                self.fail("uncertain", tr("#{0} 發到 Slack 後結果不確定（不會自動重送），請看頻道有沒有：{1}", event['seq'], error), [event])
                 context[room_id] = []
                 continue
             call("POST", "/api/ack", session=self.session, room_id=room_id, seq=event["seq"])
@@ -335,7 +336,7 @@ class SlackWorker(dispatch.Worker):
             context[room_id] = []
             posted.append(event)
             if not got["ts"]:
-                self.fail("uncertain", f"#{event['seq']} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", [event])
+                self.fail("uncertain", tr("#{0} 連附件發到 Slack 了，但找不到是哪一則，它的回覆不會自動貼回來", event['seq']), [event])
                 continue
             try:      # 不是在等它回話的（通知、確認好了、換主持…）沒回也不提醒；問不到就照舊提醒
                 quiet = not call("POST", "/api/expects_reply", room_id=room_id, seq=event["seq"],
@@ -348,7 +349,7 @@ class SlackWorker(dispatch.Worker):
             self.last_sent = time.time()
             self.sent.append(self.last_sent)
             self.reported = None
-            self.note("slack_sent", f"#{event['seq']} 已發到 Slack" + (f"（附 {len(files)} 個檔）" if files else "") + "，等它回覆")
+            self.note("slack_sent", tr("#{0} 已發到 Slack", event['seq']) + (tr("（附 {0} 個檔）", len(files)) if files else "") + tr("，等它回覆"))
 
     def wake(self, room_id, posted):
         """設了叫醒網址的：這批發到頻道後按一次門鈴（一批一次，不是一則一次）。"""
@@ -358,10 +359,10 @@ class SlackWorker(dispatch.Worker):
         try:
             run_id = self.ring("", room_id, newest)
         except Exception as error:
-            self.fail("fire_failed", f"訊息發到 Slack 了，但叫醒它的網址打不通（{error}）；它下次醒來看頻道還是看得到",
+            self.fail("fire_failed", tr("訊息發到 Slack 了，但叫醒它的網址打不通（{0}）；它下次醒來看頻道還是看得到", error),
                       posted)
             return None
-        self.note("fired", f"#{newest} 已發到 Slack 並叫醒它（{run_id}）")
+        self.note("fired", tr("#{0} 已發到 Slack 並叫醒它（{1}）", newest, run_id))
         return run_id
 
     def board(self, room_id):
@@ -370,14 +371,14 @@ class SlackWorker(dispatch.Worker):
         try:
             text = call("GET", f"/api/rooms/{room_id}/whiteboard", **{"as": self.session}) or ""
         except Exception as error:
-            log(self.session, "讀不到白板", room_id, error)
+            log(self.session, tr("讀不到白板"), room_id, error)
             return ""
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()
         seen = self.state.setdefault("boards", {})
         if not text.strip() or seen.get(room_id) == digest:
             return ""
         seen[room_id] = digest
-        return "〔這間房的白板，有更新才附〕\n" + (text if len(text) <= BOARD_CLIP else text[:BOARD_CLIP] + "…")
+        return tr("〔這間房的白板，有更新才附〕\n") + (text if len(text) <= BOARD_CLIP else text[:BOARD_CLIP] + "…")
 
     def sendable(self, event):
         """明確 @ 它的這則自己帶的附件，在上限內、這台找得到的才傳。
@@ -455,12 +456,12 @@ class SlackWorker(dispatch.Worker):
                 if error.code == 429:
                     wait = int(error.headers.get("Retry-After") or 30)
                     self.pause_until = time.time() + wait
-                    log(self.session, f"Slack 說讀太快了，{wait} 秒後再讀")
+                    log(self.session, tr("Slack 說讀太快了，{0} 秒後再讀", wait))
                     break
-                log(self.session, "讀不到 Slack 討論串", ts, error)
+                log(self.session, tr("讀不到 Slack 討論串"), ts, error)
                 continue
             except Exception as error:
-                log(self.session, "讀不到 Slack 討論串", ts, error)
+                log(self.session, tr("讀不到 Slack 討論串"), ts, error)
                 continue
             call("POST", "/api/touch", session=self.session)     # 讀得到 Slack：它在線上
             for msg in rejoin(got.get("messages", [])[1:]):
@@ -472,7 +473,7 @@ class SlackWorker(dispatch.Worker):
                     try:
                         files.append(self.fetch(f))
                     except Exception as error:
-                        log(self.session, "下載它附的檔案失敗", f.get("name"), error)
+                        log(self.session, tr("下載它附的檔案失敗"), f.get("name"), error)
                         files.append((f.get("name") or "file", None))
                 given_files, files = self.files_for_commands(commands, files)
                 if (text or files) and not self.relay(row["room_id"], text, files):
@@ -481,14 +482,14 @@ class SlackWorker(dispatch.Worker):
                 row["replied"] = row["replied"] or now
                 changed = True
                 if text or files:
-                    self.note("slack_replied", f"#{row['seq']} 它在 Slack 回了，已貼回房間")
+                    self.note("slack_replied", tr("#{0} 它在 Slack 回了，已貼回房間", row['seq']))
                 self.batch = []
                 self.run_commands(commands, given_files)
                 self.flush()
             if not row["replied"] and not row["warned"] and now - row["at"] > NO_REPLY:
                 row["warned"] = True
                 changed = True
-                self.fail("no_reply", f"#{row['seq']} 發到 Slack {NO_REPLY // 60} 分鐘了還沒回（回了還是會貼回來）",
+                self.fail("no_reply", tr("#{0} 發到 Slack {1} 分鐘了還沒回（回了還是會貼回來）", row['seq'], NO_REPLY // 60),
                           [{"seq": row["seq"], "from": row["from"], "room_id": row["room_id"], "wake": [self.session]}])
         if changed:
             self.save()
@@ -505,7 +506,7 @@ class SlackWorker(dispatch.Worker):
             got = slack("conversations.history", self.get_token(),
                         params={"channel": self.conf["channel"], "oldest": start, "limit": 100})
         except Exception as error:
-            log(self.session, "讀不到 Slack 頻道", error)
+            log(self.session, tr("讀不到 Slack 頻道"), error)
             return
         rows = rejoin(sorted(got.get("messages", []), key=lambda m: float(m["ts"])))
         for msg in rows:
@@ -522,7 +523,7 @@ class SlackWorker(dispatch.Worker):
                 try:
                     files.append(self.fetch(f))
                 except Exception as error:
-                    log(self.session, "下載它附的檔案失敗", f.get("name"), error)
+                    log(self.session, tr("下載它附的檔案失敗"), f.get("name"), error)
                     files.append((f.get("name") or "file", None))
             given_files, files = self.files_for_commands(commands, files)
             self.batch = []
@@ -530,9 +531,9 @@ class SlackWorker(dispatch.Worker):
             if text or files:
                 room_id = self.here()
                 if not room_id:
-                    self.tell(None, "你現在不在任何房間，這則沒有貼出去。先單獨一行寫 /room move <房號> 進房，再說一次。")
+                    self.tell(None, tr("你現在不在任何房間，這則沒有貼出去。先單獨一行寫 /room move <房號> 進房，再說一次。"))
                 elif self.relay(room_id, text, files):
-                    self.note("slack_spoke", f"它在 Slack 主動發言，已貼進 {room_id}")
+                    self.note("slack_spoke", tr("它在 Slack 主動發言，已貼進 {0}", room_id))
             self.flush()
         if rows:
             self.save()
@@ -568,12 +569,12 @@ class SlackWorker(dispatch.Worker):
     def command(self, name, arg, given=None):
         """它在回覆裡寫的 /room 指令：用它的身分做，權限由核心判。結果要它知道的，發成頻道裡新的一則
         （會叫醒它），它在那則底下回的照樣貼回房間。"""
-        log(self.session, "指令", name, arg)
+        log(self.session, tr("指令"), name, arg)
         try:
             if name == "move":
-                target = None if arg.lower() in ("", "none", "離開") else arg.upper()
+                target = None if arg.lower() in ("", "none", "leave", "離開") else arg.upper()      # i18n-skip
                 call("POST", "/api/move", session=self.session, room_id=target, **{"as": self.session})
-                self.note("slack_command", f"它用指令換到 {target or '不在任何房'}")
+                self.note("slack_command", tr("它用指令換到 {0}", target or tr('不在任何房')))
                 return
             if name == "said":
                 return self.said(arg, given)
@@ -585,31 +586,31 @@ class SlackWorker(dispatch.Worker):
                 return self.spawn(arg, given)
             room_id = self.here()
             if not room_id:
-                return self.tell(None, "你現在不在任何房間，沒有資料夾可看。")
+                return self.tell(None, tr("你現在不在任何房間，沒有資料夾可看。"))
             rows = call("GET", f"/api/rooms/{room_id}/files", **{"as": self.session})
             if name == "files":
                 if not rows:
-                    return self.tell(room_id, f"{room_id} 的資料夾是空的。")
+                    return self.tell(room_id, tr("{0} 的資料夾是空的。", room_id))
                 shown = sorted(rows, key=lambda r: r.get("at") or "", reverse=True)[:FILES_SHOWN]
-                lines = [f"{r['name']}｜{r.get('by_name') or '不明'}｜{size_text(r['size'])}｜{(r.get('at') or '')[:16].replace('T', ' ')}"
+                lines = [f"{r['name']}｜{r.get('by_name') or tr('不明')}｜{size_text(r['size'])}｜{(r.get('at') or '')[:16].replace('T', ' ')}"
                          for r in shown]
-                more = f"\n（共 {len(rows)} 個，只列最新 {FILES_SHOWN} 個）" if len(rows) > FILES_SHOWN else ""
-                return self.tell(room_id, f"{room_id} 的資料夾（名稱｜誰放的｜大小｜時間）：\n" + "\n".join(lines) + more
-                                 + "\n要看哪個就回 /room get <檔名>")
+                more = tr("\n（共 {0} 個，只列最新 {1} 個）", len(rows), FILES_SHOWN) if len(rows) > FILES_SHOWN else ""
+                return self.tell(room_id, tr("{0} 的資料夾（名稱｜誰放的｜大小｜時間）：\n", room_id) + "\n".join(lines) + more
+                                 + tr("\n要看哪個就回 /room get <檔名>"))
             if name == "get":
                 found = [r for r in rows if r["name"] == arg or r["rel"].endswith(arg)]
                 if not found:
-                    return self.tell(room_id, f"{room_id} 的資料夾裡沒有「{arg}」，用 /room files 看有哪些。")
+                    return self.tell(room_id, tr("{0} 的資料夾裡沒有「{1}」，用 /room files 看有哪些。", room_id, arg))
                 pick = sorted(found, key=lambda r: r.get("at") or "")[-1]
                 files = self.sendable({"mentions": [self.session], "files": [pick]})
                 if not files:
-                    return self.tell(room_id, f"「{arg}」太大或這台找不到，傳不過去。")
-                return self.tell(room_id, f"{room_id} 資料夾裡的 {pick['name']}（{pick.get('by_name') or '不明'} 放的）", files)
+                    return self.tell(room_id, tr("「{0}」太大或這台找不到，傳不過去。", arg))
+                return self.tell(room_id, tr("{0} 資料夾裡的 {1}（{2} 放的）", room_id, pick['name'], pick.get('by_name') or tr('不明')), files)
             if name in PASSTHROUGH:
                 return self.passthrough(room_id, name, arg, given)
-            self.tell(room_id, f"不認得的指令 /room {name}；能用的是 move、files、get、" + "、".join(sorted(PASSTHROUGH)) + "。")
+            self.tell(room_id, tr("不認得的指令 /room {0}；能用的是 move、files、get、", name) + tr("、").join(sorted(PASSTHROUGH)) + tr("。"))
         except Exception as error:
-            self.tell(self.here() if name != "move" else None, f"/room {name} {arg} 沒做成：{error}")
+            self.tell(self.here() if name != "move" else None, tr("/room {0} {1} 沒做成：{2}", name, arg, error))
 
     def said(self, arg, given):
         """它把使用者在它自己 App 裡說的話推上來（用排程定時推一批），存成它的原話紀錄，原話查核和申請才查得到。
@@ -621,12 +622,12 @@ class SlackWorker(dispatch.Worker):
         try:
             rows = json.loads(raw)
         except ValueError as error:
-            return self.tell(None, f"/room said 後面要接 JSON（一筆物件或一串），沒讀懂：{error}。沒有存。")
+            return self.tell(None, tr("/room said 後面要接 JSON（一筆物件或一串），沒讀懂：{0}。沒有存。", error))
         rows = rows if isinstance(rows, list) else [rows]
         bad, stored = [], 0
         for i, row in enumerate(rows, 1):
             if not isinstance(row, dict) or not str(row.get("text") or "").strip():
-                bad.append(f"第 {i} 筆沒有 text")
+                bad.append(tr("第 {0} 筆沒有 text", i))
                 continue
             try:
                 got = call("POST", "/api/turns", text=str(row["text"]), said_at=str(row.get("said_at") or ""),
@@ -634,10 +635,10 @@ class SlackWorker(dispatch.Worker):
                            relay="slack", **{"as": self.session})
                 stored += bool(got.get("stored"))
             except Exception as error:          # noqa: BLE001  一筆失敗不擋其他筆
-                bad.append(f"第 {i} 筆：{error}")
-        log(self.session, "原話", f"{len(rows)} 筆，新存 {stored}", "；".join(bad))
+                bad.append(tr("第 {0} 筆：{1}", i, error))
+        log(self.session, tr("原話"), tr("{0} 筆，新存 {1}", len(rows), stored), tr("；").join(bad))
         if bad:
-            self.tell(None, f"/room said 收到 {len(rows)} 筆，新存 {stored} 筆；沒存的：" + "；".join(bad))
+            self.tell(None, tr("/room said 收到 {0} 筆，新存 {1} 筆；沒存的：", len(rows), stored) + tr("；").join(bad))
 
     def vault(self, arg):
         """它把自己的記憶、設定寫成一份快照放進個人保管區（跟原話分開；同名檔每次存成新版本，沒變就不另存）。
@@ -652,15 +653,15 @@ class SlackWorker(dispatch.Worker):
             try:
                 body = json.loads(body.translate(QUOTES))
             except ValueError as error:
-                return self.tell(None, f"/room vault 的內容以引號開頭，但不是合法的 JSON 字串（{error}），沒有存。")
+                return self.tell(None, tr("/room vault 的內容以引號開頭，但不是合法的 JSON 字串（{0}），沒有存。", error))
         if not name or not body:
-            return self.tell(None, "/room vault 要寫成 /room vault <檔名> <內容>，或只寫 /room vault <檔名> 再附上檔案，沒有存。")
+            return self.tell(None, tr("/room vault 要寫成 /room vault <檔名> <內容>，或只寫 /room vault <檔名> 再附上檔案，沒有存。"))
         try:
             got = call("POST", "/api/vault", name=name, data=base64.b64encode(str(body).encode("utf-8")).decode(),
                        **{"as": self.session})
-            log(self.session, "保管區", name, got)
+            log(self.session, tr("保管區"), name, got)
         except Exception as error:          # noqa: BLE001
-            self.tell(None, f"/room vault {name} 沒存成：{error}")
+            self.tell(None, tr("/room vault {0} 沒存成：{1}", name, error))
 
     def host(self, arg, given):
         """申請上任／卸任主持：附的原話先存進它的原話紀錄（它從自己 App 讀到的那句，跟 /room said 同一種），
@@ -670,7 +671,7 @@ class SlackWorker(dispatch.Worker):
         try:
             words = shlex.split(arg.translate(QUOTES))
         except ValueError as error:
-            return self.tell(None, f"/room host {arg} 的引號沒有配對好（{error}），沒有申請。")
+            return self.tell(None, tr("/room host {0} 的引號沒有配對好（{1}），沒有申請。", arg, error))
         quote = next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--quote"), "")
         said_at = next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--said-at"), "")
         if quote:
@@ -678,7 +679,7 @@ class SlackWorker(dispatch.Worker):
                 call("POST", "/api/turns", text=quote, said_at=said_at, who="user", relay="slack",
                      msg_id="quote-" + hashlib.sha256((said_at + quote).encode()).hexdigest()[:16], **{"as": self.session})
             except Exception as error:      # noqa: BLE001
-                return self.tell(None, f"附的原話存不進原話紀錄（{error}），沒有申請。")
+                return self.tell(None, tr("附的原話存不進原話紀錄（{0}），沒有申請。", error))
         keep = [w for i, w in enumerate(words) if w != "--said-at" and (i == 0 or words[i - 1] != "--said-at")]
         return self.passthrough(self.here(), "host", shlex.join(keep), given)
 
@@ -694,48 +695,48 @@ class SlackWorker(dispatch.Worker):
         try:
             words = shlex.split(arg.translate(QUOTES))
         except ValueError as error:
-            return self.tell(None, f"/room spawn {arg} 的引號沒有配對好（{error}），沒有申請。")
+            return self.tell(None, tr("/room spawn {0} 的引號沒有配對好（{1}），沒有申請。", arg, error))
         flags, rest, i = {}, [], 0
         while i < len(words):
             w = words[i]
             if w.startswith("--"):
                 key, eq, val = w[2:].partition("=")
                 if key not in ("role", "quote", "said-at", "account", "model", "tool", "room"):
-                    return self.tell(None, f"/room spawn 不收 --{key}；寫法：{self.SPAWN_USAGE}。沒有申請。")
+                    return self.tell(None, tr("/room spawn 不收 --{0}；寫法：{1}。沒有申請。", key, tr(self.SPAWN_USAGE)))
                 if not eq:
                     if i + 1 >= len(words):
-                        return self.tell(None, f"/room spawn 的 --{key} 後面沒有值；寫法：{self.SPAWN_USAGE}。沒有申請。")
+                        return self.tell(None, tr("/room spawn 的 --{0} 後面沒有值；寫法：{1}。沒有申請。", key, tr(self.SPAWN_USAGE)))
                     i, val = i + 1, words[i + 1]
                 flags[key] = val
             else:
                 rest.append(w)
             i += 1
         if len(rest) != 2 or not flags.get("role"):
-            return self.tell(None, f"/room spawn 寫法：{self.SPAWN_USAGE}。沒有申請。")
+            return self.tell(None, tr("/room spawn 寫法：{0}。沒有申請。", tr(self.SPAWN_USAGE)))
         name, text = rest
         if text == "-":
             text = (given or "").strip()
             if not text:
-                return self.tell(None, "/room spawn 的派工寫了 -，但後面沒有內容（下一行起寫），沒有申請。")
+                return self.tell(None, tr("/room spawn 的派工寫了 -，但後面沒有內容（下一行起寫），沒有申請。"))
         quote, said_at = flags.get("quote", "").strip(), flags.get("said-at", "").strip()
         if not quote:
-            return self.tell(None, f"開新成員要附使用者叫你開的原話，核心查得到他說過、判官判過才開：{self.SPAWN_USAGE}。沒有申請。")
+            return self.tell(None, tr("開新成員要附使用者叫你開的原話，核心查得到他說過、判官判過才開：{0}。沒有申請。", tr(self.SPAWN_USAGE)))
         room_id = (flags.get("room") or "").upper() or self.here()
         if not room_id:
-            return self.tell(None, "你現在不在任何房間；用 --room <房號> 指定要在哪間開。沒有申請。")
+            return self.tell(None, tr("你現在不在任何房間；用 --room <房號> 指定要在哪間開。沒有申請。"))
         try:
             call("POST", "/api/turns", text=quote, said_at=said_at, who="user", relay="slack",
                  msg_id="quote-" + hashlib.sha256((said_at + quote).encode()).hexdigest()[:16], **{"as": self.session})
         except Exception as error:      # noqa: BLE001
-            return self.tell(room_id, f"附的原話存不進原話紀錄（{error}），沒有申請。")
+            return self.tell(room_id, tr("附的原話存不進原話紀錄（{0}），沒有申請。", error))
         try:
             got = call("POST", f"/api/rooms/{room_id}/spawn", name=name, role=flags["role"], text=text, quote=quote,
                        account=flags.get("account", ""), model=flags.get("model", ""), tool_id=flags.get("tool", ""),
                        relay="slack", **{"as": self.session})
         except Exception as error:      # noqa: BLE001  被擋的原因（查不到原話、判官判不過、權限）要讓它知道
-            log(self.session, "申請開成員", name, "被擋", error)
-            return self.tell(room_id, f"/room spawn {name}：沒有申請成（{error}）")
-        log(self.session, "申請開成員", name, (got or {}).get("id"))
+            log(self.session, tr("申請開成員"), name, tr("被擋"), error)
+            return self.tell(room_id, tr("/room spawn {0}：沒有申請成（{1}）", name, error))
+        log(self.session, tr("申請開成員"), name, (got or {}).get("id"))
         # 准了不另外回話：開好或沒開成，房裡會通知、叫醒它（省一次觸發）
 
     def passthrough(self, room_id, name, arg, given):
@@ -745,28 +746,28 @@ class SlackWorker(dispatch.Worker):
         try:
             words = shlex.split(arg.translate(QUOTES))
         except ValueError as error:
-            return self.tell(room_id, f"/room {name} {arg} 的引號沒有配對好（{error}），沒有執行。")
+            return self.tell(room_id, tr("/room {0} {1} 的引號沒有配對好（{2}），沒有執行。", name, arg, error))
         if "-" in words and not (given or "").strip():
-            return self.tell(room_id, f"/room {name} {arg}：寫了 -，但後面沒有內容（- 之後同一行或下一行起寫），沒有執行。")
+            return self.tell(room_id, tr("/room {0} {1}：寫了 -，但後面沒有內容（- 之後同一行或下一行起寫），沒有執行。", name, arg))
         bad = [w for w in words if w.split("=")[0] in IDENTITY_FLAGS]
         if bad:
-            return self.tell(room_id, f"/room 指令一律用你自己的身分，不能加 {'、'.join(bad)}；沒有執行。")
+            return self.tell(room_id, tr("/room 指令一律用你自己的身分，不能加 {0}；沒有執行。", tr('、').join(bad)))
         argv = [os.path.join(dispatch.ROOT, "bin", "room"), name, *words, "--session", self.session]
         try:
             done = subprocess.run(argv, input=given or "", capture_output=True, text=True, timeout=180,
                                   cwd=os.path.expanduser("~"))
-            out = (done.stdout + ("\n" + done.stderr if done.stderr.strip() else "")).strip() or "（沒有輸出）"
+            out = (done.stdout + ("\n" + done.stderr if done.stderr.strip() else "")).strip() or tr("（沒有輸出）")
             ok = done.returncode == 0
-            status = "完成" if ok else f"沒做成（代碼 {done.returncode}）"
+            status = tr("完成") if ok else tr("沒做成（代碼 {0}）", done.returncode)
         except subprocess.TimeoutExpired:
-            ok, out, status = False, "三分鐘沒跑完，停掉了", "沒做成"
-        log(self.session, "指令結果", name, status)
+            ok, out, status = False, tr("三分鐘沒跑完，停掉了"), tr("沒做成")
+        log(self.session, tr("指令結果"), name, status)
         if ok and not informative(name, words):
             return                          # 成功的動作不另外叫醒它：房間紀錄看得到，觸發次數留給要看結果的
-        head = f"/room {name} {arg}：{status}\n"
+        head = tr("/room {0} {1}：{2}\n", name, arg, status)
         if len(out) > LONG:
-            fname = f"room-{name}-結果.txt"
-            return self.tell(room_id, head + out[:PREVIEW] + f"…\n（結果太長，全文在附檔 {fname}）",
+            fname = tr("room-{0}-結果.txt", name)
+            return self.tell(room_id, head + out[:PREVIEW] + tr("…\n（結果太長，全文在附檔 {0}）", fname),
                              [{"name": fname, "data": out.encode("utf-8")}])
         self.tell(room_id, head + out)
 
@@ -788,16 +789,16 @@ class SlackWorker(dispatch.Worker):
         ts = self.upload(body, files) if files else slack(
             "chat.postMessage", self.get_token(), body={"channel": self.conf["channel"], "text": body})["ts"]
         if ts:
-            self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": "指令", "from": None,
+            self.state["sent"][ts] = {"room_id": room_id or self.here(), "seq": tr("指令"), "from": None,
                                       "at": time.time(), "replied": None, "seen": [], "warned": True}
             self.save()
-        self.ring("指令的結果發到 Slack 了，請到頻道看")       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
+        self.ring(tr("指令的結果發到 Slack 了，請到頻道看"))       # 靠網址醒來的：不叫它就要等下次房裡有人找它才看得到
 
     def footer(self):
-        return FOOTER_FIRE if self.conf.get("fire") else FOOTER
+        return tr(FOOTER).replace(tr(FOOTER_COST[0]), tr(FOOTER_COST[1])) if self.conf.get("fire") else tr(FOOTER)
 
     def footed(self, text):
-        return text[:-len(FOOTER)] + self.footer() if text.endswith(FOOTER) else text
+        return text[:-len(tr(FOOTER))] + self.footer() if text.endswith(tr(FOOTER)) else text
 
     def hourly(self, now=None):
         """靠網址醒來的：一小時沒叫過它就叫一次，讓它把這段時間使用者在它 App 說的話推上來（固定同步）。
@@ -805,11 +806,11 @@ class SlackWorker(dispatch.Worker):
         now = now or time.time()
         if not self.conf.get("fire") or now - self.state.get("rang", 0) < HOURLY:
             return None
-        run_id = self.ring("定時叫醒：沒有房間訊息也請把上次之後的原話用 /room said 推上來")
+        run_id = self.ring(tr("定時叫醒：沒有房間訊息也請把上次之後的原話用 /room said 推上來"))
         self.state["rang"] = now          # 失敗也算，一小時後再試，不要每 10 秒打一次
         self.save()
         if run_id:
-            self.note("fired", f"定時叫醒它同步原話（{run_id}）")      # 例行、成功：只記紀錄，不亮燈（不然每小時都冒一個「送不到」提醒）
+            self.note("fired", tr("定時叫醒它同步原話（{0}）", run_id))      # 例行、成功：只記紀錄，不亮燈（不然每小時都冒一個「送不到」提醒）
         return run_id
 
     def ring(self, why, room_id=None, newest=None):
@@ -821,7 +822,7 @@ class SlackWorker(dispatch.Worker):
         if not getattr(self, "fire_token", None):
             with open(os.path.join(fire.TOKEN_DIR, f"fire-{self.session}.token"), encoding="utf-8") as fh:
                 self.fire_token = fh.read().strip()
-        where = f"房間 {room_id} 有人找你（#{newest}），請到 Slack 頻道看" if room_id else why
+        where = tr("房間 {0} 有人找你（#{1}），請到 Slack 頻道看", room_id, newest) if room_id else why
         try:
             run_id = fire.fire(trigger, self.fire_token, where)
             self.state["rang"] = time.time()          # 每次叫醒它都會順手同步原話，定時的從這裡重新算
@@ -830,7 +831,7 @@ class SlackWorker(dispatch.Worker):
         except Exception as error:
             if room_id:
                 raise
-            log(self.session, "指令結果發了但叫不醒它", error)
+            log(self.session, tr("指令結果發了但叫不醒它"), error)
             return None
 
     def relay(self, room_id, text, files=()):
@@ -844,7 +845,7 @@ class SlackWorker(dispatch.Worker):
                     target = me.get("room_id")
                     if not target:
                         # 原本那間沒了、它也不在任何房：沒地方貼，回覆留在 Slack（不然每 10 秒重試一整天）
-                        log(self.session, "回覆沒地方貼（原本的房不在、它也不在任何房），留在 Slack")
+                        log(self.session, tr("回覆沒地方貼（原本的房不在、它也不在任何房），留在 Slack"))
                         return True
                     if target == room_id:
                         break
@@ -856,16 +857,16 @@ class SlackWorker(dispatch.Worker):
                     saved.append(call("POST", f"/api/rooms/{target}/upload", name=name,
                                       data=base64.b64encode(data).decode("ascii"), **{"as": self.session}))
                 if skipped:
-                    text += "".join(f"\n〔附件〕{n}（類型不收或太大，留在 Slack）" for n in skipped)
+                    text += "".join(tr("\n〔附件〕{0}（類型不收或太大，留在 Slack）", n) for n in skipped)
                 call("POST", f"/api/rooms/{target}/post", text=text, files=saved, **{"as": self.session})
                 return True
             except dispatch.Refused as error:
                 # 房間明確不收：重送一樣被拒。告訴它原因（它在 Slack 看不到房間的退件），這則就算處理完
-                log(self.session, "房間不收", target, error)
+                log(self.session, tr("房間不收"), target, error)
                 clip = text if len(text) <= 120 else text[:120] + "…"
-                self.tell(target, f"房間沒有收你這則（{clip}）：{error}")
-                self.note("slack_refused", f"它在 Slack 發的一則房間不收，已在 Slack 告訴它原因")
+                self.tell(target, tr("房間沒有收你這則（{0}）：{1}", clip, error))
+                self.note("slack_refused", tr("它在 Slack 發的一則房間不收，已在 Slack 告訴它原因"))
                 return True
             except Exception as error:
-                log(self.session, "貼回房間失敗", target, error)
+                log(self.session, tr("貼回房間失敗"), target, error)
         return False

@@ -11,6 +11,8 @@ import re
 import sys
 from pathlib import Path
 
+from rooms.i18n import tr
+
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build", "data", ".mypy_cache", ".pytest_cache"}
 CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css", ".sh", ".toml", ".json"}
 LIMIT = 200
@@ -62,11 +64,11 @@ def build(repo):
     shown = files[:LIMIT]
     modules = {".".join(p.relative_to(repo).with_suffix("").parts): p for p in files if p.suffix == ".py"}
     short = {m: m.split(".")[-1] for m in modules}
-    lines = [f"# 程式圖：{repo.name}", "", f"`{repo}`，{len(files)} 個程式檔" + (f"（只列前 {LIMIT} 個）" if len(files) > LIMIT else ""), ""]
+    lines = [tr("# 程式圖：{0}", repo.name), "", tr("`{0}`，{1} 個程式檔", repo, len(files)) + (tr("（只列前 {0} 個）", LIMIT) if len(files) > LIMIT else ""), ""]
     current = None
     for path in shown:
         rel = path.relative_to(repo)
-        folder = str(rel.parent) if str(rel.parent) != "." else "（根目錄）"
+        folder = str(rel.parent) if str(rel.parent) != "." else tr("（根目錄）")
         if folder != current:
             lines += ["", f"## {folder}"]
             current = folder
@@ -75,12 +77,12 @@ def build(repo):
         except OSError:
             continue
         purpose = _purpose_py(text) if path.suffix == ".py" else _purpose_comment(text)
-        row = f"- **{rel.name}**（{text.count(chr(10)) + 1} 行）" + (f"：{purpose[:140]}" if purpose else "")
+        row = tr("- **{0}**（{1} 行）", rel.name, text.count(chr(10)) + 1) + (tr("：{0}", purpose[:140]) if purpose else "")
         if path.suffix == ".py":
             uses = [u for u in _local_imports(text, list(modules) + list(short.values()))
                     if u in modules and modules[u] != path]
             if uses:
-                row += f"　→ 用到 {', '.join(sorted({u.split('.')[-1] for u in uses}))}"
+                row += tr("　→ 用到 {0}", ', '.join(sorted({u.split('.')[-1] for u in uses})))
         lines.append(row)
     return "\n".join(lines) + "\n"
 

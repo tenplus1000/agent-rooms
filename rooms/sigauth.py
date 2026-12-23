@@ -27,6 +27,8 @@ import re
 import threading
 import time
 
+from rooms.i18n import tr
+
 PREFIX = "agent-rooms-v1"
 SKEW = 300
 NONCE_RE = re.compile(r"^[A-Za-z0-9_\-.:]{8,128}$")
@@ -50,14 +52,14 @@ def parse_public_key(text):
     if text.startswith("ssh-ed25519 "):
         key = serialization.load_ssh_public_key(" ".join(text.split()[:2]).encode())
         if not isinstance(key, Ed25519PublicKey):
-            raise ValueError("只收 Ed25519 公鑰")
+            raise ValueError(tr("只收 Ed25519 公鑰"))
     else:
         try:
             raw = base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_" if "-" in text or "_" in text else None)
         except (binascii.Error, ValueError):
-            raise ValueError("看不懂這把公鑰：要 ssh-ed25519 開頭的一行，或 32 位元組的 base64")
+            raise ValueError(tr("看不懂這把公鑰：要 ssh-ed25519 開頭的一行，或 32 位元組的 base64"))
         if len(raw) != 32:
-            raise ValueError("Ed25519 公鑰要是 32 位元組")
+            raise ValueError(tr("Ed25519 公鑰要是 32 位元組"))
         key = Ed25519PublicKey.from_public_bytes(raw)
     raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return base64.b64encode(raw).decode()
@@ -93,22 +95,22 @@ def verify(headers, method, target, body, keys_for, nonces, now=None):
     now = time.time() if now is None else now
     identity, ts, nonce, sig = (headers.get(h, "").strip() for h in HEADERS)
     if not (identity and ts and nonce and sig):
-        raise SigError("標頭不齊")
+        raise SigError(tr("標頭不齊"))
     try:
         ts_n = int(ts)
     except ValueError:
-        raise SigError("時間不是整數")
+        raise SigError(tr("時間不是整數"))
     if abs(now - ts_n) > SKEW:
-        raise SigError(f"時間差 {int(now - ts_n)} 秒，超過 {SKEW}")
+        raise SigError(tr("時間差 {0} 秒，超過 {1}", int(now - ts_n), SKEW))
     if not NONCE_RE.match(nonce):
-        raise SigError("nonce 格式不對")
+        raise SigError(tr("nonce 格式不對"))
     keys = keys_for(identity)
     if not keys:
-        raise SigError(f"{identity} 沒有登記公鑰")
+        raise SigError(tr("{0} 沒有登記公鑰", identity))
     try:
         raw_sig = base64.b64decode(sig + "=" * (-len(sig) % 4), altchars=b"-_" if "-" in sig or "_" in sig else None)
     except (binascii.Error, ValueError):
-        raise SigError("簽章不是 base64")
+        raise SigError(tr("簽章不是 base64"))
     msg = message(method, target, ts, nonce, body)
     for stored in keys:
         try:
@@ -116,6 +118,6 @@ def verify(headers, method, target, body, keys_for, nonces, now=None):
         except InvalidSignature:
             continue
         if not nonces.use(identity, nonce, now):
-            raise SigError("nonce 重複（重放）")
+            raise SigError(tr("nonce 重複（重放）"))
         return identity
-    raise SigError("簽章對不上登記的公鑰")
+    raise SigError(tr("簽章對不上登記的公鑰"))

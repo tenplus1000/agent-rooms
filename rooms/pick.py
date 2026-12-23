@@ -17,6 +17,7 @@ import time
 import unicodedata
 
 from rooms import claude_records, dispatch
+from rooms.i18n import tr
 
 EDGE = 256 * 1024          # 名稱只讀每個檔開頭、結尾各這麼多
 CACHE_FILE = "pick-names.json"
@@ -139,12 +140,12 @@ def summaries(rows, state_dir=None):
 def age(seconds):
     seconds = max(0, int(seconds))
     if seconds < 60:
-        return "剛剛"
+        return tr("剛剛")
     if seconds < 3600:
-        return f"{seconds // 60} 分鐘前"
+        return tr("{0} 分鐘前", seconds // 60)
     if seconds < 86400:
-        return f"{seconds // 3600} 小時前"
-    return f"{seconds // 86400} 天前"
+        return tr("{0} 小時前", seconds // 3600)
+    return tr("{0} 天前", seconds // 86400)
 
 
 def human_size(n):
@@ -172,7 +173,7 @@ def clip(text, cols):
 
 
 def label(row, now=None):
-    name = row.get("name") or "（沒有名稱）"
+    name = row.get("name") or tr("（沒有名稱）")
     return f"{name}  ·  {age((now or time.time()) - row['mtime'])}  ·  {human_size(row['size'])}"
 
 
@@ -241,14 +242,14 @@ def choose(rows, heading):
             screen.erase()
             h, w = screen.getmaxyx()
             screen.addstr(0, 0, clip(heading, w - 1), curses.A_BOLD)
-            screen.addstr(1, 0, clip("篩選：" + picker.query, w - 1))
+            screen.addstr(1, 0, clip(tr("篩選：") + picker.query, w - 1))
             shown, room = picker.shown, max(1, h - 3)
             if picker.at < picker.top:
                 picker.top = picker.at
             elif picker.at >= picker.top + room:
                 picker.top = picker.at - room + 1
             if not shown:
-                screen.addstr(3, 2, clip("（沒有符合的對話）", w - 3))
+                screen.addstr(3, 2, clip(tr("（沒有符合的對話）"), w - 3))
             now = time.time()
             for i, r in enumerate(shown[picker.top:picker.top + room]):
                 mark = "❯ " if picker.top + i == picker.at else "  "
@@ -287,14 +288,14 @@ def resolve_account(name):
         if name in (n, n.lstrip(".")):
             return home
     known = sorted({r["name"] for r in rows} | {n.lstrip(".") for n in dispatch.CLAUDE_NAMES})
-    raise SystemExit(f"沒有這個 Claude 帳號：{name}（這台有：{'、'.join(known) or '只有預設帳號'}）")
+    raise SystemExit(tr("沒有這個 Claude 帳號：{0}（這台有：{1}）", name, tr('、').join(known) or tr('只有預設帳號')))
 
 
 def resume(row, home, execute=os.execvpe, out=print):
     """接回選中的那一個對話。已經有程式開著就印說明、回 1；否則改帳號紀錄、決定 RC，換成 claude --resume。"""
     session = row["session"]
     if dispatch.claude_alive(session):
-        out(f"「{row.get('name') or session}」已經有程式開著了，不另外開（先關掉那個視窗再接回）。")
+        out(tr("「{0}」已經有程式開著了，不另外開（先關掉那個視窗再接回）。", row.get('name') or session))
         return 1
     got = dispatch.prepare_resume(row["path"], home, session)
     args = [dispatch.CLAUDE_BIN, "--resume", session] + (["--remote-control"] if got["remote_control"] else [])
@@ -306,9 +307,9 @@ def resume(row, home, execute=os.execvpe, out=print):
     cwd = row.get("cwd")
     if cwd and os.path.isdir(cwd) and os.path.realpath(cwd) != os.path.realpath(os.getcwd()):
         os.chdir(cwd)                                  # claude --resume 照目前資料夾找對話：換到它原本的資料夾
-        out(f"切到 {cwd}")
+        out(tr("切到 {0}", cwd))
     if not got["same_account"]:
-        out("換了帳號：Remote Control 沒有自動打開，要用的話在對話裡打 /remote-control。")
+        out(tr("換了帳號：Remote Control 沒有自動打開，要用的話在對話裡打 /remote-control。"))
     execute(args[0], args, env)
     return 0
 
@@ -320,11 +321,11 @@ def main(account="", every=False, cwd=None, chooser=choose, execute=os.execvpe, 
         homes = homes + [home]
     rows = conversations(homes, cwd, every)
     if not rows:
-        out("這裡沒有 Claude 對話" + ("" if every else "（加 --all 列出全部資料夾的）"))
+        out(tr("這裡沒有 Claude 對話") + ("" if every else tr("（加 --all 列出全部資料夾的）")))
         return 1
     summaries(rows)
-    where = "全部資料夾" if every else (cwd or os.getcwd())
-    heading = f"接回 Claude 對話（{where}，{len(rows)} 個）↑↓ 選・打字篩選・Enter 開・Esc 離開・帳號：{account or '預設'}"
+    where = tr("全部資料夾") if every else (cwd or os.getcwd())
+    heading = tr("接回 Claude 對話（{0}，{1} 個）↑↓ 選・打字篩選・Enter 開・Esc 離開・帳號：{2}", where, len(rows), account or tr('預設'))
     picked = chooser(rows, heading)
     if not picked:
         return 0
