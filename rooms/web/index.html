@@ -63,14 +63,10 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
   padding: 2px 12px; cursor: pointer; white-space: nowrap; font-weight: 600; position: relative; user-select: none; touch-action: none; }
 /* 有人當的職位鈕也是那個全域角色本人：按住拖進房間就是移房，跟一般成員的小球一樣 */
 .gchip[data-drag] { cursor: grab; }
-/* 跟著游標的名字；.held 是手指長按拿起來的：放大、彈一下，看得出已經在手上 */
+/* 跟著游標的名字；.held 是手指長按職位鈕拿起來的：放大、彈一下，看得出已經在手上 */
 #memberDrag { position: fixed; z-index: 70; pointer-events: none; padding: 2px 8px; border-radius: 10px; white-space: nowrap;
   background: var(--accent); color: #0b1220; font-size: 12px; font-weight: 700; }
-#memberDrag.held { padding: 7px 16px; border-radius: 18px; font-size: 16px; box-shadow: 0 6px 20px rgba(0,0,0,.6), 0 0 0 3px rgba(108,182,255,.35); }
-#memberDrag.held, .tool-ball.held, #deskFloat.held { animation: pickup .2s ease-out; }
-.tool-ball.held { scale: 1.25; z-index: 70; }
-#deskFloat.held { filter: drop-shadow(0 6px 14px rgba(0,0,0,.7)) brightness(1.35); }
-.plan-card.held { outline: 2px solid var(--accent); outline-offset: 2px; }
+#memberDrag.held { padding: 7px 16px; border-radius: 18px; font-size: 16px; box-shadow: 0 6px 20px rgba(0,0,0,.6), 0 0 0 3px rgba(108,182,255,.35); animation: pickup .2s ease-out; }
 @keyframes pickup { from { scale: .7; } 70% { scale: 1.3; } }
 /* 拖成員時整頁不選字：拖過的泡泡、視窗文字不會反白，按在已反白的字上也不會變成瀏覽器自己的拖放 */
 body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select: none !important; cursor: grabbing !important; }
@@ -644,7 +640,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .mobile { display: block; }
   .deskonly { display: none !important; }
   #stage, #help, #top .title, .win .rz, .win .wform { display: none !important; }
-  #stage, #deskFloat, [data-grab] { -webkit-touch-callout: none; }
+  #stage, #deskFloat, .gchip, .tool-ball { -webkit-touch-callout: none; }
   #stage .dot-label, #deskFloat .dot-label { pointer-events: auto; }
   #stage[data-holding=room] [data-room].moving polygon { stroke: var(--accent); stroke-width: 3; }
   #memberDrag { translate: 0 -48px; }
@@ -688,7 +684,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .win header .wtools:not(:empty) { display: flex; order: 2; width: 100%; overflow-x: auto; gap: 6px; }
   .win header .wtools button { flex: none; }
   .win header .wtools button .nm { display: inline; }
-  .plan-cols .ptitle { touch-action: pan-y; cursor: grab; }   /* 長按才拿起來，直接滑過標題照樣捲動 */
+  .plan-cols .ptitle { touch-action: none; cursor: grab; }
   .plan-cols .ptitle::before { content: "⠿ "; color: var(--dim); }
   #top { top: var(--visible-top); display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr .8fr;
     gap: 5px; padding: 6px 8px; background: var(--panel); }
@@ -1121,9 +1117,9 @@ function holdMap(p, e) {
   const { room, member } = mapItem(n);
   if ((!room && n.closest("[data-room]")) || (!member && n.closest(".dot"))) return;
   p.held = true;
-  pickUp(p.id, member ? "拖到別房移動，拖到 ★ 換主持，空白處出房" : room ? "拖動搬房，靠近另一間可接在一起" : "拖動框選房間");
   const stage = $("stage");
   stage.dataset.holding = member ? "member" : room ? "room" : "select";
+  toast(member ? "拖到別房移動，拖到 ★ 換主持，空白處出房" : room ? "拖動搬房，靠近另一間可接在一起" : "拖動框選房間");
   p.cancel = member ? startDotDrag(e, member, room) : room ? startRoomDrag(e, room) : startMarquee(e);
 }
 let blankTyping = false;   // 手機：這一下點空白要叫出鍵盤（focus 要在沒被取消的 click 裡做才叫得出來）
@@ -1174,9 +1170,9 @@ function setupView() {
     if (!bg || (e.button !== 0 && e.button !== 1)) return;
     if (e.button === 0 && (e.ctrlKey || e.metaKey)) return startMarquee(e);          // Ctrl＋拖：框選房間
     e.preventDefault();              // 不然瀏覽器把這一拖當成選字，經過的泡泡、視窗文字會被反白（搬房間、拖點、框選本來就有擋）
-    pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, id: e.pointerId, target: touch && mapTarget(e) };
+    pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, target: touch && mapTarget(e) };
     const p = pts[e.pointerId];
-    if (touch) p.timer = setTimeout(() => holdMap(p, e), HOLD.ms);
+    if (touch) p.timer = setTimeout(() => holdMap(p, e), 450);
     if (touch && ids().length > 1) {
       stage.classList.add("panning");
       for (const p of Object.values(pts)) { endHold(p, true); p.held = true; }
@@ -1187,7 +1183,7 @@ function setupView() {
     const p = pts[e.pointerId]; if (!p) return;
     if (p.cancel) return;   // 長按之後由原本的搬房、搬人或框選處理
     p.x = e.clientX; p.y = e.clientY;
-    if (!p.held) { if (Math.hypot(p.x - p.sx, p.y - p.sy) < (p.target ? HOLD.slop : 5)) return; p.held = true; stage.classList.add("panning"); }  // 還算是點一下
+    if (!p.held) { if (Math.hypot(p.x - p.sx, p.y - p.sy) < (p.target ? 9 : 5)) return; p.held = true; stage.classList.add("panning"); }  // 還算是點一下
     const k = ids();
     if (k.length >= 2) {
       const a = pts[k[0]], b = pts[k[1]];
@@ -1533,7 +1529,7 @@ function mobileHelp() {
       "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
       "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
       "地圖上有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。",
-      "拖人、職位鈕、房間、看板卡片，要按住 0.6 秒拿起來再拖；直接滑是捲動或平移。",
+      "頂列的職位鈕要按住 0.6 秒拿起來再拖，短按和滑過都不會帶走他。",
       "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
       "@ 名單先列這間房的人，再來是維修、常駐，分隔線下面是其他房的人。",
       "點個人，再到待辦裡看記事本和看板。"]],
@@ -1567,7 +1563,7 @@ function mobileHelp() {
     ["settings", "設定", [
       "「語言 Language」切換中文、English，所有裝置一起換。",
       "「成員上下文」設定怎麼算、用到幾 % 提醒換人。",
-      "「長按拿起時震動」預設關，只存在這支手機，iPhone 不支援。",
+      "「長按職位鈕拿起時震動」預設關，只存在這支手機，iPhone 不支援。",
       "要更新畫面：在頁面最上面往下拉，或按「設定」裡的「重新載入」。出現「有新版本」就點它。",
       "連不上電腦時，最上面出現「連線中斷，重新連線中…」，連上後自己補上，打到一半的字還在。一直連不上就看 Tailscale 和電腦有沒有開。"]],
   ];
@@ -1736,8 +1732,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   // 頂面：點它選房間
   const top = el("polygon", { "data-roof": r.room_id, points: pts([[0,0,H],[W,0,H],[W,D,H],[0,D,H]]), fill: look ? look.color : sel ? "rgba(108,182,255,0.16)" : "rgba(108,182,255,0.06)",
     "fill-opacity": look ? 0.1 : null, stroke: line, "stroke-width": sel || look ? 2 : 1, "stroke-dasharray": dash, style: look ? "cursor:move" : "cursor:pointer" });
-  const tapRoom = look ? null : () => selectRoom(r.room_id);
-  grabbable(top, grab, tapRoom);
+  top.addEventListener("pointerdown", grab);
   g.append(top);
   // 成員的點
   const others = r.members.filter(m => m.session !== r.owner && !m.off);
@@ -1766,7 +1761,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   const [lx, ly] = iso(0, 0, H);
   const flags = [r.paused ? "暫停中" : "", r.gate && r.gate !== "off" ? `判官${GATE[r.gate] || r.gate}` : ""].filter(Boolean).join("・");
   const label = el("text", { x: lx, y: ly - 26, class: "room-label", "text-anchor": "middle", text: `${r.name}` });
-  grabbable(label, grab, tapRoom);
+  label.addEventListener("pointerdown", grab);
   g.append(label);
   g.append(el("text", { x: lx, y: ly - 11, class: "room-sub", "text-anchor": "middle",
     text: `${r.room_id}・${OWNER()} ${r.owner_name}${flags ? "・" + flags : ""}`, fill: r.paused ? "var(--warn)" : null }));
@@ -1824,7 +1819,7 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
     b.addEventListener("pointerdown", e => { e.stopPropagation(); accPanel(m); });
     dot.append(b);
   }
-  grabbable(dot, e => startDotDrag(e, m, room), (x, y) => dotMenu(m, room, x, y));
+  dot.addEventListener("pointerdown", e => startDotDrag(e, m, room));
   g.append(dot);
 }
 // 全域職位的專屬管道不畫在地圖上；點職位鈕（進入跟它講話的模式）時浮出一間虛線框的房，顏色跟那顆鈕一樣，
@@ -1993,10 +1988,7 @@ function floatSpot(near, size = 1) {
 function dragFloat(e, box, kind) {
   e.preventDefault(); e.stopPropagation();
   const sx = e.clientX, sy = e.clientY, x0 = S.floatAt.x, y0 = S.floatAt.y;
-  if (!box.isConnected) box = $("deskFloat");          // 按住的時候重畫過
-  if (!box) return;
   S.dragging = true;
-  if (inHand(e)) box.classList.add("held");
   const move = ev => {
     if (ev.pointerId !== e.pointerId) return;
     S.floatAt.x = Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80));
@@ -2007,7 +1999,7 @@ function dragFloat(e, box, kind) {
   const up = ev => {
     if (ev.pointerId !== e.pointerId) return;
     removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
-    S.dragging = false; box.classList.remove("held");
+    S.dragging = false;
     const moved = S.floatAt.x !== x0 || S.floatAt.y !== y0;
     if (S.dirty) render();
     if (!S.floatAt || !moved) return;
@@ -2067,8 +2059,8 @@ function drawOutside() {
     if (gl) {
       const me = agentBy(gl.sid) || { session: gl.sid, name: nameOf(gl.sid) };
       chip.dataset.drag = "1";
-      grabbable(chip, e => e.button === 0 && startDotDrag(e, { ...me, name: nameOf(gl.sid) }, S.ov.rooms.find(r => r.room_id === me.room_id) || null,
-        { home: "#top", tap: () => {}, dragged: () => { S.draggedRole = key; } }), null, "拖到別房移動，空白處出房，放回上面就取消");
+      holdToDrag(chip, e => e.button === 0 && startDotDrag(e, { ...me, name: nameOf(gl.sid) }, S.ov.rooms.find(r => r.room_id === me.room_id) || null,
+        { home: "#top", tap: () => {}, dragged: () => { S.draggedRole = key; } }), "拖到別房移動，空白處出房，放回上面就取消");
     }
     box.append(chip);
     // 泡泡放在職位鈕底下；點開這顆鈕時那裡是職位選單那排按鈕，泡泡改放到按鈕底下，不壓在一起
@@ -2099,7 +2091,7 @@ function drawOutside() {
     const [state, color] = stateOf({ ...a, members: [] });
     const chip = el("span", { class: "lchip", "data-session": a.session, title: `${a.name}・${who(a)}・${state}・拖進房間` },
       el("i", { style: `background:${color}` }), document.createTextNode(full ? a.name : shortName(a.name)), accBadge(a));
-    grabbable(chip, e => startDotDrag(e, a, null), (x, y) => dotMenu(a, null, x, y), "拖到房間上放開就進房");
+    chip.addEventListener("pointerdown", e => startDotDrag(e, a, null));
     lz.append(chip);
   }
   if (!mobileLayout()) wrapChips();
@@ -2613,8 +2605,7 @@ function tidyPanel() {
         const r = row(a, canOpen(a) ? openBtn(a) : null,
           btn("叫回來", () => call(api("POST", "/api/off", { session: a.session, on: 0 }), `${a.name} 回到線上`)),
           btn("收起來", () => call(api("POST", "/api/shelve", { session: a.session, shelved: 1 }), `${a.name} 收起來了`)));
-        grabbable(r.querySelector(".who"), e => { closeTop(); startDotDrag(e, a, null); },
-          (x, y) => { closeTop(); dotMenu(a, null, x, y); }, "拖到房間上放開就進房");
+        r.querySelector(".who").addEventListener("pointerdown", e => { closeTop(); startDotDrag(e, a, null); });
         return r;
       });
     }
@@ -3797,27 +3788,24 @@ async function offerCleanup(only, manual = false) {
 async function act(promise, ok) { try { await promise; toast(ok); } catch (e) { toast(e.message); } refresh(); }
 
 // ── 拖拉：搬房間、換房、換負責人 ───────────────────
-// 手指的拖拉全部走同一道長按：按住 ms 沒離開 slop 才拿起來；先滑動就當成滑動，短按就是點一下。滑鼠照舊按下就能拖。
-// 拿起來之後也要移動超過 slop 才算拖，手指微抖或原地放開不會變成搬走。數字的理由見 docs/mobile-app.md「手指拖拉」。
+// 職位鈕要一直點，手指要長按才拖得走：按住 ms 沒離開 slop 才拿起來，先滑動就不算；拿起來之後也要移動超過 slop 才算拖。
+// 只給職位鈕用：人、房間、工具球、看板卡片照各自原本的拖法。滑鼠照舊按下就能拖。數字的理由見 docs/mobile-app.md「手指拖拉」。
 const HOLD = { ms: 600, slop: 12 };
-let handId = null;                                     // 正拿著東西的那根手指（pointerId）
+let handId = null;                                     // 正拿著職位鈕的那根手指（pointerId）
 const inHand = e => handId !== null && handId === e.pointerId;
 function pickUp(id, hint) {                            // 長按成功：畫面提示，設定有開才震動
   handId = id;
   if (store.get("holdBuzz", false)) navigator.vibrate?.(30);
-  if (hint) toast(hint);
+  toast(hint);
   const drop = ev => {
     if (ev.pointerId !== id) return;
     removeEventListener("pointerup", drop, true); removeEventListener("pointercancel", drop, true);
     handId = null;
-    if (hint && $("toast").textContent === hint) $("toast").style.display = "none";
+    if ($("toast").textContent === hint) $("toast").style.display = "none";
   };
   addEventListener("pointerup", drop, true); addEventListener("pointercancel", drop, true);
 }
-// 可以拖的東西一律用這個登記。data-grab 同時讓下拉重新載入認得：從這上面往下拉是拖，不是重新載入。
-// start(e)：開始拖；tap(x, y)：手指點一下；slide()：還沒拿起來就滑走了
-function grabbable(node, start, tap, hint, slide) {
-  node.dataset.grab = "1";
+function holdToDrag(node, start, hint) {
   node.addEventListener("pointerdown", e => {
     if (e.pointerType !== "touch") return start(e);
     e.preventDefault(); e.stopPropagation();
@@ -3825,14 +3813,13 @@ function grabbable(node, start, tap, hint, slide) {
     const stop = () => {
       clearTimeout(timer);
       removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
-      removeEventListener("pointerdown", second, true);
+      removeEventListener("pointerdown", stop, true);
     };
-    const move = ev => { if (ev.pointerId === id && Math.hypot(ev.clientX - sx, ev.clientY - sy) > HOLD.slop) { stop(); slide?.(); } };
-    const end = ev => { if (ev.pointerId !== id) return; stop(); if (ev.type === "pointerup") tap?.(ev.clientX, ev.clientY); };
-    const second = () => stop();                       // 第二指落下：是縮放，不是長按
+    const move = ev => { if (ev.pointerId === id && Math.hypot(ev.clientX - sx, ev.clientY - sy) > HOLD.slop) stop(); };
+    const end = ev => { if (ev.pointerId === id) stop(); };
     const timer = setTimeout(() => { stop(); pickUp(id, hint); start(e); }, HOLD.ms);
     addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
-    addEventListener("pointerdown", second, true);
+    addEventListener("pointerdown", stop, true);       // 第二指落下：是縮放，不是長按
   });
   // 拿起來之後瀏覽器不能再把這根手指當成捲動，不然橫著拖會被搶走
   node.addEventListener("touchmove", e => { if (handId !== null && e.cancelable) e.preventDefault(); }, { passive: false });
@@ -3914,7 +3901,6 @@ function startRoomDrag(e, r) {
   const addKey = e.shiftKey || e.ctrlKey || e.metaKey;                  // Ctrl（或 Shift）點：加選／取消
   if (addKey && !had) toggleMulti(r.room_id);                           // 點到沒選的：先加進來，可以直接拖整組
   const sx = e.clientX, sy = e.clientY, shift = addKey; let moved = false, dx = 0, dy = 0, frame = 0;
-  const far = inHand(e) ? HOLD.slop : 4;
   const list = rooms();
   const ids = S.multi.has(r.room_id) ? [...S.multi] : [r.room_id];
   const group = ids.map(id => list.find(x => x.room_id === id)).filter(Boolean).map(x => {
@@ -3949,7 +3935,7 @@ function startRoomDrag(e, r) {
     }
   };
   const move = ev => { aim(ev);
-    if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) moved = true;
+    if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 4) moved = true;
     if (moved && !frame) frame = requestAnimationFrame(paint); };        // 一格畫面只更新一次
   const stop = () => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
@@ -3976,9 +3962,10 @@ function startRoomDrag(e, r) {
 // opts.home：從哪一塊拿起來的，放回那一塊就是沒事
 function startDotDrag(e, m, room, opts = {}) {
   e.preventDefault(); e.stopPropagation();
-  const sx = e.clientX, sy = e.clientY, held = inHand(e), far = held ? HOLD.slop : 5; let ghost = null, moved = false;
+  const sx = e.clientX, sy = e.clientY, held = inHand(e); let ghost = null, moved = false;
   getSelection().removeAllRanges();                 // 之前留著的反白不清掉，按在上面會變成瀏覽器拖那段字
   document.body.classList.add("dotdrag");
+  const far = (dx, dy) => held ? Math.hypot(dx, dy) > HOLD.slop : Math.abs(dx) + Math.abs(dy) > 5;
   const follow = ev => { ghost.style.left = ev.clientX + 10 + "px"; ghost.style.top = ev.clientY + 10 + "px"; };
   const show = ev => {
     ghost = el("div", { id: "memberDrag", class: held ? "held" : null, text: m.name });
@@ -3988,7 +3975,7 @@ function startDotDrag(e, m, room, opts = {}) {
   if (held) show(e);                                // 長按成功馬上看得到，不等手指移動
   const move = ev => {
     ev.preventDefault();
-    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) { moved = true; if (!ghost) show(ev); }
+    if (!moved && far(ev.clientX - sx, ev.clientY - sy)) { moved = true; if (!ghost) show(ev); }
     if (ghost) follow(ev);
   };
   const stop = () => {
@@ -4862,28 +4849,25 @@ function boardView(host) {
     const d = drag; drag = null;
     clearTimeout(d.timer); clearAim(d);
     d.moving.forEach((m, i) => {
-      m.classList.remove("dragging", "lifted", "held");
+      m.classList.remove("dragging", "lifted");
       m.style.left = d.starts[i][0] + "px"; m.style.top = d.starts[i][1] + "px";
     });
   }
   function grab(n, c, from, st) {
-    const turn = () => { if (st && n.classList.contains("behind")) flip(st, c); };      // 點露出的邊：翻到前面看
-    // 分欄時手機只從標題拖，其他地方保留捲動；畫布上手指還沒拿起卡就滑走，改成平移畫布
-    const handle = mobileLayout() && mode() === "cols" ? n.querySelector(".ptitle") : n;
-    grabbable(handle, e => {
-      if (e.button !== 0 || !n.isConnected) return;                                     // 按住的時候看板重畫過就算了
+    n.addEventListener("pointerdown", e => {
+      if (mobileLayout() && mode() === "cols" && !e.target.closest(".ptitle")) return;  // 只從標題拖，其他地方保留捲動
+      if (e.button !== 0) return;
       e.preventDefault();
       const cols = mode() === "cols";
       const moving = !st ? [n] : c === st.root ? st.els : [n];
       drag = { n, c, st, sx: e.clientX, sy: e.clientY, x: n.offsetLeft, y: n.offsetTop, moved: false, cols, moving,
-               starts: moving.map(m => [m.offsetLeft, m.offsetTop]), aim: null, armed: null, far: inHand(e) ? HOLD.slop : 4 };
-      if (inHand(e)) n.classList.add("dragging", "held");
+               starts: moving.map(m => [m.offsetLeft, m.offsetTop]), aim: null, armed: null };
       n.setPointerCapture(e.pointerId);
-    }, turn, null, () => { if (mode() === "canvas") rebaseTouch(); });
+    });
     n.addEventListener("pointermove", e => {
       if (!drag || drag.n !== n) return;
       const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
-      if (!drag.moved && Math.hypot(dx, dy) < drag.far) return;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
       if (!drag.moved) { drag.moved = true; n.classList.add("dragging"); drag.moving.forEach(m => m !== n && m.classList.add("lifted")); }
       if (drag.cols) {
         n.style.transform = `translate(${dx}px, ${dy}px)`;
@@ -4900,12 +4884,12 @@ function boardView(host) {
       if (!drag || drag.n !== n) return;
       if (e.type === "pointercancel" && !drag.cols) return cancelDrag();
       const d = drag; drag = null;
-      n.classList.remove("dragging", "held");
+      n.classList.remove("dragging");
       d.moving.forEach(m => m.classList.remove("lifted"));
       clearTimeout(d.timer);
       const armed = d.armed;
       clearAim(d);
-      if (!d.moved) return turn();
+      if (!d.moved) { if (d.st && n.classList.contains("behind")) flip(d.st, c); return; }      // 點露出的邊：翻到前面看
       if (!d.cols && armed && dropTarget(d, e.clientX, e.clientY) === armed) return setCard(c.id, { after: armed.dataset.card });
       if (!d.cols && d.st && c !== d.st.root) { toast(`${c.id} 還接在 ${c.after} 後面：要拆開按卡上的「拆開」；要改接別張，拖到那張上停一下再放開`); return draw(); }
       if (d.cols) {
@@ -5311,7 +5295,7 @@ function openSettings() {
   const buzz = ["關", "開"].map((text, i) => el("button", { text, "data-buzz": i ? "on" : "off", "aria-pressed": String(store.get("holdBuzz", false) === !!i),
     on: { click: () => { store.set("holdBuzz", !!i); buzz.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i))); if (i) navigator.vibrate?.(30); } } }));
   box.append(el("div", { class: "line" },
-    el("span", {}, document.createTextNode("長按拿起時震動"), el("small", { text: "關著時只看畫面上放大浮起的樣子。只存在這台裝置，iPhone 不支援" })), ...buzz));
+    el("span", {}, document.createTextNode("長按職位鈕拿起時震動"), el("small", { text: "關著時只看畫面上放大浮起的樣子。只存在這台裝置，iPhone 不支援" })), ...buzz));
   // 這台記著的使用者鑰匙：複製出來貼到另一個 App（例如安卓 App 第一次登入），不必回電腦拿
   if (!apk && store.get("key", "")) {
     const copyKey = el("button", { text: "複製", "data-copykey": 1, on: { click: async () => {
@@ -5456,21 +5440,20 @@ function toolBall(t, x, y) {
     el("div", { class: "orb", style: `background:${TOOL_COLOR[t.category] || "#9aa"}` }, document.createTextNode([...t.name][0] || "?"),
       up === undefined ? null : el("i", { style: `background:${up ? "#56d364" : "#6b7280"}` })),
     el("div", { class: "nm", text: t.name }));
-  grabbable(b, e => startToolDrag(e, t, b), (x, y) => toolMenu(t, x, y, b), "拖到房間上放開就接上");
-  if (mobileLayout()) b.addEventListener("touchend", preventMenuClick, { passive: false });
+  b.addEventListener("pointerdown", e => startToolDrag(e, t, b));
+  if (mobileLayout()) {
+    b.addEventListener("contextmenu", e => e.preventDefault());
+    b.addEventListener("touchend", preventMenuClick, { passive: false });
+  }
   return b;
 }
 function startToolDrag(e, t, ball) {
   e.preventDefault();
-  const held = inHand(e), far = held ? HOLD.slop : 5;
-  if (!ball.isConnected) ball = document.querySelector(`#tooldock [data-tool="${t.id}"]`);       // 按住的時候重畫過
-  if (!ball) return;
-  if (held) { ball.classList.add("held"); S.dragging = true; }
   const r0 = ball.getBoundingClientRect();
   const sx = e.clientX, sy = e.clientY, ox = r0.left, oy = r0.top;
   let moved = false;
   const move = ev => {
-    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) > far) {
+    if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 5) {
       moved = true;
       if (ball.closest(".tool-col")) $("tooldock").append(ball);     // 從捲動欄拿出來，變成跟著滑鼠的浮動小球
     }
@@ -5482,8 +5465,8 @@ function startToolDrag(e, t, ball) {
   const cancel = () => { stop(); S.dragging = false; drawTools(); };
   const up = async ev => {
     stop();
-    S.dragging = false; ball.classList.remove("held");
     if (!moved) return toolMenu(t, ev.clientX, ev.clientY, ball);
+    S.dragging = false;
     ball.style.visibility = "hidden";
     const rid = await toolDropRoom(ev.clientX, ev.clientY);
     ball.style.visibility = "";
@@ -6244,8 +6227,8 @@ const TOUR_TOPICS = [
       text: "<p>安卓 App 開著「常駐連線」時，電腦上複製的文字幾秒內就在手機的剪貼簿。密碼管理程式標成機密的不送。</p><p>手機往電腦：複製後按狀態通知上的「傳到電腦」，或在別的 App 選「分享」→「傳到電腦」。「設定」裡電腦和手機各有一個開關。</p>" },
     { title: "把鑰匙帶到另一個 App",
       text: "在已經登入的手機瀏覽器按「設定」→「這台的鑰匙」→「複製」，貼到另一個 App（例如安卓 App 第一次登入）。鑰匙不會顯示出來。" },
-    { title: "手指拖拉要先長按",
-      text: "<p>用手指拖人、職位鈕、房間、工具球、看板卡片，要按住 0.6 秒拿起來再拖；直接滑是捲動或平移。滑鼠照舊按下就能拖。</p><p>想在拿起時震動，到「設定」開「長按拿起時震動」：預設關，只存在這台裝置，iPhone 不支援。</p>" },
+    { title: "手指拖職位鈕要先長按",
+      text: "<p>用手指拖頂列的職位鈕，要按住 0.6 秒，看到名字放大浮起再拖；短按是點一下，滑過不會帶走他，放回頂列就取消。滑鼠照舊按下就能拖。</p><p>想在拿起時震動，到「設定」開「長按職位鈕拿起時震動」：預設關，只存在這台裝置，iPhone 不支援。</p>" },
     { title: "手機地圖的點空白",
       text: "有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。" },
   ] },
@@ -6489,8 +6472,8 @@ async function pushHash(endpoint) {
 function reloadPage() { location.reload(); }
 // 下拉重新載入：只有手勢從頁面最上面開始才算（頂列、或已經在最頂的清單／抽屜）。
 // 對話視窗、地圖、看圖、面板和任何自己會捲動或拖曳的地方都不算，所以不會跟它們本來的拖曳打架。
-// 頂列裡的人和職位鈕也能拖（data-grab，見 grabbable）：從它們往下拉是拖出來，不是重新載入。
-const PULL = { need: 90, max: 130, zone: "#top, #mobileRooms, #quota", skip: ".win, .layer, #stage, #toolpane, #bar, #roombar, #suggest, [data-grab], input, textarea, select" };
+// 頂列裡的人和有人當的職位鈕也能拖：從它們往下拉是拖出來，不是重新載入。
+const PULL = { need: 90, max: 130, zone: "#top, #mobileRooms, #quota", skip: ".win, .layer, #stage, #toolpane, #bar, #roombar, #suggest, .lchip, .gchip[data-drag], input, textarea, select" };
 const pull = { id: null, x: 0, y: 0, dy: 0, on: false };
 function pullAllowed(t) {
   if (!mobileLayout() || S.layers.length || typingOpen() || !(t instanceof Element)) return false;

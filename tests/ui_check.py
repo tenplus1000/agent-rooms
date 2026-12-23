@@ -265,16 +265,17 @@ def check(name, ok):
     print("✓" if ok else "✗", name)
 
 
-HOLD_S = .75                 # 長按要按多久才拿得起來（網頁的門檻是 HOLD.ms），留一點餘裕
+HOLD_S = .75                 # 頂列職位鈕要按多久才拿得起來（網頁的門檻是 HOLD.ms，0.6 秒），留一點餘裕
+MAP_HOLD_S = .52             # 地圖上的人、房間、空白處：門檻 0.45 秒，故意不到 0.6 秒，確認沒有跟著職位鈕變久
 
 
-def gesture(*fingers, hold=0):
-    """每根手指給 (起點 x, y, 位移 dx, dy)，用同一批觸點移動，涵蓋瀏覽器原生手勢搶走 pointer 的情形。hold：按下後先停幾秒（長按才拿得起來的東西）。"""
+def gesture(*fingers):
+    """每根手指給 (起點 x, y, 位移 dx, dy)，用同一批觸點移動，涵蓋瀏覽器原生手勢搶走 pointer 的情形。"""
     for step in range(9):
         points = [dict(id=i, x=x + dx * step / 8, y=y + dy * step / 8)
                   for i, (x, y, dx, dy) in enumerate(fingers)]
         ws.cdp("Input.dispatchTouchEvent", type="touchMove" if step else "touchStart", touchPoints=points)
-        time.sleep(0.025 if step else max(0.025, hold))
+        time.sleep(0.025)
     ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
 
 
@@ -475,9 +476,9 @@ def check_canvas(mobile):
             }});
         }})()""")
 
-    def move(x, y, dx, dy, hold=0):
+    def move(x, y, dx, dy):
         if mobile:
-            gesture((x, y, dx, dy), hold=hold)
+            gesture((x, y, dx, dy))
         else:
             drag((x, y), (x + dx, y + dy))
 
@@ -525,7 +526,7 @@ def check_canvas(mobile):
     # 先往右下拖空白，再把第一張拖過原點。
     x, y = js("(() => { const b = document.querySelector('.plan-stage').getBoundingClientRect(); return [b.left+8,b.top+8]; })()")
     move(x, y, 92, 96)
-    move(*center(f'[data-card="{top}"] .ptitle'), -80, -80, hold=HOLD_S)
+    move(*center(f'[data-card="{top}"] .ptitle'), -80, -80)
     saved = positions()[top]
     ws.cdp("Page.reload"); until("typeof S !== 'undefined' && !!S.ov")
     open_board()
@@ -2495,7 +2496,7 @@ def check_role_dm(mobile):
 
 
 def check_hold_drag(mobile):
-    """拖拉的三件事：從人和職位鈕往下拉不是重新載入；放下的地方沒改變所在房就什麼都不做；手指要長按才拿得起來。"""
+    """拖拉的三件事：從人和職位鈕往下拉不是重新載入；放下的地方沒改變所在房就什麼都不做；職位鈕要長按才拿得起來，沒進房的人直接拖。"""
     device = "手機" if mobile else "電腦"
     call("POST", "/api/register", session="hold-a", name="試拖", kind="claude")
     call("POST", "/api/off", session="hold-a", on=0)
@@ -2541,7 +2542,7 @@ def check_hold_drag(mobile):
 
     n = moves()
     js("__sent.length = __said.length = 0")
-    seen = carry(center(chip), blank, peek="[!!$('memberDrag'), $('pullhint').classList.contains('on')]")
+    seen = carry(center(chip), blank, hold=.03, peek="[!!$('memberDrag'), $('pullhint').classList.contains('on')]")
     check(device + "：房外的人拖到房外空白處，有拿起來", seen and seen[0])
     check(device + "：房外放房外不送移房、不說離開房間、核心沒有新紀錄",
           "/api/move" not in js("__sent") and not left() and moves() == n and room_of("hold-a") is None)
@@ -2589,10 +2590,15 @@ def check_hold_drag(mobile):
         js("store.set('holdBuzz', false)")
         call("POST", "/api/move", session="m", room_id=home or ""); sync()
         # 拿起來之後先橫著拖：瀏覽器不能把它當成那一排的左右捲動
+        roof = f'#svg [data-room="{goal}"] [data-roof]'
+        call("POST", "/api/move", session="m", room_id=""); sync()
+        x, y = center(role)
+        carry((x, y), (x + (60 if x < 200 else -60), y), center(roof))
+        check("手機：拿起職位鈕先橫著拖再進房，進得去", room_of("m") == goal)
+        call("POST", "/api/move", session="m", room_id=home or ""); sync()
         js(f"document.querySelector('{chip}').scrollIntoView({{inline: 'center', block: 'nearest'}})"); settle()
-        x, y = center(chip)
-        carry((x, y), (x + (60 if x < 200 else -60), y), center(f'#svg [data-room="{goal}"] [data-roof]'))
-        check("手機：拿起來先橫著拖再進房，進得去", room_of("hold-a") == goal)
+        carry(center(chip), center(roof), hold=.03)
+        check("手機：沒進房的人不用長按，直接往下拖就進房", room_of("hold-a") == goal)
         # 拉起來的多指手勢仍是縮放：第二指落下就不算長按
         a, b = center(role), blank
         ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(id=0, x=a[0], y=a[1])]); time.sleep(.1)
@@ -2675,7 +2681,7 @@ def check_desk(mobile):
             ws.cdp("Input.dispatchTouchEvent", type="touchMove" if i else "touchStart", touchPoints=[dict(x=px, y=py)])
         else:
             mouse("mouseMoved" if i else "mousePressed", px, py)
-        time.sleep(.03 if i or not mobile else HOLD_S)
+        time.sleep(.03)
     check(device + "：放手前確實拖到房間上", js("""(() => {
         const f = $('deskFloat').getBoundingClientRect(), r = document.querySelector('#svg [data-room]').getBoundingClientRect();
         return S.dragging && f.left < r.right && f.right > r.left && f.top < r.bottom && f.bottom > r.top;
@@ -4150,7 +4156,7 @@ try:
                        ("view", ("點空白處取消選取",)), ("member", ("等這一輪做完再收",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
                        ("settings", ("送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷")),
-                       ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "長按拿起時震動"))):
+                       ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "長按職位鈕拿起時震動"))):
         text = topic_text(tid)
         check(f"電腦「？」{tid}：寫到 " + "、".join(words), all(w in text for w in words))
     open_topic("settings")
@@ -4399,12 +4405,12 @@ try:
     check("手機：單指從房間平移地圖", abs(js("S.view.x") - view["x"] - 32) < 2 and abs(js("S.view.y") - view["y"] + 40) < 2)
     tap("#fit"); tap("#fit")
     check("手機：平移縮放後再切回會重新置中", js(centered))
-    def hold_touch(start, end, photo=None, cancel=False):
+    def hold_touch(start, end, photo=None, cancel=False, hold=MAP_HOLD_S):
         x, y = start
         def finger(kind, x, y):
             ws.cdp("Input.dispatchTouchEvent", type=kind, touchPoints=[dict(x=x, y=y)])
         finger("touchStart", x, y)
-        time.sleep(HOLD_S)
+        time.sleep(hold)
         for i in range(1, 9):
             finger("touchMove", x+(end[0]-x)*i/8, y+(end[1]-y)*i/8)
             time.sleep(.03)
@@ -4491,14 +4497,14 @@ try:
     x, y = center(roof_src)
     hold_touch((x, y), (x + 28, y), cancel=True)
     check("手機：取消拖曳不寫入", not js("S.dragging") and call("GET", f"/api/rooms/{src}")["pos"] == [-1000, 0])
-    x, y = center(roof_src)
+    x, y = center(f'#svg [data-room="{src}"] .room-label')
     hold_touch((x, y), (x-48, y+20), "手機長按拖房中")
     sync()
     saved = call("GET", f"/api/rooms/{src}")["pos"]
-    check("手機：長按搬房儲存位置", abs(saved[0] + 1060) < .01 and abs(saved[1] - 25) < .01)
+    check("手機：長按房間標題不到 0.6 秒就能搬房，儲存位置", abs(saved[0] + 1060) < .01 and abs(saved[1] - 25) < .01)
     hold_touch(center(dot), center(roof_dst), "手機長按拖成員中")
     sync()
-    check("手機：長按成員進別房", any(m["session"] == "phone-test" for m in call("GET", f"/api/rooms/{dst}")["members"]))
+    check("手機：長按成員不到 0.6 秒就能拖進別房", any(m["session"] == "phone-test" for m in call("GET", f"/api/rooms/{dst}")["members"]))
     hold_touch(center(dot), center(f'#svg [data-seat="{src}"]'))
     sync()
     check("手機：拖到主持位上任", call("GET", f"/api/rooms/{src}")["owner"] == "phone-test")
@@ -4513,9 +4519,9 @@ try:
     tap(ball)
     check("手機：工具球選單含開窗、分頁、編輯、刪除與接房", has_actions(".pop", "開窄窗", "開成分頁", "改", "刪", "接到房間"))
     key("Escape"); settle()
-    hold_touch(center(ball), center(roof_dst))
+    hold_touch(center(ball), center(roof_dst), hold=.03)
     sync()
-    check("手機：工具球拖進房間", dst in next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])["rooms"])
+    check("手機：工具球直接拖進房間", dst in next(t for t in call("GET", "/api/tools") if t["id"] == kit["id"])["rooms"])
     back()
     check("手機：返回收起工具欄", not visible("#tooldock .tool-ball"))
     if visible(f'.bubble[data-bubble="{dst}"] .x'):
@@ -4605,7 +4611,7 @@ try:
     help_text = js("$('mobileRooms').textContent")
     for words in (("取消選取", "先列這間房的人"), ("小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "成員自己的視窗", "背景成員和遠端成員"),
                   ("「手機」或「電腦」", "原話查到", "原本的檔名", "超過三條"), ("傳到手機", "傳到電腦", "這台的鑰匙"),
-                  ("常駐連線", "跳出式（緊急）", "保持喚醒", "@ 別人"), ("等這一輪做完再收", "獨立副本"), ("語言 Language", "成員上下文", "重新載入", "有新版本", "連線中斷", "長按拿起時震動"),
+                  ("常駐連線", "跳出式（緊急）", "保持喚醒", "@ 別人"), ("等這一輪做完再收", "獨立副本"), ("語言 Language", "成員上下文", "重新載入", "有新版本", "連線中斷", "長按職位鈕拿起時震動"),
                   ("按住 0.6 秒",)):
         check("手機「？」寫到 " + "、".join(words), all(w in help_text for w in words))
     shot("手機說明")
@@ -4785,7 +4791,7 @@ try:
     tap("[data-todolayer=board]")
     check("手機：看板直排可捲動", visible(".plan-cols .plan-card") and js("document.querySelector('.plan-stage').scrollWidth <= innerWidth"))
     check("手機：分欄標題可拖，卡片可收合、改房和開始做", js("""
-        getComputedStyle(document.querySelector('.plan-cols .ptitle')).touchAction === 'pan-y' &&
+        getComputedStyle(document.querySelector('.plan-cols .ptitle')).touchAction === 'none' &&
         ['[data-cardfold]', '[data-cardrooms]', '[data-cardstart]'].every(q=>document.querySelector(q))"""))
     shot("手機看板")
     check("手機：分欄可切畫布", visible("[data-boardmode]"))
@@ -4810,12 +4816,8 @@ try:
         if pick:
             cid, x0, y0 = pick
             at = center(f'[data-card="{cid}"] .ptitle')
-            gesture((*at, 24, 32))
-            check("手機：在卡片上直接滑是平移畫布，卡不動", not card_of(cid).get("pos") == {"x": x0 + 24, "y": y0 + 32}
-                  and js(f"""[document.querySelector('[data-card="{cid}"]').offsetLeft, document.querySelector('[data-card="{cid}"]').offsetTop]""") == [x0, y0])
-            at = center(f'[data-card="{cid}"] .ptitle')
-            hold_touch(at, (at[0] + 24, at[1] + 32), "手機長按拖卡中")
-        check("手機：拖卡並儲存位置", pick and card_of(cid).get("pos") == {"x": x0 + 24, "y": y0 + 32})
+            hold_touch(at, (at[0] + 24, at[1] + 32), "手機拖卡中", hold=.03)
+        check("手機：直接拖卡並儲存位置", pick and card_of(cid).get("pos") == {"x": x0 + 24, "y": y0 + 32})
         check("手機：分類選單緊貼按鈕且在畫面內", tap_dropdown("[data-boardgroup]", "[data-groupmenu]"))
         tap("[data-pickgroup=status]")
         check("手機：看板可回分欄", visible(".plan-cols .plan-card"))
