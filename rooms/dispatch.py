@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import i18n, paths, perms, procs
+from rooms import i18n, paths, perms, procs, worktree
 from rooms.i18n import tr
 from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
@@ -436,11 +436,12 @@ def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
     if is_dm(events):
         return render_dm(events)
-    from rooms.cli import CODEX_RULES as RULES, codex_global_rules, line_for, maintainer_line, room_names, scope_line, tools_text
+    from rooms.cli import CODEX_RULES as RULES, codex_global_rules, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
     rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
+                         commit_line=commit_line(session, codex=True),
                          maintainer_line=maintainer_line(overview), scope_line=scope_line(overview, session, room, codex=True))
     g = (overview.get("globals") or {}).get(session)
     if g:
@@ -513,6 +514,16 @@ class Worker(threading.Thread):
                  notify=list(notify), rooms=list(rooms))
         except Exception as error:
             log(tr("記錄失敗"), error)
+
+    def copy_ready(self, events):
+        """開在獨立副本的成員：副本合回去清掉後又被叫醒，先在原本的位置重開一份。開不回來就講原因、訊息留著，回 False。"""
+        try:
+            worktree.ready(self.session)
+            return True
+        except (RuntimeError, OSError) as error:
+            self.fail("no_copy", tr("它的獨立副本開不回來，訊息留著：{0}", error), events)
+            time.sleep(BACKOFF["unavailable"])
+            return False
 
     def fail(self, action, detail, events):
         """送不到：亮燈，並在房裡告訴找他的人。同一批只通知一次，之後重試只記紀錄。"""
@@ -652,6 +663,8 @@ class Worker(threading.Thread):
         else:
             self.fail("unavailable", tr("對話狀態是 {0}（可能是額度用完），訊息留著，之後會再試", status), events)
             time.sleep(BACKOFF["unavailable"])
+            return
+        if not self.copy_ready(events):
             return
         room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
         text = render(room, self.session, events)
@@ -1074,6 +1087,10 @@ REOPEN_PROMPT = "你的視窗關掉了，房間有人找你；新訊息附在下
 def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
     """開一個新視窗接回這個 Claude 對話。成功回 None，不行就回原因。
     prompt=None：只接回對話、不送任何話（使用者在房間頁面按「開視窗」，要自己接著打）。"""
+    try:
+        worktree.ready(session)
+    except (RuntimeError, OSError) as error:
+        return str(error)
     if prompt == REOPEN_PROMPT:
         prompt = tr(REOPEN_MARK) + tr(REOPEN_PROMPT)
     state = os.path.expanduser("~/.local/state/agent-rooms")
@@ -1195,6 +1212,10 @@ def codex_target(thread_id):
 def open_codex(thread_id, name, home, cwd):
     """開新視窗接手 Codex 對話：不帶 -c 這類參數，`codex resume` 會接上那個帳號的背景服務，
     跟房間送訊息用的是同一個對話，不會兩邊各寫各的（帶了參數的視窗會自己獨立跑）。"""
+    try:
+        worktree.ready(thread_id)
+    except (RuntimeError, OSError) as error:
+        return str(error)
     state = os.path.expanduser("~/.local/state/agent-rooms")
     os.makedirs(state, exist_ok=True)
     script = os.path.join(state, f"reopen-{thread_id}.sh")
@@ -1540,6 +1561,8 @@ class HeadlessClaudeWorker(Worker):
     def turn(self, room_id, events, prompt=None):
         """prompt：不送這批訊息，改送這段（房間拒收代貼時補的那一輪）。"""
         member = claude_member(self.session)
+        if not self.copy_ready(events):
+            return
         if prompt is None:
             room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
             text = render_claude(room, self.session, events)
@@ -1825,13 +1848,13 @@ def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
     if is_dm(events):
         return render_dm(events)
-    from rooms.cli import RULES, line_for, maintainer_line, room_names, scope_line, tools_text
+    from rooms.cli import RULES, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
     overview = call("GET", "/api/overview")
     rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
                          room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview),
-                         scope_line=scope_line(overview, session, room))
+                         commit_line=commit_line(session), scope_line=scope_line(overview, session, room))
     tools = tools_text(overview, [room["room_id"]])
     projects = room_projects(room["room_id"], session)
     names = room_names(overview, room)
@@ -2012,6 +2035,45 @@ def context_loop():
         except Exception as error:
             log("context", tr("量上下文時出錯"), error)
         time.sleep(120)
+
+
+def worktree_scan():
+    """開在獨立副本的成員被收了（下線，或移出所有房間），副本還有沒合的東西：請核心提醒他房間的負責人。
+    每收一次只提醒一次（記在副本的紀錄裡）；從畫面、指令、它自己收的都看得到，所以放在這裡，不放在各個入口。"""
+    recs = worktree.active()
+    if not recs:
+        return
+    agents = {a["session"]: a for a in call("GET", "/api/overview")["agents"]}
+    for rec in recs:
+        a = agents.get(rec["session"])
+        if not a:
+            continue
+        if a.get("room_id") and a["room_id"] != rec.get("room_id"):
+            rec = worktree.update(rec["session"], room_id=a["room_id"]) or rec     # 換了房：之後要提醒的是現在這間的負責人
+        key = worktree.taken_key(a)
+        if not key and rec.get("told"):
+            worktree.update(rec["session"], told="")    # 叫回來了：下次再被收要重新提醒
+        if not key or rec.get("told") == key or not rec.get("room_id") or in_turn(rec["session"]):
+            continue
+        try:
+            left = worktree.pending(rec)
+            if left["commits"] or left["files"]:
+                call("POST", "/api/worktree_alert", session=rec["session"], room_id=rec["room_id"], folder=rec["path"],
+                     branch=rec["branch"], **left)
+                log(rec["session"], tr("被收了但獨立副本還有沒合的東西，提醒負責人"), rec["path"])
+        except (RuntimeError, OSError) as error:
+            log(rec["session"], tr("看獨立副本時出錯"), error)
+            continue
+        worktree.update(rec["session"], told=key)
+
+
+def worktree_loop():
+    while True:
+        try:
+            worktree_scan()
+        except Exception as error:
+            log("worktree", tr("看獨立副本時出錯"), error)
+        time.sleep(60)
 
 
 SPAWN_EVERY = 5      # 幾秒看一次有沒有准了、等代開的開成員申請
@@ -2297,6 +2359,7 @@ def main():
     threading.Thread(target=hint_loop, daemon=True).start()
     threading.Thread(target=context_loop, daemon=True).start()
     threading.Thread(target=spawn_loop, daemon=True).start()
+    threading.Thread(target=worktree_loop, daemon=True).start()
     from rooms import fire, slack
     slack_members = slack.members()
     fire_members = fire.members()

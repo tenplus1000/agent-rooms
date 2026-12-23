@@ -2961,6 +2961,26 @@ class Core:
             self._commit()
             return event
 
+    def worktree_alert(self, actor, session, room_id, commits=0, files=(), folder="", branch=""):
+        """開在獨立副本的成員被收了（下線、移出房間），副本還有沒合的東西（轉送程式在主機上看的，核心碰不到那個資料夾）：
+        在它原本的房記一筆、叫醒負責人。只提醒，不刪東西。"""
+        if actor and not self._admin(actor):
+            raise RoomError(tr("只有本機的轉送程式、使用者或全域角色能發這個提醒"), 403)
+        with self.cond:
+            agent = self._agent(session)
+            room = self._room(room_id)
+            owner = room.get("owner")
+            left = [tr("{0} 個 commit 還沒合回主線", int(commits))] if commits else []
+            if files:
+                left.append(tr("{0} 個檔還沒 commit（{1}）", len(files), tr("、").join(str(f) for f in files[:12])))
+            text = tr("{0} 收了，但它的獨立副本還有沒合的東西：{1}。副本在 {2}（分支 {3}），沒有刪。"
+                      "要的話用 `room merge {0}` 合回來；確定不要才用 `room merge {0} --discard` 丟掉。",
+                      agent["name"], tr("、").join(left), folder, branch)
+            event = self._emit(room_id, "notice", "", from_name=tr("房間"), text=text, about=session,
+                               wake=[owner] if owner and owner not in (USER, session) else [])
+            self._commit()
+            return event
+
     # 轉送程式記這幾種＝這一批真的送進那個成員了（Codex turn/start、steer，背景 claude -p，Slack 發出或回了，
     # 網址成員處理完，使用者回到那個對話）。之前替它開的「送不到」提醒就算處理完了。
     DELIVERED = ("start", "steer", "turn", "slack_sent", "slack_replied", "fired_done", "online")

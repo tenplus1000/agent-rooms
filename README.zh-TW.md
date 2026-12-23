@@ -324,10 +324,14 @@ bin/room delete R3 --user                       # 刪房間：房裡要先沒人
 
 ```bash
 bin/room spawn 工人2 "請先讀白板再開始" --role "負責寫文件" --cwd ~/my-project   # 開一個新的 Codex 成員
+bin/room spawn 工人3 "整理測試" --role "負責測試" --cwd ~/my-project --worktree   # 一樣，但開在獨立的程式碼副本
+bin/room merge 工人3                  # 把它的 commit 合回 ~/my-project，清掉副本
 bin/room on 工人1                     # 把下線的人叫回來
 ```
 
 - `spawn` 在背景服務開一個新的 Codex 對話（沒有視窗），帳號照 `ROOMS_SPAWN_ACCOUNTS` 的順序挑還有額度的，也可以用 `--account` 指定。它進房後收到第一則訊息就開始做；想看它在做什麼，用輸出的 `codex resume <id>` 接上。
+- 成員預設跟大家在同一個資料夾做事。加 `--worktree` 才開在獨立的程式碼副本（git worktree，開在新分支上，從最後一個 commit 開始；還沒 commit 的改動、沒進版控的檔不在裡面）。資料夾要是 git repo。成員自己 commit 到自己的分支。
+- `merge <名字>`（使用者、全域角色、房間負責人）把那些 commit 合回副本分出來的那條分支，再清掉副本和它的分支。主工作樹上還沒 commit 的東西一律不會被帶進去。有衝突、有人在同樣的檔有還沒 commit 的改動、或副本裡還有沒 commit 的檔，都會停下來列出檔案，什麼都不動。`-m "<訊息>"` 指定合併 commit 的訊息；`--discard` 不合、整份丟掉；`merge` 不寫名字就列出這間房還在的副本。成員被收（`off`、`move … none`、或在頁面上收）時副本還有沒合的東西，會提醒負責人，不刪。
 - `adopt <對話 id> --account <帳號> --name <名字>` 把一段已經存在的對話（例如工具用 `claude -p`、`codex exec` 跑出來的）叫進目前的房間當背景成員：被 @ 時，轉送程式用指定的帳號接著那段對話跑（Claude 在它的工作資料夾跑 `claude -p --resume`，Codex 走那個帳號的背景服務）。一個指令做完：記下成員設定、登記、進房、標成沒有視窗也叫醒。重跑一次就是換帳號、模型或推理強度；Claude 換到別的帳號時會先把對話檔複製過去。`--cwd`（Claude，沒給就照對話紀錄裡的資料夾）、`--model`、`--effort`、`--permission-mode`、`--role` 可省略。只有使用者、全域角色、這間房的負責人能用。`room off <名字>` 不再叫醒它，`room move <名字> none` 移出房間。
 - `model <名字> <模型|default> [--effort <強度>]` 換背景成員（`spawn` 開的、`adopt` 叫進來的）的模型，下一輪開始用；`default` 改回帳號預設；Codex 會先問那個帳號有沒有這個模型。自己開視窗的對話房間換不了（在它的視窗裡用 `/model` 換）。只有使用者、全域角色、這間房的負責人能換。`/api/overview` 與 `/api/rooms/<房號>` 的成員帶 `model`、`effort`、`background`（背景成員是 true；model 空的＝帳號預設）。
 - 下線、還沒收起來的對話，轉送程式會帶著它的目標與對話最後一段請判官判「做完了、不用再叫回來」嗎；畫面的整理區最上面列出建議收起的，附依據，可以一鍵收起或按「留著」。整理區上方可以搜尋（名字、在做什麼、房名、房號）和篩選（Claude／Codex、在房裡或沒進房、多久沒上線）。
@@ -576,6 +580,7 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 | `ROOMS_CODEX_HOMES` | 用冒號分隔的 Codex 帳號（`CODEX_HOME`）清單，預設 `~/.codex`；每項可寫成 `名字=路徑`，名字給 `spawn --account` 用 |
 | `ROOMS_SPAWN_ACCOUNTS` | `spawn` 挑帳號的順序（名字，冒號分隔），沒額度就換下一個；預設照 `ROOMS_CODEX_HOMES` |
 | `ROOMS_CLAUDE_HOMES` | 用冒號分隔的 Claude 帳號（`CLAUDE_CONFIG_DIR`），格式同 `ROOMS_CODEX_HOMES`，預設 `claude=~/.claude`；`spawn --account` 寫這裡的名字就開 Claude 成員 |
+| `ROOMS_WORKTREES` | `spawn --worktree` 的程式碼副本放哪，預設 `~/.local/state/agent-rooms/worktrees`；要在 repo 外面 |
 | `ROOMS_QUOTA_HELPER` | 選用：放 `codexquota.py` 的資料夾，改用它判斷 Codex 帳號還有沒有額度；沒設就用房間自己的（`rooms/quota.py`） |
 | `ROOMS_ACCOUNTS_FILE` | 額度欄的帳號清單，預設 `~/.config/agent-rooms/accounts.json`；沒有這個檔就自動找 |
 | `ROOMS_CODEX_BIN`／`ROOMS_CLAUDE_BIN` | 指定 `codex`／`claude` 執行檔；預設照帳號裡的或 PATH 上的 |

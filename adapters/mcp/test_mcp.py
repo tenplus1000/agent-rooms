@@ -20,7 +20,7 @@ EXPECTED = {
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
     'room_plan', 'room_plan_add', 'room_plan_set', 'room_plan_rm', 'room_plan_row_add', 'room_plan_row_set',
     'room_plan_row_rm', 'room_plan_notebook',
-    'room_spawn', 'room_adopt', 'room_quota', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
+    'room_spawn', 'room_merge', 'room_adopt', 'room_quota', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
     'room_role', 'room_resume', 'room_hops',
 }
 # room_quota 讀這台機器真的帳號額度，不在暫存核心的範圍裡：清單裡要有，但這支測試不呼叫（tests/test_mcp_admin.py 另測）
@@ -313,6 +313,7 @@ def main():
             'room_spawn', 'mcp-b', fail=True, room_id=room_id, name='新人', role='試', text='開工')
         assert client.tool('room_adopt', 'mcp-b', fail=True, room_id=room_id, target_session='nobody', account='沒有的帳號').startswith('沒有這個帳號')
         assert client.tool('room_spawn', 'mcp-b', fail=True, room_id=room_id, name='x', role='r', text='t', cwd='/') == '未知參數：cwd'
+        assert '沒有獨立副本' in client.tool('room_merge', fail=True, target='mcp-b')
         assert client.tool('room_role', target='mcp-b', text='測試身分')['role'] == '測試身分'
         assert client.tool('room_off', target='mcp-b', reason='做完了')['off']
         assert not client.tool('room_on', target='mcp-b')['off']

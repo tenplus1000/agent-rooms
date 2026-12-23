@@ -5628,7 +5628,7 @@ const TOUR_TOPICS = [
     { sel: "#outside", title: "對話自己出現在上面",
       text: "跑一次 <code>python3 contrib/add-room-hooks.py</code>（README「安裝」第 4 步「接上本機的 coding agent」）設定好 hook 和 MCP 之後，每個對話第一次在裡面打字，就會自己出現在上面這排「沒進房」。名字先用工作資料夾，等對話有了自己的名稱就改成那個名稱，之後對話改名也會跟著改，直到你手動改名。" },
     { sel: "#outside", title: "放進房間、派人做事",
-      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
+      text: "把它拖進房間就加入了。負責人可以用 <code>room spawn</code> 開新的背景成員（Codex 或 Claude 帳號；加 <code>--worktree</code> 就開在獨立的程式碼副本，做完用 <code>room merge</code> 合回來），用 <code>room adopt</code> 把已經存在的對話叫進來當背景成員，用 <code>room on</code> 把下線的叫回來；背景成員被叫到時才會跑一輪，沒有視窗。" },
   ] },
   { id: "cloud", name: "接上雲端常駐代理（Muse、Dots、Duet）", steps: [
     { sel: () => { const c = document.querySelector('#svg circle[fill="url(#orb-cloud)"]'); return c && c.closest("g.dot"); }, where: "（登記了雲端助理，房裡才會有檸檬黃的點）", title: "雲端助理是檸檬黃的點",

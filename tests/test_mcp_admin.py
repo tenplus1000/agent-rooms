@@ -135,6 +135,18 @@ class McpAdminTest(unittest.TestCase):
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.registered(), [])
 
+    def test_worktree_option_and_merge_use_the_same_steps_as_the_command(self):
+        text, error = self.call("room_spawn", self.spawn_args(worktree=True), meta())
+        self.assertTrue(error)
+        self.assertIn("不是 git repo", text)                                      # 沒有 git 的資料夾：講清楚，不開成員
+        self.assertEqual((self.spawned, self.registered()), ([], []))
+        with mock.patch.object(cli, "merge_copy", return_value={"commits": 1}) as merge:
+            got, error = self.call("room_merge", {"target": "m1", "discard": True}, meta())
+        self.assertFalse(error, got)
+        self.assertEqual(merge.call_args.args, (RES, None, "m1", True, None))
+        text, error = self.call("room_merge", {"target": "m1"})                   # 沒有可信身分不執行
+        self.assertTrue(error)
+
     def test_cross_room_off_refuses_other_rooms_before_spawning(self):
         self.core.perms["cross_room"] = False
         text, error = self.call("room_spawn", self.spawn_args(room_id="R1"), meta())

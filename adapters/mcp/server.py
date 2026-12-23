@@ -132,8 +132,12 @@ TOOLS = [
           'text': field('string', '派工內容：第一則訊息。'),
           'account': field('string', '帳號名稱，只能用房間登記過的（room_quota 列得出來的）；不給就挑還有額度的 Codex 帳號。'),
           'model': field('string', '選填：只套在這個成員的模型。'),
-          'tool_id': field('string', '選填：這間房接上的工具代號（room_tools 列的，例如 K1），成員開在它的 repo。')},
+          'tool_id': field('string', '選填：這間房接上的工具代號（room_tools 列的，例如 K1），成員開在它的 repo。'),
+          'worktree': field('boolean', '選填：true 就開在獨立的程式碼副本（git worktree，自己的分支），做完用 room_merge 合回來；不給就開在同一個資料夾。')},
          ('room_id', 'name', 'role', 'text')),
+    tool('room_merge', '把開在獨立副本的成員合回主線、清掉副本；有衝突就停下來列出檔案，主線不變。',
+         {'target': TARGET, 'message': field('string', '選填：合併 commit 的訊息。'),
+          'discard': field('boolean', '選填：true 是不合，把副本和分支整份丟掉。')}, ('target',)),
     tool('room_adopt', '把一段已經存在的對話叫進房間當背景成員（被 @ 時用指定的帳號接著跑）。',
          {'room_id': ADMIN_ROOM, 'target_session': field('string', '那段對話的 session id。'),
           'account': field('string', '帳號名稱，只能用房間登記過的。'), 'name': field('string', '第一次叫進來要給名字。'),
@@ -151,7 +155,7 @@ TOOLS = [
     tool('room_hops', '互相 @ 幾次就暫停；0 是不限。', {'room_id': ADMIN_ROOM, 'limit': field('integer', '次數；0 是不限。')}, ('room_id', 'limit')),
 ]
 # 改到別人、或替別人開對話的工具：只認 Codex 帶來的身分
-ADMIN = {'room_spawn', 'room_adopt', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
+ADMIN = {'room_spawn', 'room_merge', 'room_adopt', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
          'room_role', 'room_resume', 'room_hops'}
 BY_NAME = {t['name']: t for t in TOOLS}
 ROOM_ROUTES = {
@@ -443,7 +447,9 @@ def _admin(cli, name, params, actor):
         cli.spawn_allowed(actor, params['room_id'])     # 先判能不能開，再去找工作資料夾
         cwd = spawn_cwd(cli, actor, params['room_id'], params.get('tool_id'))
         return cli.spawn(actor, params['room_id'], params['name'], params['role'], params['text'], cwd,
-                         params.get('account'), params.get('model'))
+                         params.get('account'), params.get('model'), split=params.get('worktree', False))
+    if name == 'room_merge':
+        return cli.merge_copy(actor, None, cli.agent_of(params['target']), params.get('discard', False), params.get('message'))
     if name == 'room_adopt':
         check_account(params['account'])
         return cli.adopt(actor, params['room_id'], params['target_session'], params['account'], params.get('name'),
@@ -458,10 +464,12 @@ def _admin(cli, name, params, actor):
     if name == 'room_move':
         target = cli.agent_of(params['target'])
         cli.call('POST', '/api/register', session=target, kind=cli.kind_of(target))
-        return cli.call('POST', '/api/move', actor, session=target, room_id=None if params['room_id'] == 'none' else params['room_id'])
+        return cli.with_copy(actor, target, cli.call('POST', '/api/move', actor, session=target,
+                                                     room_id=None if params['room_id'] == 'none' else params['room_id']))
     if name in ('room_off', 'room_on'):
-        return cli.call('POST', '/api/off', actor, session=cli.agent_of(params['target']), on=name == 'room_off',
-                        reason=params.get('reason', ''))
+        target = cli.agent_of(params['target'])
+        return cli.with_copy(actor, target, cli.call('POST', '/api/off', actor, session=target, on=name == 'room_off',
+                                                     reason=params.get('reason', '')))
     if name == 'room_role':
         return cli.call('POST', '/api/role', actor, session=cli.agent_of(params['target']), role=params['text'])
     if name == 'room_resume':

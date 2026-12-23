@@ -350,6 +350,9 @@ def make_handler(core, remote=False):
             if method == "POST" and path == "/api/context_alert":
                 return core.context_alert(actor, a["session"], a.get("percent", 0), a.get("used"), a.get("window"),
                                           a.get("mode"), a.get("warn"))
+            if method == "POST" and path == "/api/worktree_alert":
+                return core.worktree_alert(actor, a["session"], a["room_id"], a.get("commits", 0), a.get("files") or [],
+                                           a.get("folder", ""), a.get("branch", ""))
             if path == "/api/settings/context":
                 if method == "POST":
                     return core.set_context_settings(actor, a.get("settings"))

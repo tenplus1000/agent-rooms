@@ -81,7 +81,8 @@ MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個�
 
 | MCP 工具 | 參數 | 做法 |
 | --- | --- | --- |
-| `room_spawn` | `room_id`, `name`, `role`, `text`, `account?`, `model?`, `tool_id?` | `rooms.cli.spawn_allowed` 先查（誰能開、職位的 `spawn`、不在自己專屬管道時的 `cross_room`），再 `rooms.cli.spawn`。工作資料夾：`tool_id` 指定的房間工具 repo，否則呼叫者這個 Codex 對話的 cwd（Codex 的 `state_*.sqlite`）。`account` 只能是登記過的帳號名 |
+| `room_spawn` | `room_id`, `name`, `role`, `text`, `account?`, `model?`, `tool_id?`, `worktree?` | `rooms.cli.spawn_allowed` 先查（誰能開、職位的 `spawn`、不在自己專屬管道時的 `cross_room`），再 `rooms.cli.spawn`。工作資料夾：`tool_id` 指定的房間工具 repo，否則呼叫者這個 Codex 對話的 cwd（Codex 的 `state_*.sqlite`）。`account` 只能是登記過的帳號名 |
+| `room_merge` | `target`, `message?`, `discard?` | `rooms.cli.merge_copy`：把開在獨立副本（`worktree`）的成員合回主線、清掉副本 |
 | `room_adopt` | `room_id`, `target_session`, `account`, `name?`, `role?`, `model?` | `rooms.cli.adopt` |
 | `room_quota` | — | 各帳號額度（`room quota`） |
 | `room_create` | `name`, `owner?` | `POST /api/rooms` |
