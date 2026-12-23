@@ -61,6 +61,16 @@ final class Alerts {
         return prefs(context).getBoolean("clipboard", true);
     }
 
+    /** Whether each conversation keeps its own alerts apart. Off: Android bundles the app's alerts as it sees fit. */
+    static boolean apart(Context context) {
+        return prefs(context).getBoolean("apart", false);
+    }
+
+    /** Whether alerts on this phone may show the start of the message. Off: the core does not even send it. */
+    static boolean text(Context context) {
+        return prefs(context).getBoolean("text", false);
+    }
+
     static void clipboard(MainActivity activity, boolean on) {
         prefs(activity).edit().putBoolean("clipboard", on).apply();
         if (enabled(activity) && !fcm(activity)) update(activity);
@@ -124,6 +134,10 @@ final class Alerts {
         panel.findViewById(R.id.battery).setOnClickListener(view -> battery(activity));
         Switch awake = panel.findViewById(R.id.awake);
         awake.setChecked(options.getBoolean("awake", true));
+        Switch apart = panel.findViewById(R.id.apart);
+        apart.setChecked(apart(activity));
+        Switch message = panel.findViewById(R.id.message);
+        message.setChecked(text(activity));
         Spinner heartbeat = panel.findViewById(R.id.heartbeat);
         Integer[] intervals = {1, 2, 3, 5, 10, 15};
         heartbeat.setAdapter(new ArrayAdapter<>(text, android.R.layout.simple_spinner_dropdown_item, intervals));
@@ -135,7 +149,8 @@ final class Alerts {
                 int selected = mode.getCheckedRadioButtonId() == R.id.urgent ? 2 : 1;
                 options.edit().putInt("mode", on.isChecked() ? selected : 0)
                     .putInt("minutes", (Integer) heartbeat.getSelectedItem())
-                    .putBoolean("awake", awake.isChecked()).apply();
+                    .putBoolean("awake", awake.isChecked()).putBoolean("apart", apart.isChecked())
+                    .putBoolean("text", message.isChecked()).apply();
                 if (on.isChecked() && Build.VERSION.SDK_INT >= 33 &&
                     activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST);
@@ -171,7 +186,7 @@ final class Alerts {
                 .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
     }
 
-    /** Returns whether Android accepted the alert on a channel the user has not blocked. */
+    /** Returns whether Android accepted the alert on a channel the user has not blocked. No alert for the room on screen. */
     static boolean show(Context context, Map<String, String> data) {
         if (!enabled(context)) return false;
         String room = data.get("room");
@@ -179,18 +194,26 @@ final class Alerts {
         try {
             CoreStore.Core core = new CoreStore(context).active();
             if (core == null || !core.id().equals(data.get("device"))) return false;
+            if (MainActivity.viewing(room)) return false;
             channels(context);
             String channel = prefs(context).getInt("mode", 0) == 2 ? URGENT : NORMAL;
             Intent target = new Intent(context, MainActivity.class)
                 .putExtra("core", core.id()).putExtra("room", room);
             PendingIntent tap = PendingIntent.getActivity(context, room.hashCode(), target,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification alert = new Notification.Builder(context, channel)
+            // Checked again here: something sent just before the switch was turned off must not show it either.
+            String excerpt = text(context) ? data.get("text") : null;
+            String body = excerpt == null || excerpt.isEmpty() ? data.get("body") : excerpt;
+            Notification.Builder alert = new Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_notify).setContentTitle(data.get("title"))
-                .setContentText(data.get("body")).setContentIntent(tap).setAutoCancel(true)
-                .setCategory(Notification.CATEGORY_MESSAGE).build();
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(tap).setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MESSAGE);
+            // A group of its own and no summary: Android only bundles alerts that name no group. A summary would stay
+            // behind as an empty alert once the user has swiped away what it sums up.
+            if (apart(context)) alert.setGroup("room." + room);
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            manager.notify(data.get("tag"), 1, alert);
+            manager.notify(data.get("tag"), 1, alert.build());
             return manager.getNotificationChannel(channel).getImportance() != NotificationManager.IMPORTANCE_NONE;
         } catch (Exception ignored) { /* Key unavailable, or permission withdrawn. */
             return false;

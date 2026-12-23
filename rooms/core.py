@@ -1803,13 +1803,15 @@ class Core:
             room = self.state["rooms"][room_id]
             if room.get("dm"):
                 if actor != USER:
-                    if not self._dm_replying(room):
+                    if not self._dm_replying(room, reply_to):
                         self._require_dm_start(actor)      # 本機成員的回答走 dm_answer；自己開口的才經過這裡
                     self._dm_replied(room, reply_to)
                 return self._post_dm(room, actor, text, files, via, quotes, sent_from)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
-            mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
+            named_all = self._resolve_mentions(room_id, text)
+            mentions = [m for m in named_all if m != actor]
+            only_self = actor in named_all and not mentions      # 只 @ 自己：寫給自己的提醒（例如合併後同步失敗），不是回使用者
             # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）
             relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
@@ -1928,7 +1930,7 @@ class Core:
                 self._emit(room_id, "paused", actor, text=paused_text(limit),
                            wake=[w for w in [host] + self._woken_on("paused") if w])
             self._commit()
-            self._push_post(room_id, actor, mentions, held, just_paused)
+            self._push_post(room_id, actor, mentions, held, just_paused, only_self, text)
             if relayed:
                 event = dict(event, relayed=relayed)
                 if judge.enabled():
@@ -1963,12 +1965,11 @@ class Core:
             raise RoomError(tr("主動私訊{0}只開放給房間的{1}和全域角色。要找他，請房間的{2}轉達，"
                             "或在房間發言寫 @{3}。", USER_NAME, owner_label(), owner_label(), USER), 403)
         if agent["kind"] not in ("claude", "codex", ""):      # 沒登記種類的是本機的（從 MCP 進房可以不填），頁面也這樣認
-            raise RoomError(tr("主動私訊只支援 Claude 和 Codex 的對話；別家的成員可以回他的私訊（他最後一則之後一天內）。要找他，在房間發言寫 @{0}。", USER), 403)
+            raise RoomError(tr("主動私訊只支援 Claude 和 Codex 的對話；別家的成員可以回他的私訊（還沒回的那幾則，或帶 reply_to 寫明回他哪一則）。要找他，在房間發言寫 @{0}。", USER), 403)
 
     # ── 雲端成員的私訊 ──
     # 它們沒有這台看得到的視窗，也沒有「一輪結束」可以抓：使用者的話照它平常收房間訊息的路送過去，回答由它（或替它收發的
     # 轉送程式）發進這個頻道。設計理由在規格「雲端成員的私訊」。
-    DM_REPLY_SECONDS = 86400       # 使用者最後一則之後這麼久內，它的發言都算回答（可能分幾則回）；跟 Slack 討論串看多久一樣
 
     def _dm_reach(self, session, remote=None):
         """使用者的私訊怎麼送到這個成員：window 本機的視窗或背景那一輪、slack 轉送程式代收發、fire 用網址叫醒它自己來拿、
@@ -1987,13 +1988,18 @@ class Core:
         return "" if reach or self._dm_relays is None else tr(
             "它沒有接上收訊息的方式（沒有登記鑰匙或公鑰、沒設叫醒網址、也沒有走 Slack），私訊送不到它")
 
-    def _dm_replying(self, room):
-        """雲端成員在這個頻道發言算不算回答（拿著鎖時呼叫）：有還沒回的，或使用者最後一則還在一天內。其他時候是自己開口。"""
+    def _dm_replying(self, room, reply_to=None):
+        """成員在這個頻道發言算不算回答（拿著鎖時呼叫）；不算就是自己開口，照主動私訊的規則擋。
+        本機成員：使用者有私訊在等這一輪的回答時（dm_wait 還在，回答貼出去才清）。回答平常由一輪結束自動貼回，
+        這時另外用 dm 發的（例如附檔，回答裡帶不了）也算回答；貼完之後再發就是自己開口。
+        雲端成員：有還沒回的，或指明在回使用者的哪一則（reply_to）。先說收到、做完再回的，第二則要帶 reply_to；
+        沒頭沒尾的一則算自己開口。不用時間窗：一段時間內都放行，等於沒擋。"""
         if self._dm_reach(room["dm"]) == "window":
-            return False
+            return bool(room.get("dm_wait"))
         asked = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post" and e["from"] == USER and not e.get("typed")]
-        return bool(asked) and (bool(room.get("dm_wait")) or asked[-1]["seq"] > room.get("dm_seen", 0) or
-                                time.time() - datetime.datetime.fromisoformat(asked[-1]["at"]).timestamp() < self.DM_REPLY_SECONDS)
+        if reply_to is not None and str(reply_to).isdigit() and any(e["seq"] == int(reply_to) for e in asked):
+            return True
+        return bool(asked) and (bool(room.get("dm_wait")) or asked[-1]["seq"] > room.get("dm_seen", 0))
 
     def _dm_replied(self, room, reply_to):
         """它回了：那幾則不用再等。自己來讀的成員常常先回、再確認收到（ack），所以記下回到第幾則，之後的 ack 不再當成在等。"""
@@ -2011,9 +2017,10 @@ class Core:
             raise RoomError(tr("成員對話只有{0}能開", USER_NAME), 403)
         with self.cond:
             agent = self._agent(session)
-            if actor != USER:
-                self._require_dm_start(actor)
-            room = self._dm_room(session) or self._new_dm(session)
+            room = self._dm_room(session)
+            if actor != USER and not (room and self._dm_replying(room)):
+                self._require_dm_start(actor)      # 正在回使用者的私訊（例如附檔）不算主動開口，見 _dm_replying
+            room = room or self._new_dm(session)
             if agent.get("off") and actor == USER:
                 self.set_off(actor, session, False)
             self._commit()
@@ -2114,7 +2121,7 @@ class Core:
 
     def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。
-        seen：他在視窗裡看得到的回答，不算未讀。"""
+        push：要不要通知；給文字就是通知裡要顯示的那段（分成好幾則貼時，通知要從頭開始）。seen：他在視窗裡看得到的回答，不算未讀。"""
         extra = {"dm": True, **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
@@ -2132,7 +2139,7 @@ class Core:
         self._commit()
         if actor != USER:
             if push:                               # 一次貼好幾則時只通知一次
-                self._push_user("dm", room["room_id"], actor)
+                self._push_user("dm", room["room_id"], actor, push if isinstance(push, str) else text)
         elif self.state["agents"][room["dm"]].get("off"):
             return dict(event, notice=tr("{0} 已下線，訊息留著；按「對話」把它叫回來。", self.name_of(room['dm'])))
         return event
@@ -2240,7 +2247,7 @@ class Core:
             if texts:
                 room["dm_last"] = {"turn": turn, "text": self._digest(text), "at": ended or time.time(), "seen": seen}
                 for one in texts:
-                    event = self._post_dm(room, session, one, [], "", push=one is texts[-1] and not seen, seen=seen)
+                    event = self._post_dm(room, session, one, [], "", push=one is texts[-1] and not seen and texts[0], seen=seen)
             if why or not texts:
                 event = self._emit(room["room_id"], "notice", "", from_name=tr("房間"), dm=True, wake=[],
                                    text=why or tr("{0} 這一輪結束了，沒有文字回答。", self.name_of(session)))
@@ -2254,7 +2261,7 @@ class Core:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
     # ── 推播（Web Push）───────────────────────────────
-    # 通知只寫「誰在哪間房找你」，不帶訊息內容；點了打開那間房。三種情況：
+    # 通知只寫「誰在哪間房找你」；那台裝置自己開了「通知顯示訊息內容」，才另外送開頭一小段（text 欄位）。點了打開那間房。四種情況：
     #   reply：有人在常駐對話框回話（全域角色的專屬管道，或使用者綁成對話框的房）
     #   mention：有人 @ 使用者
     #   paused：房間暫停（不是使用者自己按的）
@@ -2287,11 +2294,11 @@ class Core:
             return {"supported": False, "fcm": bool(self._fcm), "reason": tr("這套核心沒裝 cryptography，不能送推播")}
         return {"supported": True, "fcm": bool(self._fcm), "key": pusher.public_key(), "devices": pusher.devices(USER)}
 
-    def push_subscribe(self, actor, subscription, label=""):
+    def push_subscribe(self, actor, subscription, label="", text=None):
         pusher = self._require_push(actor)
         from rooms.webpush import PushError
         try:
-            return pusher.subscribe(USER, subscription, label)
+            return pusher.subscribe(USER, subscription, label, text)
         except PushError as error:
             raise RoomError(str(error))
 
@@ -2314,7 +2321,7 @@ class Core:
         return {"kind": kind, "room": room_id, "title": where if kind != "paused" else tr("房間暫停"), "body": body,
                 "tag": f"{room_id}-{kind}", "url": f"./?room={room_id}"}
 
-    def fcm_register(self, actor, bearer, device, token):
+    def fcm_register(self, actor, bearer, device, token, text=False):
         if actor != USER or self.identity_for_key(bearer) != USER:
             raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
         if not self._fcm:
@@ -2322,19 +2329,33 @@ class Core:
         if not isinstance(device, str) or not re.fullmatch(r"[a-f0-9-]{36}", device) or \
                 not isinstance(token, str) or not re.fullmatch(r"[!-~]{0,4096}", token):
             raise RoomError(tr("裝置或推播代碼不正確"), 400)
-        self._fcm.register(device, token, hashlib.sha256(bearer.encode()).hexdigest())
+        self._fcm.register(device, token, hashlib.sha256(bearer.encode()).hexdigest(), text)
         return {"registered": bool(token)}
 
-    def _push_user(self, kind, room_id, actor):
+    PUSH_TEXT = 240             # 通知裡的內文最多幾個字
+
+    @classmethod
+    def _push_excerpt(cls, text):
+        """通知裡看的一小段：排版符號拿掉、換行併成一行、只留開頭。"""
+        text = re.sub(r"^[ \t]*(```|~~~).*$|^[ \t:|-]*-[ \t:|-]*$|^[ \t]*#{1,6}[ \t]+", "", str(text or "")[:4000], flags=re.M)
+        text = " ".join(re.sub(r"\[([^\]\n]+)\]\(https?://[^\s)]+\)", r"\1", text).replace("**", "").replace("`", "").split())
+        return text if len(text) <= cls.PUSH_TEXT else text[:cls.PUSH_TEXT] + "…"
+
+    def _push_user(self, kind, room_id, actor, text=""):
+        """text 只交給三個送件的，由它們照每台裝置的開關決定送不送（notifications.for_device）。"""
         pusher = self._pusher()
         message = self.push_message(kind, room_id, actor)
+        text = self._push_excerpt(text)
+        if text:
+            # 私訊的標題就是發話的人；房間的標題是「誰在哪間房」，內文前面要寫是誰
+            message["text"] = text if self.state["rooms"].get(room_id, {}).get("dm") else tr("{0}：{1}", self.name_of(actor), text)
         self.notifications.publish(message)
         if pusher:
             pusher.notify(USER, message, topic=f"{room_id}{kind}")
         if self._fcm:
             self._fcm.notify(message, self.state.get("keys", {}))
 
-    def _push_post(self, room_id, actor, mentions, held, just_paused):
+    def _push_post(self, room_id, actor, mentions, held, just_paused, only_self=False, text=""):
         """使用者自己講的不推；@使用者和對話框回話同一則只推一次（@ 優先）。"""
         if actor == USER:
             return
@@ -2342,12 +2363,12 @@ class Core:
         if just_paused:
             self._push_user("paused", room_id, actor)
         if USER in mentions:
-            self._push_user("mention", room_id, actor)
+            self._push_user("mention", room_id, actor, text)
         elif (room.get("desk") or room.get("chat")) and not held and actor == room.get("owner") \
-                and not [m for m in mentions if m != USER]:
+                and not only_self and not [m for m in mentions if m != USER]:
             # 對話框回話＝房主人（專屬管道的全域角色、綁成對話框那間的主持）講的；成員在裡面交件給主人不算。
             # 主人 @ 別人的那則是在跟成員講話（例如維修在專屬管道派工），也不推
-            self._push_user("reply", room_id, actor)
+            self._push_user("reply", room_id, actor, text)
 
     def set_chat(self, actor, room_id, on):
         """使用者把一間房綁成常駐的對話框（例如廠商常駐當主持的房）：房裡有人回話就推通知。

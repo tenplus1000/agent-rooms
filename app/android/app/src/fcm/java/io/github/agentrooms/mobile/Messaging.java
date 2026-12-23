@@ -50,7 +50,8 @@ public final class Messaging extends FirebaseMessagingService {
                     conn.setRequestProperty("Authorization", "Bearer " + core.token());
                     conn.setRequestProperty("Content-Type", "application/json");
                     try (OutputStream out = conn.getOutputStream()) {
-                        out.write(new JSONObject().put("token", token).put("device", core.id()).toString().getBytes(UTF_8));
+                        out.write(new JSONObject().put("token", token).put("device", core.id())
+                            .put("text", Alerts.text(app)).toString().getBytes(UTF_8));
                     }
                     if (conn.getResponseCode() != 200) throw new java.io.IOException();
                 } finally {

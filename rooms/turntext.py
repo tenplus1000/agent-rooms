@@ -4,22 +4,14 @@
 都回 [{"at": 什麼時候寫的（epoch 秒，沒有就是 None）, "text": 原文}]，舊的在前；工具呼叫、工具結果、思考、
 子代理的話、Claude Code 自己填的錯誤訊息（<synthetic>）不算。讀不到就回空的，由呼叫的人退回最後一段。
 """
-import datetime
 import json
 import os
 
-from rooms.doing import lines_back
+from rooms.doing import epoch, lines_back
 from rooms.i18n import tr
 
 READ_LIMIT = 64 * 1024 * 1024     # 一輪裡夾了很多大圖時最多往回讀這麼多
 OTHER_TURNS = 3                   # 往回找這一輪時最多翻過幾個別的輪：那一輪沒寫進紀錄檔時不要把整份讀完
-
-
-def epoch(stamp):
-    try:
-        return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
 
 
 def squash(text):

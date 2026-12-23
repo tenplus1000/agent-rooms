@@ -29,6 +29,10 @@
     <string name="power_title">在背景接收通知</string>
     <string name="awake">螢幕關掉時保持喚醒</string>
     <string name="awake_hint">幾秒內就能收到通知，但比較耗電。關掉的話，通知可能等到手機醒來才出現。連線的狀態通知可以滑掉，也可以關掉那個類別，照樣收得到通知。</string>
+    <string name="message">通知顯示訊息內容</string>
+    <string name="message_hint">關著只寫誰在哪間房找你。打開後，這支手機的通知會帶訊息開頭，鎖定畫面上可能也看得到。</string>
+    <string name="apart">每個對話的通知分開</string>
+    <string name="apart_hint">關著時由 Android 收在一起；打開後，每個私訊、每間房各自一則。外層的 Agent Rooms 標題是 Android 加的，App 拿不掉。</string>
     <string name="downloading">開始下載，檔案會放在「下載」資料夾。</string>
     <string name="download_failed">無法開始下載，請到系統設定確認「下載管理員」已啟用。</string>
     <string name="image_failed">無法附上這張圖片，可能超過 25 MB，或鍵盤已經收回它。</string>

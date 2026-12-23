@@ -49,6 +49,8 @@ def _helper_allowed(method, path):
     if method != "GET" or base not in HELPER_GET:
         return False
     name = HELPER_GET[base]
+    if base == "/local/doing":                    # 上次拿到的版本，沒變就不重傳
+        query = re.sub(r"&have=[0-9a-f]{1,20}-[0-9a-f]{1,20}$", "", query)
     if not name:
         return not query
     if name in ("check", "force"):
@@ -169,10 +171,13 @@ def _public_helper(path, data):
     if path == "/local/window":
         return _fields(data, "background pending")
     if path == "/local/busy":
-        return _fields(data, "running")
+        out = _fields(data, "running")
+        if data.get("now"):
+            out["now"] = _fields(data["now"], "name text since ran usual")
+        return out
     if path == "/local/doing":
-        out = _fields(data, "found running skipped partial")
-        out["steps"] = [_fields(row, "kind name text state") for row in data.get("steps") or []]
+        out = _fields(data, "found running skipped partial rev same")
+        out["steps"] = [_fields(row, "kind name text state full since") for row in data.get("steps") or []]
         return out
     if path == "/local/windows":
         return {s: _fields(row, "background pending") for s, row in data.items() if _identifier(s)}

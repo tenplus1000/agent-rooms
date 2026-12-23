@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -28,9 +29,13 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Scanner;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 public final class MainActivity extends BridgeActivity {
+    /** The activity in the foreground, if any. Cleared as soon as the user leaves or the screen turns off. */
+    private static volatile MainActivity front;
     private CoreStore.Core core;
     private boolean opening, initialized, ready;
     /** Why the core's page is not on screen. Null while it loads and once it is there. */
@@ -138,6 +143,7 @@ public final class MainActivity extends BridgeActivity {
 
     @Override public void onResume() {
         super.onResume();
+        front = this;
         opening = false;
         if (bridge != null && !initialized) {
             initialized = true;
@@ -145,6 +151,32 @@ public final class MainActivity extends BridgeActivity {
         }
         // Coming back from turning on Tailscale, for example.
         if (problem != null) open(null);
+    }
+
+    @Override public void onPause() {
+        if (front == this) front = null;
+        super.onPause();
+    }
+
+    /**
+     * Whether the user has this room open on this phone right now. Asks the page, which knows what is on top. While it
+     * draws a room just opened it can take over a second to answer. No answer within three, or a page without that function, counts as no: rather one alert too many than one missing.
+     */
+    static boolean viewing(String room) {
+        MainActivity page = front;
+        if (page == null || Looper.myLooper() == Looper.getMainLooper()) return false;
+        ArrayBlockingQueue<String> answer = new ArrayBlockingQueue<>(1);
+        page.runOnUiThread(() -> {
+            if (front == page && page.ready)
+                page.bridge.getWebView().evaluateJavascript("viewingRoom(" + JSONObject.quote(room) + ")", answer::offer);
+            else answer.offer("false");
+        });
+        try {
+            return "true".equals(answer.poll(3, TimeUnit.SECONDS)) && front == page;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     void language(String lang) {
@@ -251,6 +283,8 @@ public final class MainActivity extends BridgeActivity {
             ready = true;
             heading = null;
             show();
+            // Until the first touch no view has the focus, and the page would think the user is looking elsewhere.
+            view.requestFocus();
         }
 
         private WebResourceResponse blocked() {

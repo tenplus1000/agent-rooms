@@ -46,13 +46,13 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.path = os.path.join(self._tmp.name, "x.jsonl")
-        doing._paths.clear(), doing._cache.clear()
+        doing._paths.clear(), doing._cache.clear(), getattr(doing, "_usual", {}).clear()
 
     def read(self, rows, kind="claude", tail=""):
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows) + tail)
         doing._paths["s"] = (time.time(), (self.path, kind))
-        doing._cache.clear()
+        doing._cache.clear(), getattr(doing, "_usual", {}).clear()
         return doing.doing("s")
 
     def brief(self, got):
@@ -185,12 +185,96 @@ class BusyTest(Base):
             with mock.patch("rooms.procs.holding", return_value=pids):
                 self.assertEqual(doing.busy("s")["running"], want)
 
-    def test_phone_gets_only_yes_or_no(self):
+    def test_phone_gets_only_what_the_page_uses(self):
         self.assertTrue(tool_proxy._helper_allowed("GET", "/local/busy?session=abc-1"))
         self.assertFalse(tool_proxy._helper_allowed("GET", "/local/busy?session=../x"))
         self.assertEqual(tool_proxy._public_helper("/local/busy?session=a", {"running": True, "path": "/home/x"}), {"running": True})
+        got = tool_proxy._redact(tool_proxy._public_helper("/local/busy?session=a", {"running": True, "now": {
+            "name": "Bash", "text": "curl -H 'Authorization: Bearer abcdef'", "since": 5.0, "ran": 3.0, "usual": 9.0, "path": "/home/x"}}))
+        self.assertEqual((set(got["now"]), got["now"]["ran"], "abcdef" in got["now"]["text"]), ({"name", "text", "since", "ran", "usual"}, 3.0, False))
         with self.assertRaises(ValueError):
             doing.busy("../x")
+
+
+def at(seconds, row):
+    """在一輪開始後第幾秒寫進紀錄檔。"""
+    return {**row, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(T0 + seconds)) + ".500Z"}
+
+
+def ran(cmd, start, end):
+    return event("item_completed", started_at_ms=(T0 + start) * 1000, completed_at_ms=(T0 + end) * 1000,
+                 item={"type": "CommandExecution", "command": ["/bin/bash", "-lc", cmd], "status": "completed", "exit_code": 0})
+
+
+T0 = 1_800_000_000
+
+
+class NowTest(Base):
+    """手上正在跑哪條指令、什麼時候開始、平常要多久。"""
+
+    def now(self, rows, kind="claude", after=130):
+        self.read(rows, kind)
+        with mock.patch.object(windows, "claude_status", return_value="busy"), mock.patch.object(doing.time, "time", return_value=T0 + after + .5):
+            doing._paths["s"] = (time.time(), (self.path, kind))
+            return doing.busy("s").get("now")
+
+    def test_full_text_keeps_lines_and_start_time(self):
+        cmd = "cd /x && python3 - <<'E'\n" + "print('一二三')\n" * 60 + "E"
+        got = self.read([user("題"), at(3, said(use("a", "Bash", command=cmd))), result("a"), said(text("短的"))])["steps"]
+        self.assertEqual((got[0]["full"], got[0]["since"]), (cmd, T0 + 3.5))
+        self.assertLessEqual(len(got[0]["text"]), doing.CLIP + 1)
+        self.assertNotIn("\n", got[0]["text"])
+        self.assertFalse({"full", "since"} & set(got[1]))                          # 短版就是全文：不重複帶
+        huge = self.read([user("題"), said(use("a", "Bash", command="字" * (doing.FULL + 7)))])["steps"][0]["full"]
+        self.assertTrue(huge.startswith("字" * doing.FULL + "…") and "7" in huge)       # 有截就說截了多少
+
+    def test_claude_running_command(self):
+        rows = [user("題"), at(0, said(use("a", "Bash", command="cd /very/long/path && pytest -q\n  tests"))), at(5, said(use("b", "Read", file_path="/x")))]
+        self.assertEqual(self.now(rows), {"name": "Bash", "text": "pytest -q tests", "since": T0 + .5, "ran": 130.0})
+        self.assertEqual(self.now(rows + [result("a")])["name"], "Read")
+        self.assertIsNone(self.now(rows + [result("a"), result("b")]))              # 在想下一步
+        self.assertEqual(self.now(rows, after=-9)["ran"], 0)
+
+    def test_estimate_only_from_the_same_command(self):
+        def before(cmd, took, n, **more):
+            return [user("前一題", f"p{n}"), at(-1000 * n, said(use(f"o{n}", "Bash", command=cmd))),
+                    at(-1000 * n + took, {**result(f"o{n}", f"p{n}"), **more}), {"type": "system", "subtype": "turn_duration"}]
+        run = [user("題"), at(0, said(use("a", "Bash", command="cd /b && pytest -q tests 2>&1 | tail -5")))]
+        old = before("cd /a; pytest -q tests", 100, 4) + before("pytest -q tests | tail -20", 300, 3) + before("pytest -q tests", 200, 2)
+        self.assertEqual(self.now(old + run)["usual"], 200)
+        self.assertNotIn("usual", self.now(before("pytest -q tests/a.py", 3, 2) + before("pytest -q", 900, 3) + run))      # 換了參數就不是同一條
+        self.assertNotIn("usual", self.now(before("pytest -q tests", 120, 2, toolUseResult={"backgroundTaskId": "x"}) + run))   # 移到背景的不知道跑了多久
+
+    def test_codex_running_command_and_estimate(self):
+        call = lambda cid, code, sec: at(sec, reply("custom_tool_call", name="exec", call_id=cid, input=code))
+        run = call("c2", r'text(await tools.exec_command({cmd:"cd /b && python3 -c \"print(1)\"", yield_time_ms:1000}))', 0)
+        rows = [event("task_started"), ran('python3 -c "print(1)"', -50, -10), event("task_complete"), event("task_started"), run]
+        self.assertEqual(self.now(rows, "codex"), {"name": "Shell", "text": 'python3 -c "print(1)"', "since": T0 + .5, "ran": 130.0, "usual": 40.0})
+
+    def test_codex_waiting_shows_the_command_it_waits_for(self):
+        out = lambda cid, words: reply("custom_tool_call_output", call_id=cid, output=[{"type": "input_text", "text": words}])
+        wait = lambda cid, cell, sec: at(sec, reply("function_call", name="wait", call_id=cid, arguments=json.dumps({"cell_id": cell, "yield_time_ms": 40000})))
+        start = [event("task_started"), item("AgentMessage", content=[{"text": "開始"}]),
+                 at(0, reply("custom_tool_call", name="exec", call_id="c0", input="text(await tools.exec_command({cmd:`ls`}))")), out("c0", "Script completed\n"), ran("ls", 0, 0),
+                 at(1, reply("custom_tool_call", name="exec", call_id="c1", input="text(await tools.exec_command({cmd:`make all`}))")), out("c1", "Script running with cell ID g4:1\nWall time 1 s")]
+        want = {"name": "Shell", "text": "make all", "since": T0 + 1.5, "ran": 129.0}
+        self.assertEqual(self.now(start, "codex"), want)                            # 先交回來了，還沒決定要不要等
+        waiting = start + [wait("w1", "g4:1", 9)]
+        self.assertEqual(self.now(waiting, "codex"), want)
+        again = waiting + [out("w1", "Script running with cell ID g4:1\n"), wait("w2", "g4:1", 60)]
+        self.assertEqual(self.now(again, "codex"), want)
+        self.assertEqual([s["text"] for s in self.read(again, "codex")["steps"]], ["開始", "ls", "make all"])
+        self.assertIsNone(self.now(again + [ran("make all", 1, 90), out("w2", "Script completed\n")], "codex"))
+        self.assertIsNone(self.now(start + [ran("make all", 1, 90)], "codex"))         # 交回來之後自己跑完了
+        self.assertEqual(self.now(start + [wait("w9", "g9:9", 9)], "codex")["name"], "wait")   # 找不到是哪一條：照實寫
+        poll = [event("task_started"), at(1, reply("custom_tool_call", name="exec", call_id="c1", input="let r=await tools.exec_command({cmd:'make all'});text(r)")),
+                out("c1", 'Script completed\n{"session_id":57227}'), at(9, reply("custom_tool_call", name="exec", call_id="c2", input="text(await tools.write_stdin({session_id:57227,chars:''}))"))]
+        self.assertEqual(self.now(poll, "codex"), want)
+
+    def test_unchanged_record_is_not_sent_again(self):
+        got = self.read([user("題"), said(use("a", "Bash", command="ls"))])
+        self.assertEqual(doing.doing("s", got["rev"]), {"same": True})
+        self.assertEqual(doing.doing("s", "1-1")["steps"], got["steps"])
 
 
 class FindTest(Base):
@@ -212,15 +296,17 @@ class FindTest(Base):
 
     def test_phone_gets_it_through_the_proxy_without_secrets(self):
         self.assertTrue(tool_proxy._helper_allowed("GET", "/local/doing?session=abc-1"))
-        for bad in ("/local/doing", "/local/doing?session=../x", "/local/doing?session=a&x=1"):
+        for bad in ("/local/doing", "/local/doing?session=../x", "/local/doing?session=a&x=1", "/local/doing?session=a&have=../x", "/local/doing?session=a&have=1-2&x=1", "/local/busy?session=a&have=1-2"):
             self.assertFalse(tool_proxy._helper_allowed("GET", bad))
+        self.assertTrue(tool_proxy._helper_allowed("GET", "/local/doing?session=abc-1&have=1f-2a"))
+        self.assertEqual(tool_proxy._public_helper("/local/doing?session=a&have=1-2", {"same": True}), {"same": True, "steps": []})
         self.assertFalse(tool_proxy._helper_allowed("POST", "/local/doing"))
         got = tool_proxy._redact(tool_proxy._public_helper("/local/doing?session=a", {
             "found": True, "running": True, "skipped": 2, "partial": False, "path": "/home/x",
-            "steps": [{"kind": "tool", "name": "Bash", "text": "curl -H 'Authorization: Bearer abcdef'", "state": "run", "raw": "x"}]}))
+            "steps": [{"kind": "tool", "name": "Bash", "text": "curl -H 'Authorization: Bearer abcdef'", "state": "run", "raw": "x", "since": 5.0, "full": "\ncurl -H 'Authorization: Bearer abcdef'"}]}))
         self.assertEqual({k: v for k, v in got.items() if k != "steps"}, {"found": True, "running": True, "skipped": 2, "partial": False})
-        self.assertEqual(set(got["steps"][0]), {"kind", "name", "text", "state"})
-        self.assertNotIn("abcdef", got["steps"][0]["text"])
+        self.assertEqual(set(got["steps"][0]), {"kind", "name", "text", "state", "full", "since"})
+        self.assertNotIn("abcdef", got["steps"][0]["text"] + got["steps"][0]["full"])
 
 
 if __name__ == "__main__":

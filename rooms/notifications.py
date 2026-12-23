@@ -22,6 +22,11 @@ def device_name(user_agent):
     return re.sub(r"[^ -~]", "?", name)[:60]
 
 
+def for_device(message, text):
+    """What one device gets. The excerpt of the message only leaves the core for a device that asked for it."""
+    return message if text else {k: v for k, v in message.items() if k != "text"}
+
+
 class Notifications:
     def __init__(self, log=None):
         self.log_path = log

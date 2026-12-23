@@ -34,13 +34,13 @@ class FcmTest(unittest.TestCase):
         self.core._fcm = self.fcm
         self.core._push = Mock()
 
-    def post(self, key, token):
+    def post(self, key, token, **more):
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core, remote=True))
         with server:
             thread = threading.Thread(target=server.handle_request, daemon=True)
             thread.start()
             req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/push/fcm",
-                                         json.dumps({"device": self.device, "token": token, "as": USER}).encode(),
+                                         json.dumps({"device": self.device, "token": token, "as": USER, **more}).encode(),
                                          {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=4) as response:
@@ -75,6 +75,16 @@ class FcmTest(unittest.TestCase):
         self.assertEqual(self.post(self.key, ""), 200)
         self.send()
         self.session.post.assert_called_once()
+
+    def test_text_only_for_the_phone_that_asked(self):
+        for more, wanted in (({}, None), ({"text": True}, "Maple: fake secret"), ({"text": False}, None)):
+            self.assertEqual(self.post(self.key, "token", **more), 200)
+            self.core._push_post(self.room, "agent1", [USER], False, False, text="fake secret")
+            self.fcm.worker.submit(lambda: None).result(timeout=2)
+            data = self.session.post.call_args.kwargs["json"]["message"]["data"]
+            self.assertEqual((data.get("text") or "").replace("：", ": ") or None, wanted)
+            if not wanted:
+                self.assertNotIn("fake secret", json.dumps(data))
 
     def test_disabled_and_revoked_keep_web_push(self):
         self.core._fcm = None

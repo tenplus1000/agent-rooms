@@ -259,6 +259,122 @@ public class RoomsTest {
         }
     }
 
+    private static String state(MainActivity page) throws Exception {
+        String[] view = new String[1];
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> view[0] = page.getLifecycle().getCurrentState()
+            + " window=" + page.hasWindowFocus() + " web=" + page.getBridge().getWebView().hasFocus()
+            + " on=" + page.getCurrentFocus() + " covered=" + shown(page, R.id.origin) + shown(page, R.id.loading));
+        return view[0] + " page=" + js(page, "[typeof chatId === 'undefined' ? '-' : chatId, document.visibilityState, document.hasFocus()].join()");
+    }
+
+    private static boolean alerted(NotificationManager manager, Context app, Map<String, String> data) throws Exception {
+        manager.cancel(data.get("tag"), 1);
+        Alerts.show(app, data);
+        for (int i = 0; i < 15; i++) {
+            Thread.sleep(100);
+            for (StatusBarNotification n : manager.getActiveNotifications()) if (data.get("tag").equals(n.getTag())) return true;
+        }
+        return false;
+    }
+
+    // Same prepared emulator.
+    @Test public void messageTextShowsOnlyWhenChosen() throws Exception {
+        assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SharedPreferences prefs = Alerts.prefs(app);
+        int mode = prefs.getInt("mode", 0);
+        boolean text = Alerts.text(app);
+        try {
+            for (boolean wanted : new boolean[]{false, true}) {
+                prefs.edit().putInt("mode", 1).putBoolean("text", wanted).commit();
+                manager.cancel("test-text", 1);
+                assertTrue(Alerts.show(app, new HashMap<>(Map.of("title", "Maple", "body", "Maple is talking to you", "text",
+                    "The build is done", "tag", "test-text", "room", "D1", "device", new CoreStore(app).active().id()))));
+                Thread.sleep(500);
+                String seen = null;
+                for (StatusBarNotification n : manager.getActiveNotifications())
+                    if ("test-text".equals(n.getTag())) seen = n.getNotification().extras.getString(android.app.Notification.EXTRA_TEXT);
+                assertEquals(wanted ? "The build is done" : "Maple is talking to you", seen);
+            }
+        } finally {
+            manager.cancel("test-text", 1);
+            prefs.edit().putInt("mode", mode).putBoolean("text", text).commit();
+        }
+    }
+
+    // Same prepared emulator. Four alerts without a group are what makes Android bundle them.
+    @Test public void conversationsCanKeepTheirAlertsApart() throws Exception {
+        assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SharedPreferences prefs = Alerts.prefs(app);
+        int mode = prefs.getInt("mode", 0);
+        boolean apart = Alerts.apart(app);
+        String[] rooms = {"D1", "D2", "R1", "R2", "R3"};
+        try {
+            for (boolean wanted : new boolean[]{false, true}) {
+                prefs.edit().putInt("mode", 1).putBoolean("apart", wanted).commit();
+                for (String room : rooms) {
+                    manager.cancel("test-" + room, 1);
+                    assertTrue(Alerts.show(app, new HashMap<>(Map.of("title", room, "body", "Maple", "tag", "test-" + room,
+                        "room", room, "device", new CoreStore(app).active().id()))));
+                }
+                Thread.sleep(2000);
+                java.util.Set<String> groups = new java.util.HashSet<>();
+                int found = 0;
+                for (StatusBarNotification n : manager.getActiveNotifications())
+                    if (n.getTag() != null && n.getTag().startsWith("test-")) {
+                        found++;
+                        groups.add(n.getGroupKey());
+                    }
+                assertEquals(rooms.length, found);
+                assertEquals(wanted ? rooms.length : 1, groups.size());
+            }
+        } finally {
+            for (String room : rooms) manager.cancel("test-" + room, 1);
+            SharedPreferences.Editor back = prefs.edit().putInt("mode", mode);
+            (apart ? back.putBoolean("apart", true) : back.remove("apart")).commit();
+        }
+    }
+
+    // Same prepared emulator, with rooms R1 and R2.
+    @Test public void noAlertForTheRoomOnScreen() throws Exception {
+        assumeTrue("yes".equals(InstrumentationRegistry.getArguments().getString("testAlerts")));
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        SharedPreferences prefs = Alerts.prefs(app);
+        int mode = prefs.getInt("mode", 0);
+        Map<String, String> data = new HashMap<>();
+        data.put("title", "Test alert");
+        data.put("body", "Maple");
+        data.put("tag", "test-viewing");
+        data.put("device", new CoreStore(app).active().id());
+        try (ActivityScenario<MainActivity> visible = ActivityScenario.launch(MainActivity.class)) {
+            prefs.edit().putInt("mode", 1).commit();
+            MainActivity[] found = new MainActivity[1];
+            visible.onActivity(activity -> found[0] = activity);
+            for (int i = 0; i < 100 && !"true".equals(js(found[0], "typeof S === 'object' && !!S.ov")); i++) Thread.sleep(200);
+            js(found[0], "openWin('R1'); 0");
+            for (int i = 0; i < 50 && !"true".equals(js(found[0], "chatId === 'R1' && document.hasFocus()")); i++) Thread.sleep(100);
+            data.put("room", "R1");
+            assertFalse("The room on screen: " + state(found[0]), alerted(manager, app, data));
+            data.put("room", "R2");
+            assertTrue("Another room", alerted(manager, app, data));
+            data.put("room", "R1");
+            js(found[0], "closeWin('R1'); 0");
+            assertTrue("Back on the map", alerted(manager, app, data));
+            js(found[0], "openWin('R1'); 0");
+            Thread.sleep(1000);
+            assertFalse("Opened again", alerted(manager, app, data));
+            visible.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            assertTrue("App in the background", alerted(manager, app, data));
+        } finally {
+            manager.cancel("test-viewing", 1);
+            prefs.edit().putInt("mode", mode).commit();
+        }
+    }
+
     private static String js(MainActivity page, String script) throws Exception {
         ArrayBlockingQueue<String> result = new ArrayBlockingQueue<>(1);
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->

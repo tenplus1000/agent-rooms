@@ -34,6 +34,10 @@
     <string name="power_title">Receive notifications in the background</string>
     <string name="awake">Stay awake with the screen off</string>
     <string name="awake_hint">Alerts arrive within seconds but the battery drains faster. Turn it off and they may wait until you wake the phone. You can swipe away the status notification or turn off its category. Alerts still arrive.</string>
+    <string name="message">Show message text in notifications</string>
+    <string name="message_hint">Off: only who is calling you and where. On: alerts on this phone include the start of the message, possibly on the lock screen too.</string>
+    <string name="apart">Separate alerts per conversation</string>
+    <string name="apart_hint">Off: Android bundles them together. On: each direct message or room stands on its own. Android may still put them all under one Agent Rooms heading, which an app cannot remove.</string>
     <string name="downloading">Downloading. The file goes to your Downloads folder.</string>
     <string name="download_failed">Cannot start the download. Check that Downloads is enabled in Android settings.</string>
     <string name="image_failed">Cannot attach this image. It may be larger than 25 MB, or the keyboard no longer has it.</string>

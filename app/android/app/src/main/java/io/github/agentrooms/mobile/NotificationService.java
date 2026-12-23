@@ -30,7 +30,7 @@ public final class NotificationService extends Service {
     private volatile Thread reader;
     private volatile HttpsURLConnection active;
     private int minutes;
-    private boolean shown, clipboard;
+    private boolean shown, clipboard, text;
     private PowerManager.WakeLock awake, alerting;
     // SharedPreferences only keeps a weak reference to its listeners.
     private final SharedPreferences.OnSharedPreferenceChangeListener language = (prefs, origin) -> translate();
@@ -88,17 +88,19 @@ public final class NotificationService extends Service {
         int interval = Alerts.prefs(this).getInt("minutes", 2);
         keepAwake(true);
         boolean clips = Alerts.clipboard(this);
-        if (reader != null && minutes == interval && clipboard == clips) return START_STICKY;
+        boolean texts = Alerts.text(this);
+        if (reader != null && minutes == interval && clipboard == clips && text == texts) return START_STICKY;
         stopReading();
         if (shown && clipboard != clips) translate();
         minutes = interval;
         clipboard = clips;
+        text = texts;
         if (!shown) {
             Alerts.statusChannel(this);
             startForeground(ID, status());
             shown = true;
         }
-        reader = new Thread(() -> listen(interval, clips), "rooms-notifications");
+        reader = new Thread(() -> listen(interval, clips, texts), "rooms-notifications");
         reader.start();
         return START_STICKY;
     }
@@ -155,7 +157,7 @@ public final class NotificationService extends Service {
         } catch (RuntimeException ignored) { /* Too large for the system, or no clipboard. Never log the text. */ }
     }
 
-    private void listen(int interval, boolean clips) {
+    private void listen(int interval, boolean clips, boolean texts) {
         int delay = 2;
         String cursor = "";
         while (running() && Alerts.enabled(this) && !Alerts.fcm(this)) {
@@ -165,7 +167,7 @@ public final class NotificationService extends Service {
                 if (core == null) break;
                 keepAwake(true);
                 conn = (HttpsURLConnection) new URL(core.origin() + "/api/notifications?heartbeat=" + interval
-                    + (clips ? "&clipboard=1" : "")).openConnection();
+                    + (clips ? "&clipboard=1" : "") + (texts ? "&text=1" : "")).openConnection();
                 if (!running()) return;
                 active = conn;
                 conn.setConnectTimeout(15000);
@@ -201,6 +203,7 @@ public final class NotificationService extends Service {
                                 JSONObject event = new JSONObject(data);
                                 Map<String, String> fields = new HashMap<>();
                                 for (String k : new String[]{"title", "body", "tag", "room"}) fields.put(k, event.getString(k));
+                                fields.put("text", event.optString("text"));
                                 fields.put("device", core.id());
                                 // A packet wakes the CPU only briefly. Stay awake until the alert is up and reported.
                                 alerting.acquire(ALERT_MS);

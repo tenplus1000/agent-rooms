@@ -254,6 +254,8 @@ class TriggerTest(unittest.TestCase):
         self.assertEqual([m["kind"] for m in self.pushed()], ["reply"])
         self.core.post("s-res", desk, "@工人 這件你接著做")               # 主人在專屬管道 @ 成員派工：不推
         self.assertEqual(self.pushed(), [])
+        self.core.post("s-res", desk, "@管家 合併後同步沒成功")             # 主人只 @ 自己：寫給自己的提醒，不推
+        self.assertEqual(self.pushed(), [])
 
     def test_reply_in_a_room_the_user_bound_as_chat(self):
         self.core.post("s-host", self.room, self.SECRET)
@@ -284,6 +286,40 @@ class TriggerTest(unittest.TestCase):
         got = self.pushed()
         self.assertEqual([m["kind"] for m in got], ["paused"])                # 互相 @ 超過上限：推一次
         self.assert_no_content(got)
+
+    def test_text_goes_only_to_the_device_that_asked(self):
+        other = Browser(9)
+        self.core.push_subscribe(USER, other.subscription(), "電腦", text=True)
+        def got():
+            out = {s["endpoint"]: json.loads((other if s["endpoint"] == other.endpoint else self.phone).decrypt(s["body"]))
+                   for s in self.service.sent}
+            self.service.sent.clear()
+            return out[self.phone.endpoint], out[other.endpoint]
+        self.core.post("s-work", self.room, f"@{USER} **{self.SECRET}**\n\n| a | b |\n|---|---|\n看 [文件](https://example.org/x)")
+        off, on = got()
+        self.assertNotIn("text", off)
+        self.assert_no_content([off])
+        self.assertEqual(on.pop("text"), f"工人：@{USER} {self.SECRET} | a | b | 看 文件")
+        self.assertEqual(on, off)                                            # 其他欄位兩台一樣
+        self.core.post("s-work", self.room, f"@{USER} " + "長" * 5000)       # 截短，也塞得進一個加密 record
+        self.assertLess(len(got()[1]["text"]), 260)
+        self.core.push_subscribe(USER, other.subscription(), "電腦")         # 舊頁面沒說要不要：照原本的
+        self.assertEqual({d["label"]: d["text"] for d in self.core.push_info(USER)["devices"]}, {"手機": False, "電腦": True})
+        self.core.push_subscribe(USER, other.subscription(), "電腦", text=False)
+        self.core.post("s-work", self.room, f"@{USER} {self.SECRET}")
+        self.assert_no_content(got())
+        self.core.set_paused("s-host", self.room, True)
+        self.assertNotIn("text", got()[1])
+
+    def test_direct_message_text_starts_at_the_beginning_of_the_answer(self):
+        self.core.push_subscribe(USER, self.phone.subscription(), "手機", text=True)
+        dm = self.core.open_dm(USER, "s-work")["room_id"]
+        seq = self.core.post(USER, dm, "好了嗎")["seq"]
+        self.core.ack("s-work", dm, seq)
+        self.core.dm_answer("s-work", "收尾", parts=[{"text": "開頭 " + "甲" * 7990}, {"text": "乙" * 7990}, {"text": "收尾"}])
+        got = self.pushed()
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]["text"].startswith("開頭 甲"))
 
     def test_only_the_user_subscribes(self):
         with self.assertRaises(RoomError) as caught:

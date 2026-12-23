@@ -3,12 +3,20 @@
 
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check.py
 截圖在印出來的暫存資料夾裡。埠被佔用時用 UI_CHECK_PORT=<別的埠>。英文介面在 tests/ui_check_en.py。
+
+只有每一項都跑完才印通過（tests/ui_tally.py）。預計項數是下面的 EXPECTED：寫死的上次完整跑的數。
+不用數原始碼裡的 check（迴圈、手機和電腦各跑一次，數不準），也不記在檔案裡（新的副本沒有上次）。
+加減檢查時跟著改；忘了改，跑完會說項數對不上。
 """
 import base64, json, os, re, select, socket, socketserver, subprocess, sys, tempfile, threading, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
 from cli_bridge import WS  # noqa: E402
+from ui_tally import Tally  # noqa: E402
+
+EXPECTED = 1388
+tally = Tally(EXPECTED)
 
 PORT = int(os.environ.get("UI_CHECK_PORT", "8795"))      # 連用三個埠：核心、遠端入口、假小幫手；同時跑兩份就給不同的
 HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795              # DEBUG：Chrome 除錯協定
@@ -64,9 +72,10 @@ REMOTE = PORT + 1
 env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
            PYTHONPATH=ROOT)
 def spawn_core():
-    return subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return tally.spawn([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+tally.require_free(PORT, REMOTE, HELPER, DEBUG)
 core = spawn_core()
 time.sleep(1.2)
 BASE = f"http://127.0.0.1:{PORT}"
@@ -117,7 +126,7 @@ H = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")
 if not H:
     sys.exit("找不到 headless Chrome：用 CHROME=<路徑> 指定")
-chrome = subprocess.Popen([H, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
+chrome = tally.spawn([H, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
                            # http 非安全來源的對照：同一個核心用不是 localhost 的名字開，瀏覽器就不給 service worker／推播
                            "--host-resolver-rules=MAP rooms-http.test 127.0.0.1",
                            f"--user-data-dir={data}/chrome", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -257,11 +266,8 @@ def roombar_clear():
                 if (!skip.has(n) && !bar.contains(n) && !n.closest('#svg')) clean = false;
         return top && clean; })()""")
 
-results = []
-
-
 def check(name, ok):
-    results.append((name, bool(ok)))
+    tally.add(name, ok)
     print("✓" if ok else "✗", name)
 
 
@@ -625,6 +631,103 @@ def check_app():
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
 
 
+def check_push_text(mobile):
+    """「通知顯示訊息內容」照核心登記的畫，按了把這台要不要內容送給核心；沒送成就退回去。預設不顯示。"""
+    device = "手機" if mobile else "電腦"
+    ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if mobile else 1400, height=860 if mobile else 900, deviceScaleFactor=1, mobile=mobile)
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    js("""(() => { let text = false; const real = api; window.__asked = []; window.__fail = false; store.set('pushText', false);
+        const sub = { endpoint: 'https://push.example.com/x', options: { applicationServerKey: new ArrayBuffer(0) }, toJSON: () => ({ endpoint: 'x' }) };
+        pwa.reg = { pushManager: { getSubscription: async () => sub } }; pushHash = async () => 'me';
+        Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'granted' });
+        api = async (m, p, a, ...r) => { if (p === '/api/push') return { supported: true, key: '', devices: [{ id: 'me', label: '這台', service: 'x', text }] };
+            if (p === '/api/push/subscribe') { if (__fail) throw new Error('斷線'); __asked.push(a.text); text = a.text; return {}; }
+            return real(m, p, a, ...r); };
+        appPanel(); })()""")
+    button = "document.querySelector('#appPanel #pushText')"
+    until("!!" + button)
+    check(f"{device}：通知內容預設不顯示，面板也寫明分組由瀏覽器決定", js(button + "?.textContent") == "不顯示"
+          and "由瀏覽器和系統決定" in (js("document.querySelector('#appPanel').innerText") or ""))
+    js(button + "?.click()"); until(button + "?.textContent === '顯示'")
+    check(f"{device}：打開後告訴核心這台要內容", js("[__asked.join(), store.get('pushText')].join('|')") == "true|true")
+    shot(f"{device}通知設定")
+    js("__fail = true; " + button + "?.click()"); until("document.querySelector('#appPanel').innerText.includes('斷線')")
+    check(f"{device}：沒送成就維持原樣", js(button + "?.textContent") == "顯示" and js("store.get('pushText')") is True)
+    js("__fail = false; " + button + "?.click()"); until(button + "?.textContent === '不顯示'")
+    check(f"{device}：關掉後告訴核心不要內容", js("__asked.at(-1)") is False and js("store.get('pushText')") is False)
+    ws.cdp("Emulation.clearDeviceMetricsOverride")
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+
+
+def check_viewing(mobile):
+    """正在看的房間或私訊不跳通知：把推播直接交給真的 service worker，看它有沒有顯示。別間、回地圖、切到背景、人在別的視窗都照常。"""
+    device = "手機" if mobile else "電腦"
+    if mobile:
+        ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+    until("navigator.serviceWorker.getRegistration().then(r => !!(r && r.active)) && !!navigator.serviceWorker.controller")
+    dm = call("POST", "/api/dm", session="a2")["room_id"]; sync()
+    ws.serial += 1
+    ws.send({"id": ws.serial, "method": "ServiceWorker.enable", "params": {}})
+    reg, ws.deadline = None, time.monotonic() + 10
+    while not reg:                         # 編號在事件裡；cdp() 會把事件丟掉，所以自己收
+        msg = ws.recv()
+        if msg.get("method") == "ServiceWorker.workerRegistrationUpdated":
+            reg = next((r["registrationId"] for r in msg["params"]["registrations"]
+                        if r["scopeURL"] == BASE + "/" and not r["isDeleted"]), None)
+
+    # headless shell 一律不准通知，所以連進 service worker，記下它要顯示哪幾則
+    worker = TcpWS(next(t for t in json.loads(urllib.request.urlopen(f"http://127.0.0.1:{DEBUG}/json").read())
+                        if t["type"] == "service_worker" and t["url"].startswith(BASE))["webSocketDebuggerUrl"])
+    inside = lambda expr: worker.cdp("Runtime.evaluate", expression=expr, returnByValue=True)["result"].get("value")
+    inside("self.__shown = []; registration.showNotification = async (title, o) => { __shown.push(o.tag); self.__body = o.body; }; 0")
+
+    def alerted(rid, wait=1.6):
+        inside("__shown.length = 0")
+        ws.cdp("ServiceWorker.deliverPushMessage", origin=BASE, registrationId=reg,
+               data=json.dumps({"kind": "dm", "room": rid, "title": "工人A", "body": "工人A 在跟你對話", "tag": rid + "-dm"}))
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if inside(f"__shown.includes('{rid}-dm')"):
+                return True
+            time.sleep(0.05)
+        return False
+
+    for extra, wanted in (({}, "工人A 在跟你對話"), ({"text": "建好了"}, "建好了")):
+        ws.cdp("ServiceWorker.deliverPushMessage", origin=BASE, registrationId=reg,
+               data=json.dumps({"kind": "dm", "room": dm, "title": "工人A", "body": "工人A 在跟你對話", "tag": "text", **extra}))
+        end = time.monotonic() + 1.6
+        while time.monotonic() < end and inside("self.__body") != wanted:
+            time.sleep(0.05)
+        check(f"{device}：核心{'有' if extra else '沒'}送內容，通知就{'顯示內容' if extra else '只寫誰找你'}", inside("self.__body") == wanted)
+    for place, rid in (("私訊", dm), ("房間", r1)):
+        check(f"{device}：在地圖上，{place}的通知照跳", alerted(rid))
+        js(f"openWin('{rid}')"); settle()
+        check(f"{device}：正在看的{place}不跳通知", not alerted(rid))
+        check(f"{device}：看著{place}時，別間的通知照跳", alerted(r2))
+        js("Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })")
+        check(f"{device}：{place}開著但切到背景，照跳", alerted(rid))
+        js("delete document.visibilityState; document.hasFocus = () => false")
+        check(f"{device}：{place}開著但人在別的視窗，照跳", alerted(rid))
+        js("delete document.hasFocus")
+        check(f"{device}：回到眼前又不跳", not alerted(rid))
+        js("window.__ask = viewingRoom; viewingRoom = () => { throw new Error('卡住') }")
+        check(f"{device}：頁面沒回答就照跳", alerted(rid, 3.8))      # service worker 等 3 秒才顯示
+        js("viewingRoom = r => { const end = performance.now() + 1500; while (performance.now() < end); return __ask(r); }")
+        check(f"{device}：頁面忙著畫、1.5 秒才回答，正在看的{place}還是不跳", not alerted(rid, 2.5))
+        js("viewingRoom = __ask")
+        js(f"closeWin('{rid}')"); settle()
+        check(f"{device}：關掉{place}後照跳", alerted(rid))
+    if mobile:                             # 上下疊著兩個對話：只有最上面那個算在看
+        js(f"openWin('{r1}')"); settle(); js(f"openWin('{dm}')"); settle()
+        check("手機：壓在下面的那間照跳，最上面的不跳", alerted(r1) and not alerted(dm))
+        js(f"closeWin('{dm}'); closeWin('{r1}')"); settle()
+    worker.sock.close()
+    ws.cdp("ServiceWorker.disable")
+    ws.cdp("Emulation.clearDeviceMetricsOverride")
+    ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
+
+
 def check_reload():
     """App 沒有網址列：手機頂端下拉重新載入、設定裡的重新載入鈕、新版提示（點了才重載）、sw 帶單色 badge。"""
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
@@ -954,6 +1057,64 @@ def f():
 結尾段落"""
 MD_XSS = """XSS樣本 <script>window.__xss=1</script> <img src=x onerror="window.__xss=2"> [點我](javascript:window.__xss=3) <b>粗？</b>
 [資料](data:text/html,hi) javascript:window.__xss=4 `<script>window.__xss=5</script>`"""
+
+
+MD_TABLES = """表格樣本：三套工具的對照是：
+| | 電腦 → 手機 | 手機 → 電腦 |
+|---|:---:|--:|
+| Windows 手機連結 | **自動** | a\\|b |
+| KDE Connect | 自動 |
+
+1. 清單裡的表格
+   | 欄 | 值 |
+   |---|---|
+   | x | y |
+
+| 一 | 二 | 三 | 四 | 五 | 六 |
+|---|---|---|---|---|---|
+| %s |
+
+這行有 a | b 但不是表格
+|---|
+
+```
+| 程 | 式 |
+|---|---|
+```""" % " | ".join(["這一格的字比較長，要能在裡面換行，不要把整個畫面撐開"] * 6)
+
+
+def check_tables(mobile, room, who):
+    """GFM 表格：私訊和房間同一套；空的表頭格、緊接在文字後面、寬表格只在自己的框裡捲。"""
+    device = "手機" if mobile else "電腦"
+    dm = call("POST", "/api/dm", session=who)["room_id"]; sync()
+    for place, rid in (("私訊", dm), ("房間", room)):
+        call("POST", f"/api/rooms/{rid}/post", text=MD_TABLES, **{"as": "user"})
+        js(f"openWin('{rid}')"); settle()
+        pick = f"[...document.querySelectorAll('[data-win={rid}] .msg .body')].filter(b => (b.dataset.raw || '').startsWith('表格樣本')).at(-1)"
+        until("!!" + pick, 6)
+        js(f"{pick}.scrollIntoView({{block:'start'}})"); settle()
+        got = js(f"""(() => {{
+            const b = {pick}, tables = [...b.querySelectorAll('table')];
+            const rows = t => [...t.rows].map(r => [...r.cells].map(c => c.textContent));
+            const wide = tables[2]?.parentElement, log = b.closest('.log'), box = b.getBoundingClientRect();
+            if (wide) wide.scrollLeft = 80;
+            return {{ rows: tables.slice(0, 2).map(rows), n: tables.length, head: tables[0]?.rows[0].cells[0].tagName,
+                align: tables[0] && [...tables[0].rows[1].cells].map(c => getComputedStyle(c).textAlign), bold: !!tables[0]?.querySelector('td strong'),
+                nested: !!b.querySelector('li table'), left: b.textContent.includes('這行有 a | b 但不是表格'), pre: b.querySelector('pre')?.textContent,
+                scrolled: wide?.scrollLeft, fits: !!wide && wide.getBoundingClientRect().right <= box.right + 1,
+                page: log.scrollWidth <= log.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+                cell: tables[2]?.rows[1].cells[0].getBoundingClientRect().width }};
+        }})()""")
+        label = f"{device}{place}："
+        check(label + "表頭第一格是空的、緊接在文字後面的表格排得出來，少的格子補空的", got["rows"] and got["rows"][0] == [
+            ["", "電腦 → 手機", "手機 → 電腦"], ["Windows 手機連結", "自動", "a|b"], ["KDE Connect", "自動", ""]] and got["head"] == "TH")
+        check(label + "格子裡的粗體和對齊", got["bold"] and got["align"] == ["left", "center", "right"])
+        check(label + "清單裡的表格留在那一項裡", got["nested"] and got["rows"][1] == [["欄", "值"], ["x", "y"]])
+        check(label + "格數不合的和程式碼區塊裡的不當成表格", got["n"] == 3 and got["left"] and "|---|---|" in (got["pre"] or ""))
+        check(label + "寬表格在自己的框裡橫向捲，畫面不被撐開，格子不會擠成一個字寬",
+              got.get("scrolled") == 80 and got["fits"] and got["page"] and got["cell"] > 100)
+        shot(f"{device}{place}表格")
+        js(f"closeWin('{rid}')"); settle()
 
 
 def check_quotes(mobile):
@@ -1948,6 +2109,31 @@ def check_send_now(mobile):
     shot(f"立刻送-{device}-視窗成員的原因")
     press(f"{bar} [data-act=nowwhy]")
     check(f"{device}：再點收起來", "不能立刻送" in dm_bar() and "直接打字" not in dm_bar())
+    # 知道它在跑什麼：那裡改寫指令、跑了多久、大約還要多久
+    js("""(() => { const old = local; window.__run = { running: true, now: { name: 'Bash', text: 'pytest -q', since: 100, ran: 130.2 } };
+        local = async (method, path, data) => path === '/local/busy' ? __run : old(method, path, data); })()""")
+    run = f"{bar} .nowrun"
+    secs = lambda: (lambda m: int(m[1]) * 60 + int(m[2]) if m else -1)(re.search(r"正在跑：pytest -q（已 (\d+) 分 (\d+) 秒）", dm_bar()))
+    until(f"!!document.querySelector('{run}')", 6)
+    first = secs(); time.sleep(2.2)
+    check(f"{device}：等它收到時寫正在跑什麼、跑了多久，每秒往上數，不再寫不能立刻送", 130 <= first <= 137 and first + 2 <= secs() <= first + 4 and "不能立刻送" not in dm_bar())
+    fits = f"(() => {{ const b = document.querySelector('{bar}'), t = b.querySelector('.nowrun .t').getBoundingClientRect(), r = b.getBoundingClientRect(); return b.scrollWidth <= b.clientWidth && t.right <= r.right + 1 && t.width > 0; }})()"
+    shot(f"正在跑-{device}-沒估")
+    if visible(run):
+        press(run)
+    check(f"{device}：點那一行看得到為什麼不能立刻送", "直接打字" in dm_bar() and big(run))
+    js(f"document.querySelector('{run}')?.click()")
+    js("__run = { running: true, now: { name: 'Shell', text: 'python3 -m pytest -q tests/test_something.py '.repeat(6), since: 200, ran: 130, usual: 310 } }")
+    until(f"document.querySelector('{bar}').textContent.includes('大約還要')", 6)
+    check(f"{device}：以前跑過同一條就寫大約還要多久，指令太長也看得到時間", "，大約還要 3 分）" in dm_bar() and js(fits))
+    shot(f"正在跑-{device}-有估")
+    js("__run = { running: true, now: { name: 'Shell', text: 'make', since: 300, ran: 400, usual: 100 } }"); until(f"document.querySelector('{bar}').textContent.includes('平常約')", 6)
+    check(f"{device}：超過平常的時間就寫平常多久，不寫還要多久", "（已 6 分 4" in dm_bar() and "，平常約 2 分）" in dm_bar() and "還要" not in dm_bar())
+    js("__run = { running: true }"); until(f"document.querySelector('{bar}').textContent.includes('正在想下一步')", 6)
+    check(f"{device}：在忙但沒在跑指令也說得出來", "沒有在跑指令" in dm_bar() and "已 " not in dm_bar())
+    ack(room); sync()
+    check(f"{device}：收到了就不寫正在跑什麼", "正在回答" in dm_bar() and "正在跑" not in dm_bar() and "沒有在跑指令" not in dm_bar())
+    js("__run = { running: false }"); until("!Object.values(S.wins).some(w => w.dm?.busy)", 6)
     done()
     # 房間訊息
     call("POST", "/api/windows", sessions=[], windows=[])
@@ -2179,10 +2365,10 @@ def check_doing(mobile):
         const long = 'cd /home/user/project && ' + 'python3 -m pytest -q tests/test_something.py && '.repeat(8);
         window.__doing = { found: true, running: true, skipped: 0, partial: false, steps: [
           { kind: 'think', name: '', text: '先看失敗的測試在哪', state: 'done' }, { kind: 'text', name: '', text: '我先跑一次測試。', state: 'done' },
-          { kind: 'tool', name: 'Bash', text: long, state: 'done' }, { kind: 'tool', name: 'Read', text: '/home/user/<b>x</b>.py', state: 'bad' },
+          { kind: 'tool', name: 'Bash', text: long.slice(0, 200) + '…', full: long + '\\n第二行到底', since: 1, state: 'done' }, { kind: 'tool', name: 'Read', text: '/home/user/<b>x</b>.py', state: 'bad' },
           { kind: 'tool', name: 'Edit', text: 'rooms/core.py', state: 'run' }] };
-        local = async (method, path) => { if (window.__helperOff) throw new Error('Failed to fetch');      // 沒開：每條路徑都連不上，30 秒一次的重問也一樣
-          if (path === '/local/doing') { __asked++; if (window.__doingFail) throw new Error(__doingFail); return __doing; }
+        local = async (method, path, data) => { if (window.__helperOff) throw new Error('Failed to fetch');      // 沒開：每條路徑都連不上，30 秒一次的重問也一樣
+          if (path === '/local/doing') { __asked++; if (window.__doingFail) throw new Error(__doingFail); return data?.have && data.have === __doing.rev ? (window.__same = true, { same: true }) : __doing; }
           return path === '/local/chat' ? { state: 'open' } : {}; }; })()""")
     call("POST", "/api/windows", sessions=[who], windows=[who])
     room = call("POST", "/api/dm", session=who)["room_id"]; sync()
@@ -2198,7 +2384,48 @@ def check_doing(mobile):
     check(f"{device}：點開看到它這一輪的步驟", all(t in text() for t in ("先看失敗的測試在哪", "我先跑一次測試。", "Bash cd /home/user/project", "Edit rooms/core.py"))
           and js(f"document.querySelector('{toggle}').getAttribute('aria-expanded')") == "true")
     check(f"{device}：一步一行，長的截斷、不撐寬", js(f"""(() => {{ const b = document.querySelector('{box}'), h = [...b.children].map(n => n.offsetHeight);
-        return new Set(h).size === 1 && h[0] < 30 && b.scrollWidth <= b.clientWidth && b.children[2].scrollWidth > b.children[2].clientWidth; }})()"""))
+        return new Set(h).size === 1 && h[0] < 36 && b.scrollWidth <= b.clientWidth && b.children[2].scrollWidth > b.children[2].clientWidth; }})()"""))
+    long_row = f"{box} > div:nth-child(3)"
+    tail = lambda: js(f"""(() => {{ const n = document.querySelector('{long_row}'), t = n.lastChild, r = document.createRange();
+        r.setStart(t, t.length - 5); r.setEnd(t, t.length); const a = r.getBoundingClientRect(), b = document.querySelector('{box}').getBoundingClientRect();
+        return [r.toString(), a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom]; }})()""")
+    x, y = center(long_row)
+    for _ in range(12):
+        if tail()[1]:
+            break
+        if mobile:
+            gesture((360, y, -320, 0))
+        else:
+            ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=400, deltaY=0)
+        time.sleep(.25)
+    check(f"{device}：長指令左右滑看得到最後面的字，別行不跟著動", tail() == ["第二行到底", True] and js(f"document.querySelector('{box}').scrollLeft + document.querySelector('{box} > div').scrollLeft") == 0)
+    shot(f"在做什麼-{device}-滑到底")
+    slid = js(f"document.querySelector('{long_row}').scrollLeft")
+    js("__doing = { ...__doing, steps: [...__doing.steps, { kind: 'text', name: '', text: '滑到一半進來的新步驟', state: 'done' }] }")
+    until(f"document.querySelector('{box}').textContent.includes('滑到一半進來的新步驟')", 6)
+    check(f"{device}：新的一步進來，滑到一半的那行留在原地", slid > 0 and js(f"document.querySelector('{long_row}').scrollLeft") == slid)
+    js("__doing.steps.pop()"); until(f"document.querySelectorAll('{box} > div').length === 5", 6)
+    high = js(f"document.querySelector('{box}').offsetHeight")
+    press(long_row)
+    whole = js(f"""(() => {{ const b = document.querySelector('{box}'), n = document.querySelector('{long_row}'), one = b.children[0].offsetHeight;
+        return [n.offsetHeight > one * 3, n.scrollWidth <= n.clientWidth, getComputedStyle(n).whiteSpace, n.getAttribute('aria-expanded'), b.offsetHeight / innerHeight, b.children[0].offsetHeight === b.children[1].offsetHeight]; }})()""")
+    check(f"{device}：點一下展開成多行全文，換行照原樣，清單還是有高度上限", whole[:4] == [True, True, "pre-wrap", "true"] and whole[4] <= .33 and whole[5])
+    js(f"(() => {{ const b = document.querySelector('{box}'), n = document.querySelector('{long_row}'); b.scrollTop += n.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom + 8; }})()"); settle()
+    check(f"{device}：展開後上下捲看得到最後面的字", tail() == ["第二行到底", True])
+    shot(f"在做什麼-{device}-展開")
+    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 4 ? { ...s, state: 'done' } : s) }"); until(f"!document.querySelector('{box} .run')", 6)
+    if mobile:
+        js(f"(() => {{ const t = document.querySelector('{long_row}').lastChild, r = document.createRange(); r.setStart(t, 5); r.setEnd(t, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }})()"); settle()
+        css = lambda sel: js(f"getComputedStyle(document.querySelector('{sel}')).userSelect")
+        check("手機：選展開那步的字，別步和對話都選不到", css(long_row) == "text" and css(f"{box} > div") == "none" and css(".win[data-win^=D] .log .body") == "none")
+        js("getSelection().removeAllRanges()"); settle()
+    check(f"{device}：更新時展開的那步還是展開的", js(f"document.querySelector('{long_row}').classList.contains('open')"))
+    js(f"document.querySelector('{box}').scrollTop = 0; document.querySelector('{long_row}').scrollIntoView({{ block: 'nearest' }})"); settle()
+    js(f"document.querySelector('{box}').scrollTop = 0"); settle()
+    press(f"{box} > div:nth-child(1)"); press(f"{box} > div:nth-child(1)")
+    js(f"document.querySelector('{long_row}').click()")
+    check(f"{device}：再點收回一行", js(f"new Set([...document.querySelectorAll('{box} > div')].map(n => n.offsetHeight)).size") == 1 and js(f"document.querySelector('{box}').offsetHeight") == high)
+    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 4 ? { ...s, state: 'run' } : s) }"); until(f"!!document.querySelector('{box} .run')", 6)
     check(f"{device}：內容只當文字，跑到一半和出錯看得出來", "<b>x</b>" in text() and js(f"!!document.querySelector('{box} .run') && !!document.querySelector('{box} .bad')"))
     shot(f"在做什麼-{device}-點開")
     js("""__doing = { ...__doing, skipped: 7, steps: Array.from({ length: 60 }, (_, i) => ({ kind: 'tool', name: 'Bash', text: '第 ' + i + ' 步', state: 'done' })) }""")
@@ -2210,6 +2437,8 @@ def check_doing(mobile):
     js(f"document.querySelector('{box}').scrollTop = 40; __doing.steps.push({{ kind: 'tool', name: 'Bash', text: '新的一步', state: 'run' }})")
     until(f"document.querySelector('{box}').textContent.includes('新的一步')", 6)
     check(f"{device}：往上捲著看時，新的一步進來不搶位置", js(f"document.querySelector('{box}').scrollTop") == 40)
+    js("__doing.rev = '1-2'"); until("window.__same === true", 6)
+    check(f"{device}：紀錄沒變就不重傳，清單照舊", js("window.__same === true") and "新的一步" in text())
     press(toggle)
     asked = js("__asked"); time.sleep(2.6)
     check(f"{device}：收得回去，收起來就不再讀", not shown() and js("__asked") == asked and js(f"document.querySelector('{toggle}').textContent") == "▸ 正在回答…")
@@ -2722,6 +2951,9 @@ def check_desk(mobile):
 
 try:
     check_app()
+    for phone in (False, True):
+        check_viewing(phone)
+        check_push_text(phone)
     check_reload()
     for _mobile in (False, True):
         ws.cdp("Emulation.setDeviceMetricsOverride", width=412 if _mobile else 1400, height=860 if _mobile else 900, deviceScaleFactor=1, mobile=_mobile)
@@ -2757,6 +2989,7 @@ try:
     sync()
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
     check_markdown(False, md_room)
+    check_tables(False, md_room, "a2")
     check_quotes(False)
     check_sent_from(False)
     check_handoff(False)
@@ -2764,6 +2997,7 @@ try:
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_markdown(True, md_room)
+    check_tables(True, md_room, "a2")
     check_quotes(True)
     check_sent_from(True)
     check_handoff(True)
@@ -3498,7 +3732,7 @@ try:
     router = FakeOpenRouter({KA: {"limit": 10, "limit_remaining": 7.5, "limit_reset": "weekly", "usage_weekly": 2.5,
                                   "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 40 * 86400))},
                              KB: {"limit": None, "usage_weekly": 1.25, "expires_at": None}})
-    fake = subprocess.Popen([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_URL=BASE, ROOMS_OPENROUTER_URL=router.url, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir, OPENED_FILE=opened_file),
+    fake = tally.spawn([sys.executable, "-c", FAKE_LOCAL], env=dict(env, ROOMS_URL=BASE, ROOMS_OPENROUTER_URL=router.url, ROOMS_LOCAL_ORIGINS=BASE, LOOSE_FILE=loose_file, ROOMS_KEYS_DIR=keys_dir, OPENED_FILE=opened_file),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):                                 # 假的小幫手是另一支程式：等它真的開始收連線，頁面重載才找得到它
         try:
@@ -5059,5 +5293,5 @@ finally:
     chrome.terminate(); core.terminate()
     if globals().get("fake") is not None and fake.poll() is None:
         fake.terminate()          # 中途出錯也要收掉假小幫手，不然它佔著埠，下一輪整段跟著失敗
-    bad = [n for n, ok in results if not ok]
-    print(f"\n{len(results) - len(bad)}／{len(results)} 通過", "；沒過：" + "、".join(bad) if bad else "")
+
+sys.exit(tally.finish())

@@ -71,6 +71,18 @@ class NotificationsTest(unittest.TestCase):
         self.core._push_user("paused", self.room, "agent")
         self.assertEqual(stream.readline(), b"")
 
+    def test_text_only_for_the_phone_that_asked(self):
+        plain, _ = self.open(self.key)
+        asked, _ = self.open(self.key, query="?text=1")
+        self.core.post("agent", self.room, f"@{USER} fake secret")
+        got = []
+        for stream in (plain, asked):
+            stream.readline()
+            got.append(json.loads(stream.readline().removeprefix(b"data: ")))
+        self.assertNotIn("text", got[0])
+        self.assertNotIn("fake secret", json.dumps(got[0]))
+        self.assertTrue(got[1]["text"].endswith(f"@{USER} fake secret"))
+
     PHONE = "Dalvik/2.1.0 (Linux; U; Android 15; SM-A546E Build/AP3A.240905.015.A2)"
 
     def lines(self, count):

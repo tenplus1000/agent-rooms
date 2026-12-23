@@ -80,15 +80,15 @@ class SignedMemberTest(test_sigauth.Remote):
         self.assertEqual(self.signed("POST", "/api/dm", session="m1")[0], 403)
         dm = self.core.open_dm(USER, "m1")["room_id"]
         self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="嗨")[0], 403)           # 使用者還沒開口
-        self.core.post(USER, dm, "問你")
+        asked = self.core.post(USER, dm, "問你")["seq"]
         self.listen()
-        for text in ("先回一句", "再補一句"):                                                         # 可以分幾則回
-            self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text=text)[0], 200)
-        with mock.patch.object(self.core, "DM_REPLY_SECONDS", 0):
-            self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="隔了很久自己開口")[0], 403)
-            self.core.post(USER, dm, "再問")
-            self.listen()
-            self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="睡很久才回")[0], 200)     # 還沒回的，多久都能回
+        self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="先回一句")[0], 200)       # 還沒回的：第一則不用帶
+        self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="沒頭沒尾再一句")[0], 403)  # 回過了、沒指明回哪一則：自己開口
+        self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="做完了", reply_to=asked)[0], 200)   # 指明回哪一則，可以分幾則回
+        self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="亂指", reply_to=asked + 99)[0], 403)
+        self.core.post(USER, dm, "再問")
+        self.listen()
+        self.assertEqual(self.signed("POST", f"/api/rooms/{dm}/post", text="睡很久才回")[0], 200)     # 還沒回的，多久都能回
 
     def test_attachment_both_ways(self):
         dm = self.core.open_dm(USER, "m1")["room_id"]

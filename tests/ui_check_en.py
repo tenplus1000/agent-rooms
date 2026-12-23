@@ -2,11 +2,19 @@
 
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check_en.py
 用三個連著的埠（預設 8995 起；UI_CHECK_PORT 改），資料、截圖都在印出來的暫存資料夾。
+
+只有每一項都跑完才印通過（tests/ui_tally.py）。預計項數是下面的 EXPECTED：寫死的上次完整跑的數。
+不用數原始碼裡的 check（迴圈、手機和電腦各跑一次，數不準），也不記在檔案裡（新的副本沒有上次）。
+加減檢查時跟著改；忘了改，跑完會說項數對不上。
 """
 import base64, glob, json, os, socket, subprocess, sys, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "adapters", "codex_cli")]
 from cli_bridge import WS  # noqa: E402
+from ui_tally import Tally  # noqa: E402
+
+EXPECTED = 57
+tally = Tally(EXPECTED)
 
 PORT = int(os.environ.get("UI_CHECK_PORT", "8995"))
 HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795
@@ -22,10 +30,7 @@ local.accounts_view = lambda force=False: [{"name": "claude", "kind": "claude", 
     "usage": {"five_hours": {"used": 85, "resets_at": 1893456000}, "week": week}}]
 local.serve(%d)
 """ % HELPER
-for port in (PORT, PORT + 1, HELPER, DEBUG):
-    with socket.socket() as probe:
-        if probe.connect_ex(("127.0.0.1", port)) == 0:
-            sys.exit(f"埠 {port} 有人在用：用 UI_CHECK_PORT 換一組")
+tally.require_free(PORT, PORT + 1, HELPER, DEBUG)
 CHROME = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")
 if not CHROME:
@@ -45,15 +50,12 @@ env = dict(os.environ, ROOMS_KEYS_DIR=keys_dir, ROOMS_OPENROUTER_URL=router.url,
            ROOMS_USER_ID="user", ROOMS_USER_NAME="Alex", ROOMS_OWNER_LABEL="", PYTHONPATH=ROOT, ROOMS_URL=BASE,
            ROOMS_LOCAL_ORIGINS=BASE)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-procs = [subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, **quiet),
-         subprocess.Popen([sys.executable, "-c", FAKE_HELPER], env=env, **quiet),
-         subprocess.Popen([CHROME, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
+procs = [tally.spawn([sys.executable, "-m", "rooms.server"], env=env, **quiet),
+         tally.spawn([sys.executable, "-c", FAKE_HELPER], env=env, **quiet),
+         tally.spawn([CHROME, "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}", "--window-size=1400,900",
                            f"--user-data-dir={data}/chrome", "about:blank"], **quiet)]
-results = []
-
-
 def check(name, ok, detail=""):
-    results.append(bool(ok))
+    tally.add(name, ok)
     print("✓" if ok else "✗", name, "" if ok else detail)
 
 
@@ -232,5 +234,4 @@ finally:
         p.terminate()
     for p in procs:
         p.wait(timeout=10)
-print(f"{sum(results)}/{len(results)} 通過")
-sys.exit(0 if all(results) else 1)
+sys.exit(tally.finish())

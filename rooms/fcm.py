@@ -50,11 +50,11 @@ class Pusher:
         os.replace(tmp, self.path)
         self.rows = rows
 
-    def register(self, device, token, key):
+    def register(self, device, token, key, text=False):
         with self.lock:
             rows = {d: row for d, row in self.rows.items() if d != device and row["token"] != token}
             if token:
-                rows[device] = {"token": token, "key": key}
+                rows[device] = {"token": token, "key": key, **({"text": True} if text else {})}
             if len(rows) > 32:
                 del rows[next(iter(rows))]
             if rows != self.rows:
@@ -78,6 +78,8 @@ class Pusher:
                         continue
                 # Data-only: Android chooses the channel on this phone, even in the background.
                 data = {k: message[k] for k in ("title", "body", "room", "kind", "tag")}
+                if row.get("text") and message.get("text"):
+                    data["text"] = message["text"]
                 data["device"] = device
                 payload = {"token": row["token"], "data": data, "android": {"priority": "high", "ttl": "3600s"}}
                 response = self.session.post(self.url, json={"message": payload}, timeout=10, allow_redirects=False)

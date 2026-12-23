@@ -482,6 +482,12 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .dmbar .nowbtn, .queued .nowbtn { min-height: 30px; min-width: 72px; margin: -2px 0; padding: 3px 12px; border-color: var(--accent); color: var(--accent); font-size: 12px; }
 .win .dmbar .nowbtn { margin-left: auto; }
 .win .dmbar .nowbtn.cannot, .queued .nowbtn.cannot { border-color: var(--line); color: var(--dim); }
+/* 還沒收到時，它手上正在跑什麼、跑了多久：指令太長就截斷，時間一定看得到（放不下就換到下一行） */
+.win .dmbar:has(.nowrun) { flex-wrap: wrap; }
+.win .dmbar .nowrun { flex: 1 1 100%; min-width: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; border: 0; background: none; color: var(--dim); font-size: inherit; line-height: 1.6; text-align: left; }
+.win .dmbar button.nowrun { min-height: 30px; align-content: center; }
+.nowrun .cmd { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nowrun .t { font-variant-numeric: tabular-nums; }
 .nowwhy { flex-basis: 100%; color: var(--warn); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .queued { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; color: var(--dim); font-size: 12px; }
 .msg.mine .queued { justify-content: flex-end; order: 3; margin-top: 12px; }
@@ -490,7 +496,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .dmdo { flex: none; max-height: min(40%, 32vh, 230px); overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line);
   background: var(--panel2); padding: 6px 12px; font: 12px/1.7 ui-monospace, Menlo, Consolas, monospace; }
 .win .dmdo[hidden] { display: none; }
-.win .dmdo > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 每一步平常一行，左右滑看後面（右邊淡掉表示還有）；點一下展開成多行全文 */
+.win .dmdo > div { white-space: nowrap; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+.win .dmdo > div::-webkit-scrollbar { display: none; }
+.win .dmdo > div:not(.note) { cursor: pointer; }
+.win .dmdo > div:not(.note, .open) { mask-image: linear-gradient(to left, transparent, #000 28px); }
+.win .dmdo > div:not(.note, .open)::after { content: ""; display: inline-block; width: 28px; }
+.win .dmdo > .open { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .win .dmdo > div::before { content: "●"; display: inline-block; width: 1.5em; font-size: .8em; color: var(--ok); }
 .win .dmdo > .run::before { color: var(--warn); }
 .win .dmdo > .bad::before { color: var(--bad); }
@@ -517,6 +529,11 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .md li > ul, .md li > ol { margin: .3em 0 0; }
 .md pre { margin: .6em 0; padding: 8px 10px; background: rgba(127,127,127,.14); border: 1px solid var(--line); border-radius: 6px;
   overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; line-height: 1.45; font-size: .88em; }
+.md .mdt { margin: .6em 0; max-width: 100%; overflow-x: auto; white-space: normal; }
+.md table { border-collapse: collapse; line-height: 1.45; font-size: .94em; }
+.md :is(th, td) { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+.md th { background: rgba(127,127,127,.14); font-weight: 700; }
+.md :is(th, td) > div { width: max-content; max-width: 16em; }
 .md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: rgba(127,127,127,.18);
   padding: 1px 5px; border-radius: 4px; }
 .md pre code { background: none; padding: 0; font-size: inherit; }
@@ -798,6 +815,8 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .win .dmbar { font-size: 14px; min-height: 38px; }
   .win .dmbar button.dotoggle { min-height: 38px; }
   .win .dmdo { font-size: 13px; }
+  .win .dmdo > div:not(.note) { padding: 5px 0; }
+  .win .dmbar button.nowrun { min-height: 44px; }
   .win .notes { min-height: 0; }
   .win .notes .nr { flex-wrap: wrap; }
   .mobilePanel [data-member] > span { color: var(--accent); }
@@ -2278,6 +2297,28 @@ function dmBusy(s, d) {
 const NOW = { send: "立刻送", sending: "正在送…", again: "再送一次", cannot: "不能立刻送", slow: "轉送程式沒有回應，訊息還留著，等它這一輪做完會送",
   title: "不等它手上的指令跑完，現在就讓它看到（那個指令會移到背景接著跑）", wait: names => `${names} 還沒收到` };
 const NOW_LOST = 20000, QUEUE_SHOW = 5000;    // 按了這麼久沒下文就說；房間訊息過這麼久還沒收到才標，平常一兩秒就到，不閃
+// 它手上正在跑什麼：指令和跑了多久從小幫手問來（rooms/doing.py 的 busy）；以前跑過同一條才估還要多久，沒跑過就只寫跑了多久
+const RUN = { on: what => `正在跑：${what}`, idle: "沒有在跑指令，正在想下一步", ran: t => `（已 ${t}）`, left: (t, more) => `（已 ${t}，大約還要 ${more}）`,
+  over: (t, usual) => `（已 ${t}，平常約 ${usual}）`, why: "看為什麼不能立刻送" };
+function spanText(sec, rough) {
+  const n = Math.max(0, Math.round(sec));
+  if (n < 60) return `${rough ? Math.max(5, Math.ceil(n / 5) * 5) : n} 秒`;
+  const min = rough ? Math.round(n / 60) : Math.floor(n / 60);
+  if (min >= 60) return `${Math.floor(min / 60)} 小時 ${min % 60} 分`;
+  return rough ? `${min} 分` : `${min} 分 ${n % 60} 秒`;
+}
+function runTime(now) {
+  const ran = (Date.now() - now.from) / 1000, t = spanText(ran);
+  return !now.usual ? RUN.ran(t) : now.usual - ran >= 5 ? RUN.left(t, spanText(now.usual - ran, true)) : RUN.over(t, spanText(now.usual, true));
+}
+// why：{ open, press }，不能立刻送的成員點這一行看原因
+function runLine(d, why) {
+  const now = d.now, what = !now ? RUN.idle : RUN.on(["Bash", "Shell"].includes(now.name) ? now.text : [now.name, now.text].filter(Boolean).join(" "));
+  return el(why ? "button" : "div", { class: "nowrun", "aria-live": "off", ...(why ? { "data-act": "nowwhy", title: RUN.why, "aria-expanded": String(why.open),
+    on: { click: e => { e.stopPropagation(); why.press(); } } } : {}) },
+    el("span", { class: "cmd", text: (why ? why.open ? "▾ " : "▸ " : "") + what }), now ? el("span", { class: "t", text: runTime(now) }) : null);
+}
+setInterval(() => { for (const w of Object.values(S.wins)) if (w.dm?.now) { const t = w.el.querySelector(".nowrun .t"); if (t) t.textContent = runTime(w.dm.now); } }, 1000);
 const nowOf = sid => agentBy(sid)?.now || null;
 const nowLost = sid => nowOf(sid)?.asked && Date.now() - ((S.nowAt ||= {})[sid] || Infinity) > NOW_LOST;
 function nowSync() { dmSync(); for (const id of Object.keys(S.wins)) queueSync(id); }
@@ -2288,18 +2329,19 @@ async function pressNow(sids) {
   nowSync();
   setTimeout(nowSync, NOW_LOST + 500);
 }
-// key：說明展開著沒（同一處重畫時留著）
-function nowParts(sids, key) {
+// key：說明展開著沒（同一處重畫時留著）。d：私訊框，知道它在忙就寫它在跑什麼，取代「不能立刻送」那顆鈕
+function nowParts(sids, key, d) {
   const all = sids.filter(nowOf), can = all.filter(s => nowOf(s).can), cannot = all.filter(s => !nowOf(s).can);
   const idle = can.filter(s => !nowOf(s).asked || nowLost(s)), again = idle.some(s => nowOf(s).why || nowLost(s));
   const open = (S.nowWhy ||= new Set()), label = (s, why) => sids.length > 1 ? `${nameOf(s)}：${why}` : why;
   const button = (cls, props, press) => el("button", { ...props, class: "nowbtn" + cls, on: { click: e => { e.stopPropagation(); press(); } } });
+  const flip = () => { open.has(key) ? open.delete(key) : open.add(key); nowSync(); };
   return [
     idle.length ? button("", { text: again ? NOW.again : NOW.send, title: NOW.title, "data-act": "sendnow" }, () => pressNow(idle))
       : can.length ? button("", { text: NOW.sending, disabled: "", "data-act": "sendnow" }, () => {}) : null,
-    cannot.length ? button(" cannot", { text: NOW.cannot, "data-act": "nowwhy", "aria-expanded": String(open.has(key)) },
-      () => { open.has(key) ? open.delete(key) : open.add(key); nowSync(); }) : null,
+    cannot.length && !d?.busy ? button(" cannot", { text: NOW.cannot, "data-act": "nowwhy", "aria-expanded": String(open.has(key)) }, flip) : null,
     ...idle.filter(s => nowOf(s).why || nowLost(s)).map(s => el("span", { class: "nowwhy", text: label(s, nowOf(s).why || NOW.slow) })),
+    d?.busy ? runLine(d, cannot.length ? { open: open.has(key), press: flip } : null) : null,
     ...(open.has(key) ? cannot.map(s => el("span", { class: "nowwhy", text: label(s, nowOf(s).why) })) : []),
   ].filter(Boolean);
 }
@@ -2349,6 +2391,7 @@ function dmState(d) {
   if (d.phase === "failed") return { lock: true, bad: true, text: "開不了視窗：" + d.why, retry: "再試一次" };
   return { lock: true, text: "它的視窗沒開著", retry: "開視窗" };        // 從通知點進來，或視窗關了
 }
+const runKey = d => JSON.stringify([!!d.busy, d.now && [d.now.name, d.now.text, d.now.since, d.now.usual]]);
 function dmSync() {
   if (!S.ov) return;
   let bar = null;                              // 手機共用底下那欄：正在看的是私訊才鎖
@@ -2356,13 +2399,13 @@ function dmSync() {
     if (!w.dm) continue;
     const s = dmBusy(dmState(w.dm), w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
     if (!s.doing) doingOpen(id, false);        // 這一輪結束就收起來，只留最後的回答；下一輪從收著開始
-    const key = JSON.stringify([s, !!w.dm.doing]) + (s.wait ? nowKey([w.dm.session], id) : "");
+    const key = JSON.stringify([s, !!w.dm.doing]) + (s.wait ? nowKey([w.dm.session], id) + runKey(w.dm) : "");
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
       const bottom = w.log.scrollHeight - w.log.scrollTop - w.log.clientHeight < 30;     // 狀態列變高會把對話擠矮：本來在最底下就留在最底下
       strip.classList.toggle("bad", !!s.bad);
       strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm, s.doing)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
-        ...(s.wait ? nowParts([w.dm.session], id) : []),
+        ...(s.wait ? nowParts([w.dm.session], id, w.dm) : []),
         ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
       if (bottom) w.log.scrollTop = w.log.scrollHeight;
     }
@@ -2379,7 +2422,7 @@ function dmSync() {
   if (mobileLayout()) $("input").placeholder = lock ? bar.text : bar ? "跟它說話" : "輸入訊息，@名字 找人";
   dmPresence();
 }
-// ── 「正在回答…」點開看它這一輪在做什麼：本機小幫手讀它的對話紀錄（rooms/doing.py），一步一行。只看，不能從這裡操作 ──
+// ── 「正在回答…」點開看它這一輪在做什麼：本機小幫手讀它的對話紀錄（rooms/doing.py），一步一行，左右滑或點開看全文。只看，不能從這裡操作 ──
 const DOING = { answering: "正在回答…", busy: "正在做…", open: "看它這一輪在做什麼", close: "收起來", loading: "讀取中…", empty: "還沒有動作",
   helper: "看不到它在做什麼：這台電腦的本機小幫手要開著", old: "看不到它在做什麼：本機小幫手是舊版，重啟它就好",
   missing: "這台電腦上找不到它的對話紀錄", failed: why => "看不到它在做什麼：" + why,
@@ -2389,12 +2432,18 @@ const DOING_EVERY = 2000, BUSY_EVERY = 3000;
 async function busyLoad(id) {
   const d = S.wins[id]?.dm; if (!d || document.hidden || (mobileLayout() && id !== chatId)) return;
   const n = d.busyAsk = (d.busyAsk || 0) + 1;
-  let on = false;
-  try { on = !!S.local && (await local("GET", "/local/busy", { session: d.session })).running === true; } catch {}
+  let on = false, now = null;
+  try {
+    const got = S.local ? await local("GET", "/local/busy", { session: d.session }) : {};
+    on = got.running === true;
+    if (on && got.now) now = { ...got.now, from: Date.now() - got.now.ran * 1000 };      // 用這台的時鐘接著數
+  } catch {}
   if (S.wins[id]?.dm !== d || n < (d.busyGot || 0)) return;      // 晚到的舊回應不算
   d.busyGot = n;
-  if (on === !!d.busy) return;
-  d.busy = on;
+  if (now && d.now?.since === now.since && d.now.text === now.text) now.from = d.now.from;
+  const was = runKey(d);
+  Object.assign(d, { busy: on, now });
+  if (runKey(d) === was) return;
   dmSync();
 }
 setInterval(() => { for (const id of Object.keys(S.wins)) if (S.wins[id].dm) busyLoad(id); }, BUSY_EVERY);
@@ -2407,23 +2456,50 @@ function doingOpen(id, on) {
   if (!d || !!d.doing === on) return;
   const box = w.el.querySelector(".dmdo");
   clearTimeout(d.doingTimer);
-  d.doing = on; d.doingKey = "";
+  d.doing = on; d.doingKey = d.doingRev = "";
   const bottom = w.log.scrollHeight - w.log.scrollTop - w.log.clientHeight < 24;
   box.hidden = !on;
   if (bottom) requestAnimationFrame(() => { w.log.scrollTop = w.log.scrollHeight; });      // 清單把對話擠矮了，最新那則還要看得到
   box.replaceChildren(...(on ? [el("div", { class: "note", text: DOING.loading })] : []));
   if (on) doingLoad(id, d);
 }
+// 一步一列。每 2 秒更新時，還在的那幾列原地留著：展開的、滑到一半的不會被蓋回去
+function doingRows(box, rows) {
+  const have = new Map([...box.children].map(n => [n.stepKey, n])), count = {};
+  const nodes = rows.map(r => {
+    const text = r.full || r.text, base = JSON.stringify([r.kind, r.since, r.name, text]), key = base + (count[base] = (count[base] || 0) + 1);
+    let n = have.get(key);
+    if (!n) {
+      const flip = () => { n.setAttribute("aria-expanded", String(n.classList.toggle("open"))); n.scrollLeft = 0; };
+      n = el("div", r.kind === "note" ? {} : { role: "button", tabindex: "0", "aria-expanded": "false", on: {
+        click: () => { if (!n.contains(getSelection().anchorNode) || getSelection().isCollapsed) flip(); },      // 選字要複製時不收合
+        keydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } } } },
+        r.name ? el("b", { text: r.name }) : null, document.createTextNode((r.name && text ? " " : "") + text));
+      n.stepKey = key;
+    }
+    n.classList.add(r.kind);
+    for (const st of ["run", "bad"]) n.classList.toggle(st, r.state === st);      // 只動這幾個：展開（open）、正在選字（picked）留著
+    n.title = (DOING.state[r.state] ? `（${DOING.state[r.state]}）` : "") + [r.name, r.text].filter(Boolean).join(" ");
+    return n;
+  });
+  const keep = new Set(nodes);
+  for (const n of [...box.children]) if (!keep.has(n)) n.remove();
+  nodes.forEach((n, i) => { if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null); });
+}
 async function doingLoad(id, d) {
   if (S.wins[id]?.dm !== d || !d.doing) return;
   let rows;
   if (!document.hidden) {
     try {
-      const got = await local("GET", "/local/doing", { session: d.session });
-      const notes = got.partial ? [DOING.partial] : got.skipped ? [DOING.more(got.skipped)] : [];
-      rows = [...notes.map(text => ({ kind: "note", text })), ...got.steps];
-      if (!got.steps.length) rows = [{ kind: "note", text: got.found ? DOING.empty : DOING.missing }];
+      const got = await local("GET", "/local/doing", { session: d.session, ...(d.doingRev ? { have: d.doingRev } : {}) });
+      if (!got.same) {
+        const notes = got.partial ? [DOING.partial] : got.skipped ? [DOING.more(got.skipped)] : [];
+        rows = [...notes.map(text => ({ kind: "note", text })), ...got.steps];
+        if (!got.steps.length) rows = [{ kind: "note", text: got.found ? DOING.empty : DOING.missing }];
+        d.doingRev = got.rev || "";
+      }
     } catch (e) {
+      d.doingRev = "";
       rows = [{ kind: "note", text: !S.local ? DOING.helper : e.message === "not found" ? DOING.old : DOING.failed(e.message) }];
     }
   }
@@ -2433,9 +2509,7 @@ async function doingLoad(id, d) {
   if (rows && key !== d.doingKey) {
     const follow = !d.doingKey || box.scrollHeight - box.scrollTop - box.clientHeight < 24, top = box.scrollTop;
     d.doingKey = key;
-    box.replaceChildren(...rows.map(r => el("div", { class: r.kind + (r.state && r.state !== "done" ? " " + r.state : ""),
-      title: (DOING.state[r.state] ? `（${DOING.state[r.state]}）` : "") + [r.name, r.text].filter(Boolean).join(" ") },
-      r.name ? el("b", { text: r.name }) : null, document.createTextNode((r.name && r.text ? " " : "") + r.text))));
+    doingRows(box, rows);
     box.scrollTop = follow ? box.scrollHeight : top;      // 停在最底下就跟著最新的；往上捲去看時不搶位置
   }
   clearTimeout(d.doingTimer);
@@ -2449,13 +2523,15 @@ store.set("device", DEVICE);
 const VIEWER = DEVICE + "-" + Math.random().toString(36).slice(2), DM_BEAT = 10000;
 let dmOpen = {}, dmReports = 0;                // session -> 上次報的「看到第幾則」；這一頁報了幾次
 const dmInFront = () => document.visibilityState === "visible" && document.hasFocus();
+// 眼前是不是正開著這間房（或私訊）。跳通知之前，service worker 和安卓 App（MainActivity.viewing）都來問這一頁
+function viewingRoom(roomId) { return !!S.wins[roomId] && dmInFront() && (!mobileLayout() || roomId === chatId); }
 function dmReport(session, seen, on) {         // keepalive：離開頁面的那一刻也送得出去
   return api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen, n: ++dmReports }, { keepalive: true });
 }
 function dmPresence(beat, leaving) {
   const now = {}, sent = [];
   let changed = false;
-  if (!leaving && dmInFront()) for (const [id, w] of Object.entries(S.wins)) if (w.dm && (!mobileLayout() || id === chatId)) now[w.dm.session] = w.last;
+  if (!leaving) for (const [id, w] of Object.entries(S.wins)) if (w.dm && viewingRoom(id)) now[w.dm.session] = w.last;
   for (const [s, last] of Object.entries(now)) {
     delete dmGone[s];
     if (dmOpen[s] !== last) changed = true;
@@ -3087,8 +3163,8 @@ function fileEl(f) {
   return el("span", { class: "viewable" }, a, el("button", { class: "savefile", text: "下載", on: { click: () => saveFile(f) } }));
 }
 // ── 訊息內文轉排版 ──
-// 只轉基本 Markdown（粗體、斜體、行內程式碼、程式碼區塊、清單含巢狀、標題、連結、網址）。
-// 安全：文字一律走 textContent／文字節點，只用 createElement 建白名單元素（div ul ol li pre code a strong em）；
+// 只轉基本 Markdown（粗體、斜體、行內程式碼、程式碼區塊、清單含巢狀、標題、連結、網址、表格）。
+// 安全：文字一律走 textContent／文字節點，只用 createElement 建白名單元素（div ul ol li pre code a strong em table tr th td）；
 // 連結只收 http／https，從不用 innerHTML。
 const MD_INLINE_SRC = [
   "`([^`\\n]+)`",                                                            // 1 行內程式碼
@@ -3140,6 +3216,22 @@ function mdInline(parent, text, depth = 0, inLink = false) {
   }
   if (i < text.length) parent.append(text.slice(i));
 }
+// 表格照 GFM：標題列下一行是 |---|，兩行格數一樣才算；內文列多的格子丟掉、少的補空的。格子裡的 | 寫成 \|
+const MD_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const mdCells = line => line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, "|"));
+const mdTableAt = (head, rule = "") => head.includes("|") && rule.includes("|") && MD_RULE.test(rule) && mdCells(head).length === mdCells(rule).length;
+function mdTable(head, rule, rows) {
+  const align = mdCells(rule).map(c => c.endsWith(":") ? c.startsWith(":") ? "center" : "right" : "");
+  const row = (tag, line) => {
+    const cells = mdCells(line);
+    return el("tr", {}, ...align.map((side, i) => {
+      const box = el("div");                     // 寬度限制放在裡面這層：欄寬照內容，太長才換行，整張太寬由外框橫向捲
+      mdInline(box, cells[i] ?? "");
+      return el(tag, side ? { style: "text-align:" + side } : {}, box);
+    }));
+  };
+  return el("div", { class: "mdt" }, el("table", {}, row("th", head), ...rows.map(line => row("td", line))));
+}
 function mdRender(root, src) {
   const lines = String(src ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n");
   const LI = /^(\s*)([-*+•]|\d{1,9}[.)])\s+(\S.*)$/, HEAD = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/, FENCE = /^(\s*)(```|~~~)/;
@@ -3188,6 +3280,14 @@ function mdRender(root, src) {
       continue;
     }
     const lead = /^\s*/.exec(line)[0].length;
+    if (mdTableAt(line, lines[i + 1])) {
+      flush();
+      const rule = lines[++i], rows = [];
+      while (i + 1 < lines.length && lines[i + 1].trim() && ![FENCE, HEAD, LI].some(re => re.test(lines[i + 1]))) rows.push(lines[++i]);
+      const table = mdTable(line, rule, rows);
+      if (stack.length && lead > stack[0].indent) stack[stack.length - 1].li.append(table); else { stack = []; root.append(table); }
+      continue;
+    }
     if (stack.length && lead > stack[0].indent) {      // 清單項目的接續行：併進最內層那一項
       const li = stack[stack.length - 1].li;
       li.append("\n"); mdInline(li, line.trim());
@@ -3199,7 +3299,7 @@ function mdRender(root, src) {
   flush();
   return root;
 }
-// 手機選字只留在一則裡：從哪一則的內文選起，就只有那一則能選
+// 手機選字只留在一則裡：從哪一則的內文（或步驟清單裡展開的哪一步）選起，就只有那裡能選
 function pickIn(body) {
   document.querySelector(".picked")?.classList.remove("picked");
   body?.classList.add("picked");
@@ -3207,7 +3307,7 @@ function pickIn(body) {
 }
 const pickSync = () => {
   const sel = getSelection(), from = !mobileLayout() || sel.isCollapsed ? null : sel.anchorNode;
-  pickIn(from && (from.nodeType === 1 ? from : from.parentElement).closest(".win .msg .body, .win .msg .quoted"));
+  pickIn(from && (from.nodeType === 1 ? from : from.parentElement).closest(".win .msg .body, .win .msg .quoted, .win .dmdo > .open"));
 };
 document.addEventListener("selectionchange", pickSync);
 // 手指按到別處：先放開，才能直接長按另一則重選；滑完再鎖回來。拉把手不會有這兩個事件
@@ -6592,8 +6692,9 @@ if (pwa.secure) {
   navigator.serviceWorker.addEventListener("message", e => {
     const m = e.data || {};
     if (m.type === "open-room" && m.room) openPushedRoom(m.room);
+    if (m.type === "viewing") e.ports[0].postMessage(viewingRoom(m.room));
     if (m.type === "push-renew" && m.subscription)
-      api("POST", "/api/push/subscribe", { subscription: m.subscription, label: deviceLabel() }).catch(() => {});
+      api("POST", "/api/push/subscribe", { subscription: m.subscription, label: deviceLabel(), text: store.get("pushText", false) }).catch(() => {});
   });
 }
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
@@ -6623,8 +6724,13 @@ async function pushTurnOn(info) {
   let sub = await reg.pushManager.getSubscription();
   if (sub && !sameKey(sub.options.applicationServerKey, info.key)) { await sub.unsubscribe(); sub = null; }
   sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(info.key) });
-  await api("POST", "/api/push/subscribe", { subscription: sub.toJSON(), label: deviceLabel() });
+  await api("POST", "/api/push/subscribe", { subscription: sub.toJSON(), label: deviceLabel(), text: store.get("pushText", false) });
   store.set("pushOn", true);
+}
+// 要不要帶內容，核心照這台的登記決定；沒開的，內容不會離開核心
+async function pushText(info, on) {
+  store.set("pushText", on);
+  try { await pushTurnOn(info); } catch (e) { store.set("pushText", !on); throw e; }
 }
 async function pushTurnOff() {
   const sub = await pushSubscription();
@@ -6679,16 +6785,19 @@ async function appPanel() {
     notes.replaceChildren();
     const sub = await pushSubscription().catch(() => null);
     const mine = sub ? await pushHash(sub.endpoint) : "";
-    const here = !!sub && info.devices.some(d => d.id === mine);
+    const device = info.devices.find(d => d.id === mine), here = !!sub && !!device, text = !!device?.text;
     const run = fn => async () => { status.textContent = "…"; try { await fn(); info = await api("GET", "/api/push"); status.textContent = ""; }
       catch (e) { status.textContent = e.message; } draw(); };
     const blocked = Notification.permission === "denied";
     notes.append(line("通知", blocked ? "瀏覽器擋了這個網站的通知：到網站設定打開" :
-      "有人在常駐對話框回話、有人 @ 你、房間暫停時通知這台裝置；只寫誰在哪間房找你，不帶內容",
+      "有人在常駐對話框回話、有人 @ 你、房間暫停時通知這台裝置",
       here ? el("button", { id: "pushOff", text: "關閉", on: { click: run(pushTurnOff) } })
         : el("button", { id: "pushOn", text: "開啟", disabled: blocked || null, on: { click: run(() => pushTurnOn(info)) } })));
     if (here) notes.append(line("送一則測試", "", el("button", { id: "pushTest", text: "測試",
-      on: { click: run(() => api("POST", "/api/push/test")) } })));
+      on: { click: run(() => api("POST", "/api/push/test")) } })),
+      line("通知顯示訊息內容", "關著只寫誰在哪間房找你。打開後，這台的通知會帶訊息開頭，鎖定畫面上可能也看得到",
+        el("button", { id: "pushText", "aria-pressed": String(text), text: text ? "顯示" : "不顯示", on: { click: run(() => pushText(info, !text)) } })),
+      line("通知分組", "由瀏覽器和系統決定，網頁改不了。安卓 App 可以選「每個對話的通知分開」"));
     notes.append(status);
     for (const d of info.devices) notes.append(line((d.label || d.service) + (d.id === mine ? "（這台）" : ""),
       [d.service, d.added && "訂閱 " + d.added.slice(0, 10), d.last_ok && "最近送達 " + when(d.last_ok)].filter(Boolean).join("　"),

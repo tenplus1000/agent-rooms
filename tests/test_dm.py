@@ -22,7 +22,7 @@ class DmBase(LiveServer):
     def setUp(self):
         super().setUp()
         self.pushed = []
-        p = mock.patch.object(self.core, "_push_user", lambda kind, room, actor: self.pushed.append((kind, room, actor)))
+        p = mock.patch.object(self.core, "_push_user", lambda kind, room, actor, text="": self.pushed.append((kind, room, actor)))
         p.start()
         self.addCleanup(p.stop)
 
@@ -89,7 +89,11 @@ class ChannelTest(DmBase):
             with self.assertRaisesRegex(RoomError, "只開放給"):
                 self.core.post(who, room, "嗨")
             self.core.ack(who, room, self.core.post(USER, room, "問你")["seq"])
+            self.assertEqual(self.core.open_dm(who, who)["room_id"], room)             # 正在回他：另外用 dm 附檔不算自己開口
+            self.core.post(who, room, "檔案在這")
             self.assertTrue(self.core.dm_answer(who, "回答")["posted"])               # 回答照常
+            with self.assertRaisesRegex(RoomError, "只開放給"):                         # 回答貼出去之後又是自己開口
+                self.core.post(who, room, "還有一件事")
         with self.assertRaises(RoomError):
             self.core.open_dm("s-claude", "s-cx")                                    # 只開得了自己的
         self.core.set_owner(USER, self.room, USER)

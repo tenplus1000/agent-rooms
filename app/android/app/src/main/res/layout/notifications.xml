@@ -13,6 +13,14 @@
             <RadioButton android:id="@+id/urgent" android:layout_width="match_parent"
                 android:layout_height="48dp" android:text="@string/urgent"/>
         </RadioGroup>
+        <Switch android:id="@+id/message" android:layout_width="match_parent"
+            android:layout_height="52dp" android:textSize="16sp" android:text="@string/message"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/message_hint"/>
+        <Switch android:id="@+id/apart" android:layout_width="match_parent"
+            android:layout_height="52dp" android:textSize="16sp" android:text="@string/apart"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/apart_hint"/>
         <LinearLayout android:id="@+id/sse" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content">
             <Switch android:id="@+id/awake" android:layout_width="match_parent"

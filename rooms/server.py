@@ -46,6 +46,7 @@ SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 # App 要用到新的入口、或既有入口改了用法時加一，並在 docs/mobile-app.md「版本相容」補一列。
 # 1：/ 的網頁認得 window.roomsAndroid.version；/api/push、/api/push/seen、/api/notifications、/api/download。
 # 2：/api/notifications?clipboard=1 另外送 event: clipboard（剪貼簿同步）；沒帶這個參數的舊 App 收不到。
+#    （text=1 和 fcm 登記的 text 不升版：舊核心不認得就照舊不帶內容，App 不必擋。）
 API_HEADER, API = "X-Rooms-Api", 2
 
 LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard", "/api/notice")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
@@ -150,7 +151,7 @@ def make_handler(core, remote=False):
                 raise
 
         def _send_notifications(self, path, query):
-            from rooms.notifications import HEARTBEAT_MINUTES, device_name
+            from rooms.notifications import HEARTBEAT_MINUTES, device_name, for_device
             token = self._bearer_token()
             actor = self._bearer_actor(path, token, tr("事件串流要帶 Bearer 鑰匙"))
             if actor != USER:
@@ -159,6 +160,7 @@ def make_handler(core, remote=False):
             if not 1 <= minutes <= 15:
                 raise ValueError("heartbeat: 1-15 min")
             clipboard = query.get("clipboard") == "1"       # 舊 App 看不懂這種事件，要自己說要才送
+            text = query.get("text") == "1"                 # 這台手機開了「通知顯示訊息內容」
             feed = core.notifications
             last_id = self.headers.get("Last-Event-ID") or query.get("since", "")
             cursor = feed.start(last_id)
@@ -200,7 +202,7 @@ def make_handler(core, remote=False):
                             continue
                         if not events and not clip:
                             self.wfile.write(b": heartbeat\n\n")
-                        batch = [(n, "", message) for n, message in events]
+                        batch = [(n, "", for_device(message, text)) for n, message in events]
                         if clip:
                             batch.append((clip[0], "event: clipboard\n", {"text": clip[1]}))
                         for n, kind, message in sorted(batch, key=lambda row: row[0]):      # 編號只往上，手機的進度不倒退
@@ -396,7 +398,7 @@ def make_handler(core, remote=False):
         def _push(self, method, path, a, actor):
             """Web Push 與安卓 FCM，只給使用者。"""
             if method == "POST" and path == "/api/push/fcm":
-                return core.fcm_register(actor, self._bearer_token(), a.get("device"), a.get("token"))
+                return core.fcm_register(actor, self._bearer_token(), a.get("device"), a.get("token"), a.get("text") is True)
             if method == "POST" and path == "/api/push/seen":       # 手機處理完一則提醒就回報，只留時間和裝置
                 if actor != USER:
                     raise RoomError(tr("通知只給{0}訂閱", USER_NAME), 403)
@@ -406,7 +408,8 @@ def make_handler(core, remote=False):
             if method == "GET" and path == "/api/push":
                 return core.push_info(actor)
             if method == "POST" and path == "/api/push/subscribe":
-                return core.push_subscribe(actor, a.get("subscription"), a.get("label", ""))
+                return core.push_subscribe(actor, a.get("subscription"), a.get("label", ""),
+                                           a["text"] is True if "text" in a else None)
             if method == "POST" and path == "/api/push/unsubscribe":
                 return core.push_unsubscribe(actor, str(a.get("endpoint") or ""), str(a.get("id") or ""))
             if method == "POST" and path == "/api/push/test":

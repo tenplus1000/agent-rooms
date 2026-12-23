@@ -67,7 +67,7 @@ class Versions(unittest.TestCase):
 
     def test_native_code_calls_a_function_the_page_has(self):
         names = [n for f in ("MainActivity", "RoomsWebView") for n in re.findall(r'"(\w+)\(" \+ JSONObject', java(f))]
-        self.assertEqual(names, ["openPushedRoom", "keyboardImage"])
+        self.assertEqual(names, ["viewingRoom", "openPushedRoom", "keyboardImage"])
         for name in names:
             self.assertIn(f"function {name}(", PAGE)
 

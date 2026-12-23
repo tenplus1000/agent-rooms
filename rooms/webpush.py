@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from rooms.i18n import tr
+from rooms.notifications import for_device
 
 # JWT 的 sub：推播服務出問題時用來聯絡送件人。Apple 不收 localhost 這類假網址，預設寫這個專案的公開網址；
 # 自己架的人可以用 ROOMS_VAPID_SUB 換成自己的 mailto: 或 https 網址。
@@ -188,13 +189,18 @@ class Pusher:
     def _view(row):
         """給畫面看的：不回推播網址全文和金鑰，只回服務主機、裝置名稱、時間。"""
         return {"id": hashlib.sha256(row["endpoint"].encode()).hexdigest()[:12], "service": urlparse(row["endpoint"]).netloc,
-                "label": row.get("label", ""), "added": row.get("added", ""), "last_ok": row.get("last_ok", "")}
+                "label": row.get("label", ""), "added": row.get("added", ""), "last_ok": row.get("last_ok", ""),
+                "text": bool(row.get("text"))}
 
-    def subscribe(self, identity, sub, label=""):
+    def subscribe(self, identity, sub, label="", text=None):
+        """text：這台的通知要不要帶訊息內容；沒給（舊頁面）就照它原本的，新的一台是不帶。"""
         sub = check_subscription(sub)
         with self._lock:
-            rows = [r for r in self._load() if r["endpoint"] != sub["endpoint"]]
-            row = {**sub, "identity": identity, "label": " ".join(str(label or "").split())[:60],
+            rows = self._load()
+            if text is None:
+                text = any(r.get("text") for r in rows if r["endpoint"] == sub["endpoint"])
+            rows = [r for r in rows if r["endpoint"] != sub["endpoint"]]
+            row = {**sub, "identity": identity, "text": bool(text), "label": " ".join(str(label or "").split())[:60],
                    "added": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
             rows.append(row)
             mine = [r for r in rows if r["identity"] == identity]
@@ -236,11 +242,12 @@ class Pusher:
         return len(targets)
 
     def _deliver_all(self, targets, message, topic):
-        payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        payload = {text: json.dumps(for_device(message, text), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                   for text in (False, True)}
         gone, ok = [], []
         for row in targets:
             try:
-                status = self.deliver(row, payload, topic)
+                status = self.deliver(row, payload[bool(row.get("text"))], topic)
             except Exception as error:          # 一台裝置出錯不影響其他台
                 print(tr("推播送不出去：{0}：{1}", urlparse(row['endpoint']).netloc, error), file=sys.stderr, flush=True)
                 continue

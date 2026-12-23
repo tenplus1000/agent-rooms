@@ -39,19 +39,43 @@ self.addEventListener("fetch", e => {
   }).catch(() => caches.match(key).then(hit => hit || Response.error())));
 });
 
-// 推播：核心送來的只有「誰在哪間房找你」，沒有訊息內容。
+// 這台裝置上有沒有一頁正開著這間房在看。頁面剛打開對話、忙著畫的時候會晚回答；
+// 三秒內沒回答（舊版頁面、卡住）就當成沒有，照常通知。
+const ANSWER_MS = 3000;
+async function viewing(room) {
+  if (!room) return false;
+  const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const asked = wins.filter(w => w.visibilityState === "visible").map(w => new Promise(done => {
+    const line = new MessageChannel();
+    line.port1.onmessage = e => done(e.data === true);
+    setTimeout(done, ANSWER_MS, false);
+    w.postMessage({ type: "viewing", room }, [line.port2]);
+  }));
+  return (await Promise.all(asked)).includes(true);
+}
+// Safari（iPhone 全部的瀏覽器）收到推播沒顯示通知，三次就撤銷訂閱，所以那邊先顯示、正在看再收掉。
+// Chromium 只要網站有看得到的分頁就准許不顯示。
+const MUST_SHOW = /AppleWebKit/.test(navigator.userAgent) && !/Chrom(e|ium)\//.test(navigator.userAgent);
+
+// 推播：核心送來的只有「誰在哪間房找你」；這台自己開了才多一小段內容。
 self.addEventListener("push", e => {
   let m = {};
   try { m = e.data ? e.data.json() : {}; } catch { m = {}; }
   const title = m.title || "房間";
-  e.waitUntil(self.registration.showNotification(title, {
-    body: m.body || "有人找你",
-    tag: m.tag || m.room || "rooms",
+  const tag = m.tag || m.room || "rooms";
+  const show = () => self.registration.showNotification(title, {
+    body: m.text || m.body || "有人找你",       // text：這台開了「通知顯示訊息內容」才有
+    tag,
     renotify: true,
     icon: "icon-192.png",
     badge: "badge-96.png",           // 安卓狀態列的小圖示：只看透明度，要單色剪影，不然會變白方塊
     data: { room: m.room || "", url: m.url || "./" },
-  }));
+  });
+  e.waitUntil((async () => {
+    if (!MUST_SHOW) return (await viewing(m.room)) || show();
+    await show();
+    if (await viewing(m.room)) for (const n of await self.registration.getNotifications({ tag })) n.close();
+  })());
 });
 
 // 點通知：已經開著的房間畫面就叫它切到那間房，沒開就開一個新的。
