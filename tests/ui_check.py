@@ -390,6 +390,78 @@ def check_deadlines(mobile):
     sync()
 
 
+def check_map_fit():
+    """手機地圖按「全部」：每間都在畫面內、置中、房名讀得到；鍵盤開著按、按完鍵盤才升起也一樣。放不下就停在房名不相疊的比例。"""
+    kept = [r["room_id"] for r in call("GET", "/api/overview")["rooms"] if not r.get("desk") and not r.get("hidden")]
+    for rid in kept:
+        call("POST", f"/api/rooms/{rid}/hide", hidden=1)
+    made = []
+
+    def add(name, x, y):
+        rid = call("POST", "/api/rooms", name=name)["room_id"]
+        made.append(rid)
+        call("POST", f"/api/rooms/{rid}/pos", x=x, y=y)
+
+    def clear():
+        while made:
+            call("POST", f"/api/rooms/{made.pop()}/delete")
+
+    def size(height):
+        ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=height, deviceScaleFactor=1, mobile=True); settle()
+
+    def press():
+        x, y = center("#mobileFit")
+        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=x, y=y)])
+        ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[]); settle()
+
+    def look():
+        return js("""(() => { const s = $('stage').getBoundingClientRect(), box = n => n.getBoundingClientRect();
+            const rooms = [...document.querySelectorAll('#svg [data-room]')].map(box), names = [...document.querySelectorAll('#svg .room-label')];
+            const l = Math.min(...rooms.map(b => b.left)), r = Math.max(...rooms.map(b => b.right));
+            const t = Math.min(...rooms.map(b => b.top)), b = Math.max(...rooms.map(b => b.bottom)), at = names.map(box);
+            return { n: rooms.length, k: S.view.k, inside: l >= s.left && r <= s.right && t >= s.top && b <= s.bottom,
+                center: Math.max(Math.abs(l + r - s.left - s.right), Math.abs(t + b - s.top - s.bottom)) / 2,
+                font: Math.min(...names.map(n => parseFloat(getComputedStyle(n).fontSize))) * S.view.k,
+                apart: at.every((a, i) => at.slice(i + 1).every(c => a.right <= c.left - 5 || c.right <= a.left - 5 || a.bottom <= c.top + 1 || c.bottom <= a.top + 1)) }; })()""")
+
+    def good(got, n):
+        return got["n"] == n and got["inside"] and got["center"] < 3 and got["font"] > 10.9 and got["apart"]
+
+    size(860)
+    # 實際用過的一種擺法：九間錯開，左右跨約 1500 個座標單位
+    spots = [(-389, 81), (-668, -114), (-679, 273), (-280, 381), (-131, -119), (-1010, 105), (219, -30), (0, 201), (-359, -400)]
+    for i, at in enumerate(spots):
+        add(["短名", "長一點的房間名稱", "Room name 房間"][i % 3], *at)
+    sync()
+    js("$('input').blur()"); press(); shut = look()
+    check("手機：按「全部」每間都在畫面內、置中、房名讀得到", good(shut, 9))
+    shot("手機全部看得到")
+    js("$('input').value = '打到一半'; $('input').focus()"); size(500)
+    check("手機：按完「全部」鍵盤才升起，照剩下的高度重新放好", good(look(), 9))
+    shot("手機全部看得到後鍵盤升起")
+    press()
+    check("手機：鍵盤開著按「全部」會收鍵盤，字還在", js("document.activeElement !== $('input') && $('input').value") == "打到一半")
+    size(860); again = look()
+    check("手機：鍵盤開著按，結果跟收著按一樣", good(again, 9) and abs(again["k"] - shut["k"]) < .001)
+    # 瀏覽器的鍵盤只蓋掉看得到的範圍，視窗大小不變
+    js("document.documentElement.style.setProperty('--mobile-dock-height', '400px')"); settle()
+    check("手機：視窗大小沒變、只有地圖變矮，也重新放好", good(look(), 9))
+    js("syncMobileDockOffset()"); settle()
+    js("S.view.x += 30; applyView()"); moved = js("JSON.stringify(S.view)"); size(500)
+    check("手機：自己移過地圖之後，鍵盤升降不動他的視角", js("JSON.stringify(S.view)") == moved)
+    size(860); js("$('input').value = ''; $('input').blur()"); clear()
+    for i in range(40):
+        add(f"很長的房間名稱第{i + 1}間", i % 10 * 300, i // 10 * 300)
+    sync(); press(); many = look()
+    check("手機：房間多到放不下時，停在房名讀得到、不相疊的比例，置中，其餘滑過去看",
+          many["n"] == 40 and not many["inside"] and many["center"] < 3 and many["font"] > 10.9 and many["apart"])
+    shot("手機房間多到放不下")
+    clear()
+    for rid in kept:
+        call("POST", f"/api/rooms/{rid}/hide", hidden=0)
+    sync(); js("fitMobileMap()"); settle()
+
+
 def check_canvas(mobile):
     device = "手機" if mobile else "電腦"
 
@@ -2719,6 +2791,7 @@ try:
     check_blank_tap(True)
     check_deadlines(True)
     check_canvas(True)
+    check_map_fit()
     check_hold_drag(True)
     check_desk(True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=False)

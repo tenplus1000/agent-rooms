@@ -158,8 +158,11 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #world svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
 /* 導覽標出房間時，driver.js 會把被標元件的上一層設成 overflow:hidden；畫布超出自己範圍的房間就被切掉不見（第一步標房間就整間消失） */
 #world svg:has(> .driver-active-element) { overflow: visible !important; }
-.room-label { fill: var(--text); font-size: 14px; font-weight: 600; cursor: grab; user-select: none; }
+.room-label { fill: var(--text); font-size: var(--label-size, 14px); font-weight: 600; cursor: grab; user-select: none; }
 .room-sub { fill: var(--dim); font-size: 11px; user-select: none; }
+/* 手機縮小地圖時房名不跟著變小（labelSize），房名上面的工具名和泡泡往上讓出它長高的部分 */
+#world .room-tool { transform: translateY(calc(14px - var(--label-size, 14px))); }
+#world .bubble { margin-top: calc(14px - var(--label-size, 14px)); }
 .room-note { fill: var(--warn); font-size: 11px; cursor: pointer; user-select: none; }
 .win .notes { border-bottom: 1px solid var(--line); padding: 6px 10px; max-height: 40%; overflow: auto; background: rgba(240,183,47,0.05); }
 .win .notes .nh { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; color: var(--warn); }
@@ -969,7 +972,29 @@ const roomBorn = store.get("born", {});       // 上面兩個記的是哪一間�
 // ── 視角：平移＋縮放 ─────────────────────────────
 const ZOOM_MIN = 0.05;   // 412px 寬能看 8240 個座標單位；內容更分散時「全部」可再縮小
 S.view = store.get("view", { x: 0, y: 0, k: 1 });
+// 手機上房名在螢幕上至少這麼大，地圖縮小時不跟著縮；縮到比「全部」還小才一起縮，免得疊成一團。
+const LABEL = 14, LABEL_MIN = 11;
+const labelSize = k => Math.max(LABEL, LABEL_MIN / k);
+function sizeLabels(k) {
+  const world = $("world"), px = mobileLayout() ? labelSize(Math.max(k, S.labelFit || 0)) + "px" : "";
+  if (world.style.getPropertyValue("--label-size") !== px) world.style.setProperty("--label-size", px);
+}
+// 房名保持 LABEL_MIN 時，任兩個房名都不相疊的最小比例。放大到原尺寸還是疊的，是房間本來就擺在一起，不算。
+function labelFloor() {
+  const names = [...$("svg").querySelectorAll("[data-room]")].map(g => {
+    const { e, f } = g.transform.baseVal.getItem(0).matrix, n = g.querySelector(".room-label");
+    const b = n.getBBox(), shrink = LABEL_MIN / parseFloat(getComputedStyle(n).fontSize);
+    return { x: e + b.x + b.width / 2, y: f + n.y.baseVal.getItem(0).value, w: b.width * shrink + 8, h: b.height * shrink };     // 左右留 8px，兩個名字才不會連成一句
+  });
+  let floor = 0;
+  names.forEach((a, i) => names.slice(i + 1).forEach(b => {
+    const k = Math.min((a.w + b.w) / 2 / Math.abs(a.x - b.x), Math.max(a.h, b.h) / Math.abs(a.y - b.y));
+    if (k <= LABEL_MIN / LABEL) floor = Math.max(floor, k);
+  }));
+  return floor;
+}
 function applyView() {
+  if (!S.floatView) sizeLabels(S.view.k);     // 替虛線房讓位時整張圖等比縮，房名也一起
   $("world").style.transform = `translate(${S.view.x}px,${S.view.y}px) scale(${S.view.k})`;
   scheduleFloatDodge();
   if (mobileLayout() || S.floatView) return;  // 手機進場重新置中，不把窄螢幕的視角存回桌面
@@ -987,6 +1012,9 @@ function recoverView() {
   if (S.dragging || S.tourHold || S.floatView || !rooms().length || (mobileLayout() && (chatId || mobilePage || $("stage").classList.contains("panning")))) return;
   const box = $("stage").getBoundingClientRect();
   if (!box.width || !box.height) return;
+  // 手機按過「全部」還沒動過地圖：鍵盤升降、頂列換行讓地圖變高變矮，就照新的大小重新放一次
+  const f = mobileLayout() && S.fitted;
+  if (f && f.x === S.view.x && f.y === S.view.y && f.k === S.view.k && (f.w !== box.width || f.h !== box.height)) return fitAll();
   const visible = [...document.querySelectorAll("#svg [data-room]")].some(n => {
     const r = n.getBoundingClientRect();
     return r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom;
@@ -1018,30 +1046,50 @@ function fitAll(e) {
   S.floatView = null;
   const list = rooms();
   if (!list.length) { S.view = { x: 0, y: 0, k: 1 }; return applyView(); }
-  const xs = [], ys = [];
   const mobile = mobileLayout();
-  // 兩種螢幕都量實際的房名、下線標記、工具和提醒，避免超出方塊的文字被切掉。
-  for (const g of $("svg").querySelectorAll("[data-room]")) {
-    const { e: x, f: y } = g.transform.baseVal.getItem(0).matrix, b = g.getBBox();
-    xs.push(x + b.x, x + b.x + b.width); ys.push(y + b.y, y + b.y + b.height);
-  }
-  if (mobile) {
-    if (!xs.length) return;
-    if ($("overlay").querySelector(".bubble")) ys.push(Math.min(...ys) - 58, Math.max(...ys) + 58);
-  } else {
-    // 桌面保留原來的房間上下留白，第一次畫圖前也有座標可用。
-    list.forEach((r, i) => { const [x, y] = roomPos(r, i); xs.push(x, x + (W + D) * COS); ys.push(y - 90, y + H + (W + D) * SIN + 40); });
-  }
   const box = $("stage").getBoundingClientRect();
   // 左邊額度欄、右邊工具小球佔掉的寬度不放房間
   // 手機上額度欄收在抽屜裡、工具小球不顯示，不用讓位（不然整片房間被推到右邊）
   const left = !mobile && $("quota").style.display === "flex" && !store.get("quotaHidden", false) ? 170 : 0, right = mobile ? 0 : 80;
-  const w = Math.max(...xs) - Math.min(...xs) + 40, h = Math.max(...ys) - Math.min(...ys) + 40;
   const availW = Math.max(1, box.width - left - right), availH = Math.max(1, box.height);
-  const k = Math.min(1.4, availW / w, availH / h);
-  S.mapFit = k;
+  let xs, ys, w, h, fit;
+  const measure = () => {
+    xs = []; ys = [];
+    // 兩種螢幕都量實際的房名、下線標記、工具和提醒，避免超出方塊的文字被切掉。
+    for (const g of $("svg").querySelectorAll("[data-room]")) {
+      const { e: x, f: y } = g.transform.baseVal.getItem(0).matrix, b = g.getBBox();
+      xs.push(x + b.x, x + b.x + b.width); ys.push(y + b.y, y + b.y + b.height);
+    }
+    if (mobile) {
+      if (!xs.length) return false;
+      if ($("overlay").querySelector(".bubble")) ys.push(Math.min(...ys) - 58, Math.max(...ys) + 58);
+    } else {
+      // 桌面保留原來的房間上下留白，第一次畫圖前也有座標可用。
+      list.forEach((r, i) => { const [x, y] = roomPos(r, i); xs.push(x, x + (W + D) * COS); ys.push(y - 90, y + H + (W + D) * SIN + 40); });
+    }
+    w = Math.max(...xs) - Math.min(...xs) + 40; h = Math.max(...ys) - Math.min(...ys) + 40;
+    fit = Math.min(1.4, availW / w, availH / h);
+    return true;
+  };
+  S.labelFit = 0;
+  if (mobile) sizeLabels(1);
+  if (!measure()) return;
+  let k = fit;
+  if (mobile) {
+    // 房名不跟著縮，地圖越小它佔的比例越大：照這個比例的房名重量，直到放得下
+    const floor = labelFloor();
+    k = Math.max(fit, floor);
+    for (let i = 0; i < 12; i++) {
+      sizeLabels(k); measure();
+      if (k <= Math.max(fit, floor)) break;
+      k = Math.max(fit, floor);
+    }
+    S.labelFit = k;
+  }
+  S.mapFit = fit;
   // 放在可用範圍的正中間（原本貼左上角，窄螢幕上看起來像往旁邊跳）
   S.view = { x: left + (availW - w * k) / 2 - (Math.min(...xs) - 20) * k, y: (availH - h * k) / 2 - (Math.min(...ys) - 20) * k, k };
+  S.fitted = mobile && { ...S.view, w: box.width, h: box.height };
   applyView();
 }
 // 用螢幕座標補足觸控範圍，不在 SVG 裡加透明圓（會改變 fitAll 的邊界、遮住相鄰的點）。
@@ -6984,7 +7032,10 @@ addEventListener("keydown", e => {
   else if (S.layers.at(-1)?.id !== "selection") closeTop();
 });
 $("fit").addEventListener("click", fitAll);
-$("mobileFit").addEventListener("click", fitMobileMap);
+$("mobileFit").addEventListener("click", () => {
+  if (typingOpen()) document.activeElement.blur();      // 要看整張地圖：鍵盤收起來，打到一半的字留著
+  fitMobileMap();
+});
 $("help").addEventListener("click", helpPanel);
 $("hiddenRooms").addEventListener("click", hiddenPanel);
 mobileMedia.addEventListener("change", () => {
@@ -7118,6 +7169,7 @@ new ResizeObserver(() => {
 }).observe($("linkbar"));
 const floatResize = new ResizeObserver(scheduleFloatDodge);
 floatResize.observe($("stage"));
+new ResizeObserver(() => { if (mobileLayout()) recoverView(); }).observe($("stage"));   // 瀏覽器的鍵盤只改看得到的範圍，不會觸發 window 的 resize
 floatResize.observe($("roombar"));
 </script>
 </body>
