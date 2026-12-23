@@ -1000,10 +1000,15 @@ function holdMap(p, e) {
   toast(member ? "拖到別房移動，拖到 ★ 換主持，空白處出房" : room ? "拖動搬房，靠近另一間可接在一起" : "拖動框選房間");
   p.cancel = member ? startDotDrag(e, member, room) : room ? startRoomDrag(e, room) : startMarquee(e);
 }
+let blankTyping = false;   // 手機：這一下點空白要叫出鍵盤（focus 要在沒被取消的 click 裡做才叫得出來）
 function tapMap({ target: n, x, y }) {
   if (n.closest(".bubble")) return n.click();
   const { room: r, member: m } = mapItem(n);
-  if (!r) { setMulti([]); return; }
+  if (!r) {   // 有東西選著（房、成員、職位）：這一下只取消選取、收掉鍵盤焦點；什麼都沒選才叫鍵盤
+    if (S.sel || S.mode || S.multi.size || S.addRooms) { setMulti([]); $("input").blur(); }
+    else blankTyping = true;
+    return;
+  }
   if (m) return n.closest(".abadge-dot") ? accPanel(m) : dotMenu(m, r, x, y);
   if (n.closest(".pile")) return goneMenu(r.members.filter(m => m.off && m.session !== r.owner), r, x, y);
   const tool = (S.ov.tools || []).find(t => t.id === n.dataset.roomTool);
@@ -1021,7 +1026,8 @@ function setupView() {
   let last = null;
   const ids = () => Object.keys(pts);
   stage.addEventListener("contextmenu", e => { if (mobileLayout()) e.preventDefault(); });
-  stage.addEventListener("touchend", preventMenuClick, { passive: false });
+  stage.addEventListener("touchend", e => { if (!blankTyping) preventMenuClick(e); }, { passive: false });
+  stage.addEventListener("click", () => { if (blankTyping) { blankTyping = false; $("input").focus(); } });
   function endHold(p, cancel) {
     clearTimeout(p.timer);
     if (!p.cancel) return;
@@ -1035,6 +1041,7 @@ function setupView() {
   stage.addEventListener("pointerdown", e => {
     // 手機兩指常有一指落在房頂、成員或泡泡上。在子元素啟動搬房、搬人之前接住，放開才判斷是否點按。
     if (e.target.closest("#mobileFit")) return;
+    blankTyping = false;
     const touch = mobileLayout() && e.pointerType === "touch";
     const bg = touch || e.target === stage || e.target === $("svg") || e.target === $("world");
     if (touch) { e.stopPropagation(); stage.setPointerCapture(e.pointerId); }

@@ -1173,6 +1173,43 @@ def check_mobile_controls():
         until("location.search === '' && typeof S !== 'undefined' && !!S.ov")
 
 
+def check_blank_tap(mobile):
+    device = "手機" if mobile else "電腦"
+    blank = """(() => { const b = $('stage').getBoundingClientRect();
+        const orbs = [...document.querySelectorAll('#svg .dot > circle:last-of-type')].map(o => o.getBoundingClientRect());
+        for (let y = b.bottom - 30; y > b.top + 30; y -= 20) for (let x = b.left + 30; x < b.right - 30; x += 20)
+            if (['stage', 'svg'].includes(document.elementFromPoint(x, y)?.id) &&
+                orbs.every(o => Math.hypot(x - o.x - o.width / 2, y - o.y - o.height / 2) > 40)) return [x, y]; })()"""
+    typing = "document.activeElement === $('input')"
+    press = (lambda: touch_at(*js(blank))) if mobile else (lambda: (click(*js(blank)), settle()))
+
+    def state():
+        return js("[S.sel, S.mode, S.multi.size]")
+
+    js("Object.keys(S.wins).forEach(closeWin); setMulti([]); $('input').blur()"); settle()
+    js("if (mobileLayout()) fitMobileMap(); else fitAll()"); settle()
+    for name, pick in (("選了房", f"selectRoom('{r1}')"), ("職位選項開著", "S.mode = 'm'; render()")):
+        # 手機從對話退回地圖時焦點常還留在輸入框（鍵盤只是收起來）：先放焦點重現
+        js(pick + ("; $('input').focus()" if mobile else "")); settle()
+        press()
+        if not mobile:
+            check(f"{device}：{name}時點空白照舊、不聚焦輸入框", js("S.sel") is None and js("S.multi.size") == 0 and not js(typing))
+            continue
+        check(f"{device}：{name}時第一下點空白只取消選取、不叫鍵盤", state() == [None, None, 0] and not js(typing))
+        press()
+        check(f"{device}：{name}取消後再點一下空白，聚焦輸入框、送到常駐", js(typing) and state() == [None, None, 0]
+              and js("targetInfo().sid === (globals().find(g => g.kind === 'resident') || globals()[0]).sid"))
+        js("$('input').blur()"); settle()
+    if mobile:
+        press()
+        check("手機：沒選東西時點空白叫出鍵盤", js(typing))
+        js("$('input').blur()"); settle()
+    if not mobile:
+        press()
+        check("電腦：沒選東西時點空白不聚焦輸入框", not js(typing))
+    js("setMulti([]); $('input').blur()"); settle()
+
+
 def check_dm(mobile):
     """成員對話：下線的成員按「對話」標回線上並請小幫手開視窗、開好前鎖住輸入框、來回、地圖標記、私訊裡的 @ 不流到別房。
     開視窗那一段用假的小幫手回應；視窗狀態照轉送程式的方式回報給測試核心。"""
@@ -1642,6 +1679,7 @@ try:
     check_deadlines(False)
     check_canvas(False)
     check_desk(False)
+    check_blank_tap(False)
     click(*center("#deskSettings")); settle()
     check_context_panel(False)
     click(*center(".mobilePanel h3 button")); settle()
@@ -1656,6 +1694,7 @@ try:
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_mobile_controls()
+    check_blank_tap(True)
     check_deadlines(True)
     check_canvas(True)
     check_desk(True)
