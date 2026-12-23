@@ -1784,7 +1784,7 @@ def check_mobile_controls():
 def check_blank_tap(mobile):
     device = "手機" if mobile else "電腦"
     blank = """(() => { const b = $('stage').getBoundingClientRect();
-        const orbs = [...document.querySelectorAll('#svg .dot > circle:last-of-type')].map(o => o.getBoundingClientRect());
+        const orbs = [...document.querySelectorAll('#svg .dot > .orb')].map(o => o.getBoundingClientRect());
         for (let y = b.bottom - 30; y > b.top + 30; y -= 20) for (let x = b.left + 30; x < b.right - 30; x += 20)
             if (['stage', 'svg'].includes(document.elementFromPoint(x, y)?.id) &&
                 orbs.every(o => Math.hypot(x - o.x - o.width / 2, y - o.y - o.height / 2) > 40)) return [x, y]; })()"""
@@ -3178,6 +3178,117 @@ def check_hold_drag(mobile):
     call("POST", "/api/shelve", session="hold-a", shelved=1); sync()
 
 
+def check_member_floors(device, press):
+    # 只換頁面上的假名單，不讓大量新對話影響後面的檢查。
+    fixture = """(count => {
+      const r = S.ov.rooms.find(r => r.desk === 'm');
+      const names = ['介面設計','專案排程','行動版面','資料整理','測試驗收','地圖定位','圖示設計','資料匯入測試超長名字','WWWWWW','編輯工作'];
+      const members = Array.from({length:count}, (_, i) => ({session:'test'+i, name:names[i] || '成員'+(i+1), kind:i%3?'codex':'claude', online:!(i%2)}));
+      const people = [{session:r.owner, name:'維修組長', kind:'claude', online:true}, ...members,
+        ...[1,2,3].map(i => ({session:'off'+i,name:'備援'+i,off:true}))];
+      S.ov = {...S.ov, rooms:S.ov.rooms.map(a => a === r ? {...a, members:people} : a)};
+      render();
+    })"""
+    geometry = """(() => {
+      const g = document.querySelector("#deskFloat [data-desk-room]");
+      const edges = [...g.querySelectorAll("polygon")].flatMap(p => [...p.points].map((a, i) => [a, p.points[(i+1)%p.points.length]]));
+      // 投影至水平、垂直與線段法向量，看矩形與線段是否至少隔開 2px（原尺寸）。
+      const gap = (b, [p, q]) => {
+        const dx = q.x-p.x, dy = q.y-p.y, len = Math.hypot(dx, dy);
+        const side = pt => ((pt.x-p.x)*dy - (pt.y-p.y)*dx)/len;
+        const d = side({x:b.x+b.width/2, y:b.y+b.height/2});
+        return Math.max(b.x-Math.max(p.x,q.x), Math.min(p.x,q.x)-b.x-b.width,
+          b.y-Math.max(p.y,q.y), Math.min(p.y,q.y)-b.y-b.height,
+          Math.abs(d)-(Math.abs(dy)*b.width+Math.abs(dx)*b.height)/(2*len));
+      };
+      const items = [...g.querySelectorAll(".dot, .pile, .floors")];
+      const pile = g.querySelector('.pile'), mid = g.querySelector('[data-roof]').getBBox();
+      // 即使兩截中線之間有空隙，也不把下線堆放在中線的延長線上。
+      const center = mid.x + mid.width/2;
+      const bounds = n => {
+        const box = n.getBBox();
+        if (!n.transform.baseVal.numberOfItems) return box;
+        const t = n.transform.baseVal.getItem(0);
+        return {x:box.x+t.matrix.e, y:box.y+t.matrix.f, width:box.width, height:box.height};
+      };
+      const errors = [];
+      if (!g.querySelector('[data-owner] .dot-label') || !pile?.querySelector('.pile-n') ||
+          gap(bounds(pile), [{x:center,y:0},{x:center,y:250}]) < 2) errors.push("主持或下線堆");
+      const id = n => n.dataset.session || n.getAttribute("class");
+      for (const [i, n] of items.entries()) {
+        const b = bounds(n);
+        if (!n.matches('.floors')) {
+          for (const child of n.children) {
+            if (child.matches('title, [fill^="url(#glow-"]')) continue;
+            const box = bounds(child), d = Math.min(...edges.map(e => gap(box,e)));
+            if (d < 2) errors.push([id(n), child.tagName, d]);
+          }
+        }
+        for (const other of items.slice(i+1)) {
+          const a = bounds(other);
+          if (b.x < a.x+a.width && a.x < b.x+b.width && b.y < a.y+a.height && a.y < b.y+b.height)
+            errors.push([id(n), id(other)]);
+        }
+      }
+      return errors;
+    })()"""
+    # 等本輪更新結束，暫停背景重抓總覽，避免 30 秒輪詢在點按之間覆蓋假名單。
+    js("""(async () => {
+        await refreshing;
+        window.floorTest = {ov:S.ov, refreshOverview};
+        refreshOverview = async () => {};
+    })()""")
+    visible_ids = """[...document.querySelectorAll('#deskFloat .dot:not([data-owner])')].map(n => n.dataset.session)"""
+
+    def layout(count, start):
+        js(f"{fixture}({count})")
+        errors = js(geometry)
+        if errors:
+            print(device, count, errors)
+        return errors == [] and js(visible_ids) == [f"test{i}" for i in range(start, min(start + 5, count))]
+
+    for count in (1, 2, 3, 4, 5, 8):
+        check(f"{device}：{count} 人，球、名字、主持和下線堆離每條邊至少 2px 且互不重疊", layout(count, 0))
+        shot(f"{device}成員{count}人")
+    check(device + "：按中線留給搬房，點每顆球都選到本人", js("""(() => {
+        const g = document.querySelector('#deskFloat [data-desk-room]');
+        const hit = (x, y) => {
+            const p = new DOMPoint(x, y).matrixTransform(g.getScreenCTM());
+            return mapTarget({target:document.elementFromPoint(p.x,p.y), clientX:p.x, clientY:p.y});
+        };
+        const picks = n => {
+            const b = n.getBBox();
+            return hit(b.x+b.width/2, b.y+b.height/2);
+        };
+        return hit(130,183).hasAttribute('data-edge') && picks(g.querySelector('.pile-n')).closest('.pile')
+            && [...g.querySelectorAll('.dot')].every(dot => picks(dot.querySelector('.orb')).closest('.dot') === dot
+                && picks(dot.querySelector('.dot-label')).closest('.dot') === dot);
+    })()"""))
+    press('#deskFloat [data-floor="next"]')
+    second = []
+    for count in range(6, 11):
+        second.append(layout(count, 5))
+        if count == 8:
+            shot(device + "成員8人第2層")
+    check(device + "：第 2 層重畫後仍只顯示該層，1 到 5 人都不壓線", all(second))
+    press('#deskFloat [data-floor="prev"]')
+    check(device + "：返回第 1 層", js(visible_ids) == [f"test{i}" for i in range(5)])
+    js(f"{fixture}(91)")
+    press('#deskFloat [data-floor="list"]')
+    check(device + "：全員名單含主持和下線的人", js("document.querySelectorAll('.floor-list button').length") == 95)
+    shot(device + "全員名單")
+    js("""(() => { const q = document.querySelector('.mobilePanel input[type=search]');
+        q.value = '成員91'; q.dispatchEvent(new Event('input')); })()""")
+    press(".floor-list button")
+    check(device + "：搜尋最後一層的成員直接開選單並跳到該層", js(visible_ids) == ["test90"] and js(geometry) == [] and
+          js("document.querySelector('#memberMenu .name')?.textContent.includes('成員91')"))
+    key("Escape"); settle()
+    js(f"{fixture}(2)")
+    check(device + "：人數變少自動回到第 1 層且收起換層鈕", js(visible_ids) == ["test0", "test1"] and
+          js("!document.querySelector('#deskFloat .floors')"))
+    js("S.ov = window.floorTest.ov; refreshOverview = window.floorTest.refreshOverview; delete window.floorTest; render()")
+
+
 def check_desk(mobile):
     device = "手機" if mobile else "電腦"
     role = '#outside [data-global="m"]'
@@ -3245,12 +3356,34 @@ def check_desk(mobile):
     settle()
     saved = "mobileFloat:maintainer" if mobile else "deskFloat:maintainer"
     check(device + "：放開後虛線房自己避開，記住落點", js(clear) and before == js(snapshot)
-          and js(f"store.get('{saved}')") == js("[S.floatAt.x, S.floatAt.y, S.floatAt.k]"))
+          and js(f"store.get('{saved}')") == js("floatScreen()"))
     check(device + "：落在最近的左側空位", js("""(() => {
         const f = $('deskFloat').getBoundingClientRect(), r = document.querySelector('#svg [data-room]').getBoundingClientRect();
         return f.right <= r.left && r.left - f.right <= 6;
     })()"""))
     shot(device + "拖虛線房放開")
+    # 兩房屋頂跟著同一個視角。用屋頂量，避開手機房名字級下限。
+    bounds = """[S.view, ...['#deskFloat [data-roof]', '#svg [data-roof]'].map(sel => {
+        const b = document.querySelector(sel).getBoundingClientRect(), s = $('stage').getBoundingClientRect();
+        return [b.left - s.left, b.top - s.top, b.width];
+    })]"""
+    v, *start = js(bounds)
+    x, y = center("#deskFloat [data-roof]")
+    if mobile:
+        gesture((x-10, y, -10, 12), (x+10, y, 10, 12))
+    else:
+        ws.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=0, deltaY=-120)
+    time.sleep(.3)
+    js("render()"); settle()
+    now, *end = js(bounds)
+    ratio = now['k'] / v['k']
+    check(device + "：從虛線房開始縮放，兩房同比例放大", ratio > 1.05 and
+          all(abs(a[2]*ratio - b[2]) < 1 for a, b in zip(start, end)))
+    check(device + "：縮放重畫後兩房仍在原地圖座標", js("!S.dragging") and
+          all(abs((a[i]-v[key])*ratio + now[key] - b[i]) < 1 for a, b in zip(start, end) for i, key in enumerate(("x", "y"))))
+    shot(device + "虛線房跟地圖一起縮放")
+    js(f"S.view = {json.dumps(v)}; applyView()"); settle()
+    check_member_floors(device, press)
     if "管理" in labels:
         press("#roomManage")
         check(device + "：管理可改專屬管道設定，不提供換主持", js("""(() => {
@@ -3509,7 +3642,7 @@ def _():
         check_hold_drag(mobile)
 
 
-@section("虛線房", 15)
+@section("虛線房", 43)
 def _():
     call("POST", "/api/desk", session="m"); sync()
     for mobile in (False, True):
@@ -3739,10 +3872,10 @@ def _():
           and all(t in (js("[...document.querySelectorAll('.pop .acts button')].map(b => b.textContent).join('|')") or "") for t in ("改名", "標下線")))
     shot("浮出房的成員選單")
     key("Escape"); settle(0.4)
-    lab = center('#deskFloat .room-label'); x0 = js("S.floatAt.x")
+    lab = center('#deskFloat .room-label'); x0 = js("floatScreen()[0]")
     dx = -10 if x0 >= 16 else 10  # 在原本空位內微調，拖到房間的情形另測
     drag(lab, (lab[0] + dx, lab[1] + 30))
-    check("拖房名搬浮出的房（不動地圖上的房）", abs(js("S.floatAt.x") - x0 - dx) < 2 and js("!!store.get('deskFloat:resident', null)")
+    check("拖房名搬浮出的房（不動地圖上的房）", abs(js("floatScreen()[0]") - x0 - dx) < 2 and js("!!store.get('deskFloat:resident', null)")
           and call("GET", "/api/overview")["rooms"] and not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == desk["room_id"]).get("pos"))
     # 拖過的位置：收起後地圖移到讓某間房落在那個位置，再打開不能沿用（會擋房），改放空處；記著的位置不被改掉
     view0 = js("JSON.stringify(S.view)")
@@ -3756,7 +3889,7 @@ def _():
     check("拖過→收起→地圖變化後再打開：不沿用會擋房的位置，浮出的房不擋房", js(float_hits) == 0)
     check("改放空處時記著的拖過位置不被改掉", js("store.get('deskFloat:resident', null)") == kept)
     shot("收起再開不擋房")
-    # 打開時拖地圖：把一間房平移到浮出的房底下，放手後浮出的房自己挪到空處
+    # 拖地圖把一般房移到虛線房原本的位置，兩間房應該一起走。
     start = js("""(() => { const s = document.getElementById('stage').getBoundingClientRect();
         for (let y = s.top + 20; y < s.bottom - 20; y += 12) for (let x = s.left + 20; x < s.right - 20; x += 12) {
           const t = document.elementFromPoint(x, y);
@@ -3764,12 +3897,14 @@ def _():
     delta = js(f"""(() => {{ const f = document.querySelector('#deskFloat [data-desk-room]').getBoundingClientRect();
         const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
         return [f.left + f.width / 2 - (b.left + b.width / 2), f.top + f.height / 2 - (b.top + b.height / 2)]; }})()""")
-    x_before = js("[S.floatAt.x, S.floatAt.y]")
+    x_before = js("floatScreen()")
     drag(start, (start[0] + delta[0], start[1] + delta[1])); settle(0.8)
     check("（重現）拖地圖真的動了地圖、讓房落到浮出的房原本的位置", js(f"""(() => {{ const b = document.querySelector('#svg [data-room="{r2}"] polygon').getBoundingClientRect();
-        const [x, y] = {x_before}; return x < b.right && x + 290 * S.floatAt.k > b.left && y < b.bottom && y + 330 * S.floatAt.k > b.top; }})()"""))
-    check("打開時拖地圖讓房擋到浮出的房：浮出的房自己挪到不擋房的空處", js(float_hits) == 0)
-    shot("拖地圖後虛線房讓開")
+        const [x, y, k] = {x_before}; return x < b.right && x + 290 * k > b.left && y < b.bottom && y + 330 * k > b.top; }})()"""))
+    check("拖地圖後虛線房跟著移動且不擋房", js(float_hits) == 0 and js(f"""(() => {{
+        const f = $('deskFloat').getBoundingClientRect(), [x, y] = {x_before}, [dx, dy] = {delta};
+        return Math.abs(f.left - x - dx) < 1 && Math.abs(f.top - y - dy) < 1; }})()"""))
+    shot("拖地圖後虛線房跟著走")
     js(f"S.view = {view0}; applyView()"); settle(0.5)
     js("store.set('deskFloat:resident', null)")
     js("document.querySelector('#roombar [data-perms=\"resident\"]').click()"); settle(0.5)

@@ -98,6 +98,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .bubble.fixed { position: fixed; z-index: 21; }
 /* 浮出來的專屬管道：框外的空白讓滑鼠穿過去，底下的地圖照樣能拖 */
 .deskfloat { position: fixed; z-index: 16; pointer-events: none; user-select: none; -webkit-user-select: none; }
+#world .deskfloat { position: absolute; --label-size: 14px; }
 /* 拖曳中或在清單上：墊一張半透明底卡，看得出它在上面一層 */
 .deskfloat.over { background: rgba(14,17,22,.9); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.55); }
 .deskfloat svg { display: block; overflow: visible; }
@@ -117,7 +118,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .hid-list { max-height: min(60vh, 520px); overflow: auto; }
 .hid-row { display: flex; gap: 8px; align-items: center; padding: 6px 4px; border-radius: 6px; cursor: pointer; }
 .hid-row:hover, .hid-row.open { background: rgba(108,182,255,0.08); }
-.hid-thumb { flex: none; pointer-events: none; }
+.hid-thumb { flex: none; }
+.hid-thumb, .hid-thumb * { pointer-events: none; }
 .hid-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hid-row .who small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hid-row .new { color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -146,7 +148,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #stage { position: fixed; top: calc(var(--visible-top, 0px) + var(--top-h, 44px)); left: 0; right: 0; bottom: 96px; overflow: hidden; touch-action: none; cursor: grab; }
 #stage.panning { cursor: grabbing; }
 #world { position: absolute; left: 0; top: 0; width: 2600px; height: 1700px; transform-origin: 0 0; }
-#world svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
+#world > svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }   /* 房間可以放到任何地方，不會被切掉 */
 /* 導覽標出房間時，driver.js 會把被標元件的上一層設成 overflow:hidden；畫布超出自己範圍的房間就被切掉不見（第一步標房間就整間消失） */
 #world svg:has(> .driver-active-element) { overflow: visible !important; }
 .room-label { fill: var(--text); font-size: var(--label-size, 14px); font-weight: 600; cursor: grab; user-select: none; }
@@ -414,12 +416,25 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .gallery .next::before { transform: translateX(-2px) rotate(45deg); }
 .gallery output { position: absolute; bottom: 18px; font-variant-numeric: tabular-nums; }
 .seg button.on { background: var(--accent); color: #0b1220; }
-.dot-label { fill: var(--dim); font-size: 11px; pointer-events: none; user-select: none; }
+.dot-label { fill: var(--dim); font-size: 11px; user-select: none; }
+.dot text, .pile-n { text-rendering: geometricPrecision; }
 .dot { cursor: grab; }
 [data-room].snap polygon { stroke: var(--cube-sel); stroke-width: 2.5; stroke-opacity: 1; }
 .dot .glow { animation: breathe 2.6s ease-in-out infinite; }
 @keyframes breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.floors { cursor: pointer; user-select: none; }
+.floors [data-floor]:hover rect { fill: var(--panel2); }
+.floor-list { overflow: auto; max-height: 55vh; margin-top: 8px; }
+.floor-list button { display: flex; align-items: center; gap: 10px; padding: 10px 6px; width: 100%; min-height: 48px;
+  text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+.floor-list button:hover { background: var(--panel2); }
+.floor-list b { font-size: 15px; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.floor-list i { border-radius: 50%; width: 15px; height: 15px; flex: none; }
+.floor-list small, .floor-list span, .floor-list em { font-size: 13px; flex: none; color: var(--dim); }
+.floor-list span { margin-left: auto; }
+.floor-list em { font-size: 20px; font-style: normal; }
 .pile { cursor: pointer; }
+#world .pile, #deskFloat .pile { pointer-events: bounding-box; }
 .pile:hover .pile-n { fill: var(--text); }
 .tray-label { fill: var(--dim); font-size: 12px; }
 #bar { position: fixed; left: 0; right: 0; bottom: 0; height: 96px; background: var(--panel); border-top: 1px solid var(--line);
@@ -661,7 +676,6 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .deskonly { display: none !important; }
   #stage, #help, #top .title, .win .rz, .win .wform { display: none !important; }
   #stage, #deskFloat, .gchip, .tool-ball { -webkit-touch-callout: none; }
-  #stage .dot-label, #deskFloat .dot-label { pointer-events: auto; }
   #stage[data-holding=room] [data-room].moving polygon { stroke: var(--accent); stroke-width: 3; }
   #memberDrag { translate: 0 -48px; }
   .bubble.fixed { max-width: calc(50vw - 22px); }
@@ -1044,7 +1058,6 @@ function setFixedNames(on) {
 function applyView() {
   if (!S.floatView) sizeLabels(S.view.k);     // 替虛線房讓位時整張圖等比縮，房名也一起
   $("world").style.transform = `translate(${S.view.x}px,${S.view.y}px) scale(${S.view.k})`;
-  scheduleFloatDodge();
   if (mobileLayout() || S.floatView) return;  // 手機進場重新置中，不把窄螢幕的視角存回桌面
   store.set("view", S.view); placeRoombar();
 }
@@ -1063,7 +1076,7 @@ function recoverView() {
   // 手機按過「全部」還沒動過地圖：鍵盤升降、頂列換行讓地圖變高變矮，就照新的大小重新放一次
   const f = mobileLayout() && S.fitted;
   if (f && f.x === S.view.x && f.y === S.view.y && f.k === S.view.k && (f.w !== box.width || f.h !== box.height)) return fitAll();
-  const visible = [...document.querySelectorAll("#svg [data-room]")].some(n => {
+  const visible = [...document.querySelectorAll("#svg [data-room], #world [data-desk-room]")].some(n => {
     const r = n.getBoundingClientRect();
     return r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom;
   });
@@ -1092,14 +1105,17 @@ function fitAll(e) {
   }
   if (mobileLayout() && !$("stage").clientWidth) return;
   S.floatView = null;
-  const list = rooms();
-  if (!list.length) { S.view = { x: 0, y: 0, k: 1 }; return applyView(); }
+  const list = rooms(), desk = $("world").querySelector("#deskFloat") && S.floatAt;
+  if (!list.length && !desk) { S.view = { x: 0, y: 0, k: 1 }; return applyView(); }
   const mobile = mobileLayout();
   const box = $("stage").getBoundingClientRect();
   // 左邊額度欄、右邊工具小球佔掉的寬度不放房間
   // 手機上額度欄收在抽屜裡、工具小球不顯示，不用讓位（不然整片房間被推到右邊）
   const left = !mobile && $("quota").style.display === "flex" && !store.get("quotaHidden", false) ? 170 : 0, right = mobile ? 0 : 80;
-  const availW = Math.max(1, box.width - left - right), availH = Math.max(1, box.height);
+  const bar = desk && $("roombar").getBoundingClientRect();
+  const top = !mobile && bar?.height ? Math.max(0, bar.bottom - box.top) : 0;
+  const bottom = mobile && bar?.height ? Math.min(box.bottom, bar.top) : box.bottom;
+  const availW = Math.max(1, box.width - left - right), availH = Math.max(1, bottom - box.top - top);
   let xs, ys, w, h, fit;
   const measure = () => {
     xs = []; ys = [];
@@ -1107,6 +1123,9 @@ function fitAll(e) {
     for (const g of $("svg").querySelectorAll("[data-room]")) {
       const { e: x, f: y } = g.transform.baseVal.getItem(0).matrix, b = g.getBBox();
       xs.push(x + b.x, x + b.x + b.width); ys.push(y + b.y, y + b.y + b.height);
+    }
+    if (desk) {
+      xs.push(desk.x, desk.x + FLOAT.w * desk.k); ys.push(desk.y, desk.y + FLOAT.h * desk.k);
     }
     if (mobile) {
       if (!xs.length) return false;
@@ -1136,21 +1155,21 @@ function fitAll(e) {
   }
   S.mapFit = fit;
   // 放在可用範圍的正中間（原本貼左上角，窄螢幕上看起來像往旁邊跳）
-  S.view = { x: left + (availW - w * k) / 2 - (Math.min(...xs) - 20) * k, y: (availH - h * k) / 2 - (Math.min(...ys) - 20) * k, k };
+  S.view = { x: left + (availW - w * k) / 2 - (Math.min(...xs) - 20) * k, y: top + (availH - h * k) / 2 - (Math.min(...ys) - 20) * k, k };
   S.fitted = mobile && { ...S.view, w: box.width, h: box.height };
   applyView();
 }
 // 用螢幕座標補足觸控範圍，不在 SVG 裡加透明圓（會改變 fitAll 的邊界、遮住相鄰的點）。
 function mapTarget(e) {
   const n = e.target;
-  if (n.closest(".bubble,.pile,.room-note,.room-tool,.abadge-dot,.room-label,.dot-label")) return n;
+  if (n.closest(".bubble,.pile,.floors,.room-note,.room-tool,.room-label,.dot,[data-edge]")) return n;
   // 縮到整個房頂也小於指尖時，保留頂面中心給選房與搬房。
   if (n.hasAttribute("data-roof")) {
     const b = n.getBoundingClientRect();
     if (e.clientY < b.top + b.height * .7) return n;
   }
   let closest = n, distance = 20;
-  for (const orb of $("svg").querySelectorAll(".dot > circle:last-of-type")) {
+  for (const orb of $("world").querySelectorAll(".dot > .orb")) {
     const b = orb.getBoundingClientRect();
     const d = Math.hypot(e.clientX - b.left - b.width / 2, e.clientY - b.top - b.height / 2);
     if (d <= distance) { distance = d; closest = orb; }
@@ -1158,14 +1177,14 @@ function mapTarget(e) {
   return closest;
 }
 function mapItem(n) {
-  const id = n.closest("[data-room]")?.dataset.room, sid = n.closest(".dot")?.dataset.session;
-  const room = rooms().find(r => r.room_id === id);
+  const id = n.closest("[data-room]")?.dataset.room || n.closest("[data-desk-room]")?.dataset.deskRoom, sid = n.closest(".dot")?.dataset.session;
+  const room = S.ov?.rooms.find(r => r.room_id === id);
   const member = room?.members.find(m => m.session === sid);
   return { room, member };
 }
 function holdMap(p, e) {
   const n = p.target;
-  if (p.held || n.closest(".bubble,.pile,.room-note,.room-tool,.abadge-dot")) return;
+  if (p.held || n.closest(".bubble,.pile,.floors,.room-note,.room-tool,.abadge-dot")) return;
   const { room, member } = mapItem(n);
   if ((!room && n.closest("[data-room]")) || (!member && n.closest(".dot"))) return;
   p.held = true;
@@ -1183,11 +1202,14 @@ function tapMap({ target: n, x, y }) {
     else blankTyping = true;
     return;
   }
+  const floor = n.closest("[data-floor]");
+  if (floor) return floorAction(r, floor.dataset.floor);
   if (m) return n.closest(".abadge-dot") ? accPanel(m) : dotMenu(m, r, x, y);
   if (n.closest(".pile")) return goneMenu(r.members.filter(m => m.off && m.session !== r.owner), r, x, y);
   const tool = (S.ov.tools || []).find(t => t.id === n.dataset.roomTool);
   if (tool) return roomToolMenu(tool, r, x, y);
   if (n.closest(".room-note")) return openWin(r.room_id);
+  if (r.desk) return;
   if (S.addRooms || S.multi.size) toggleMulti(r.room_id);
   else selectRoom(r.room_id);
 }
@@ -1207,6 +1229,7 @@ function setupView() {
     if (!p.cancel) return;
     if (cancel) p.cancel();
     p.cancel = null;
+    if (!stage.dataset.holding) return;
     delete stage.dataset.holding;
     $("toast").style.display = "none";
   }
@@ -1224,7 +1247,17 @@ function setupView() {
     e.preventDefault();              // 不然瀏覽器把這一拖當成選字，經過的泡泡、視窗文字會被反白（搬房間、拖點、框選本來就有擋）
     pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, target: touch && mapTarget(e) };
     const p = pts[e.pointerId];
-    if (touch) p.timer = setTimeout(() => holdMap(p, e), 450);
+    // 虛線房沿用單指直接搬房、搬人，第二指加入時跟一般房一樣撤銷拖曳，交給地圖縮放。
+    if (touch && ids().length === 1) {
+      const box = p.target.closest("#deskFloat");
+      if (!box) p.timer = setTimeout(() => holdMap(p, e), 450);
+      else if (p.target.closest("[data-roof],[data-edge],.room-label")) p.cancel = dragFloat(e, box, box.dataset.deskFloat);
+      else if (p.target.closest(".dot") && !p.target.closest(".abadge-dot")) {
+        const { member, room } = mapItem(p.target);
+        if (member) p.cancel = startDotDrag(e, member, room);
+      }
+      if (p.cancel) p.held = true;
+    }
     if (touch && ids().length > 1) {
       stage.classList.add("panning");
       for (const p of Object.values(pts)) { endHold(p, true); p.held = true; }
@@ -1250,7 +1283,7 @@ function setupView() {
   });
   const lift = e => { const p = pts[e.pointerId]; if (!p) return;
     const wasClick = !p.held && e.type === "pointerup"; delete pts[e.pointerId]; rebase();
-    if (!ids().length) { stage.classList.remove("panning"); scheduleFloatDodge(); }
+    if (!ids().length) stage.classList.remove("panning");
     endHold(p, e.type === "pointercancel");
     if (wasClick && p.target) return tapMap(p);
     if (wasClick && !ids().length && (S.sel || S.mode || S.multi.size)) { S.sel = null; S.multi.clear(); render(); } };
@@ -1584,6 +1617,7 @@ function mobileHelp() {
     ["rooms", "房間", [
       "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
       "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
+      "地圖上每層放五位成員，主持和下線的人另有固定位置。點屋頂箭頭換層，點層數開全員名單，搜尋名字就能選人。",
       "地圖上有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。",
       "頂列的職位鈕要按住 0.6 秒拿起來再拖，短按和滑過都不會帶走他。",
       "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
@@ -1593,7 +1627,7 @@ function mobileHelp() {
       "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
       "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
       "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「對話」。背景成員和遠端成員不用開視窗。",
-      "開著對話框時，地圖上它的左上角有小泡泡。它回了你還沒看，是小紅點。",
+      "開著對話框時，地圖上它的左側有小泡泡。它回了你還沒看，是小紅點。",
       "{0}和維修、常駐也會主動私訊你。".replace("{0}", OWNER()),
       "上面顯示「正在回答…」或「正在做…」時，點一下看它這一輪的每一步（要本機小幫手開著）。",
       "它還沒收到時按「立刻送」。房間訊息在那則下面也有這顆。顯示「不能立刻送」的，點開看原因。",
@@ -1763,6 +1797,79 @@ function render() {
   drawOutside(); drawTools();
   updateTarget(); placeRoombar(); drawDeskFloat();
 }
+// 等角投影後的座位（陰影中心附近）。兩側各有一個窄三角形，下面兩塊空間各放兩人，右前方留給主持。
+// 第三欄記錄哪一側靠近斜線，這邊的角標改放球旁邊。
+const memberSpots = [[54, 173, "left"], [206, 173, "right"], [102, 194], [32, 124, "right"], [228, 124, "left"]];
+const floorSize = memberSpots.length, memberFloors = new Map();
+const floorMembers = r => r.members.filter(m => m.session !== r.owner && !m.off);
+function rememberFloor(r, index) {
+  if (index > 0) memberFloors.set(r.room_id, index);
+  else memberFloors.delete(r.room_id);
+}
+function floorAction(r, action) {
+  if (action === "list") return floorList(r);
+  const index = memberFloors.get(r.room_id) || 0, next = index + (action === "next" ? 1 : -1);
+  if (next >= 0 && next * floorSize < floorMembers(r).length) { rememberFloor(r, next); render(); }
+}
+function drawFloors(g, r, index, count) {
+  const pager = el("g", { class: "floors", transform: "translate(62,41)" },
+    el("rect", { width: 136, height: 28, rx: 7, fill: "var(--panel)", stroke: "var(--dim)" }));
+  function button(action, x, width, title, disabled, ...children) {
+    const btn = el("g", { "data-floor": action, transform: `translate(${x},0)`, opacity: disabled ? .3 : 1 },
+      el("title", { text: title }), el("rect", { width, height: 28, rx: 6, fill: "transparent" }), ...children);
+    btn.addEventListener("pointerdown", e => { e.stopPropagation(); floorAction(r, action); });
+    pager.append(btn);
+  }
+  const mark = d => el("path", { d, transform: "translate(0,-2)", stroke: "var(--accent)", fill: "none", "stroke-width": 1.6, "stroke-linecap": "round" });
+  button("prev", 0, 32, "上一層", !index, mark("M19 11l-5 5 5 5"));
+  button("list", 32, 72, "全員名單", false, mark("M7 12h1m3 0h7M7 16h1m3 0h7M7 20h1m3 0h7"),
+    el("text", { x: 44, y: 18, fill: "var(--text)", "font-size": 12, "text-anchor": "middle", text: `${index + 1} / ${count}` }));
+  button("next", 104, 32, "下一層", index === count - 1, mark("M13 11l5 5-5 5"));
+  g.append(pager);
+}
+function floorList(r) {
+  const panel = mobilePanel("全員名單"), field = el("input", { type: "search", placeholder: "搜尋成員姓名" });
+  const list = el("div", { class: "floor-list" });
+  const levels = new Map(floorMembers(r).map((m, i) => [m.session, Math.floor(i / floorSize) + 1]));
+  const fill = () => {
+    list.replaceChildren();
+    const query = field.value.trim().toLowerCase();
+    for (const m of r.members) {
+      if (!m.name.toLowerCase().includes(query)) continue;
+      const [state, color] = stateOf(m);
+      const label = m.session === r.owner ? "★ " + OWNER() : m.off ? "" : `第 ${levels.get(m.session)} 層`;
+      const [light, mid, dark] = ORB[m.platform ? "cloud" : m.kind] || ORB.other;
+      const pick = () => {
+        closeTop();
+        const room = roomOf(r.room_id), member = room?.members.find(a => a.session === m.session);
+        if (!member) return toast("找不到這個成員");
+        const i = floorMembers(room).indexOf(member);
+        if (i >= 0) { rememberFloor(room, Math.floor(i / floorSize)); render(); }
+        dotMenu(member, room, innerWidth / 2 - 125, innerHeight / 2 - 120);
+      };
+      list.append(el("button", { on: { click: pick } },
+        el("i", { style: `background:radial-gradient(circle at 30% 25%,${light},${mid} 48%,${dark})` }),
+        el("b", { text: m.name }), el("small", { text: label }), el("span", { text: state, style: "color:" + color }), el("em", { text: "›" })));
+    }
+    if (!list.childElementCount) list.append(el("p", { text: "找不到這個成員" }));
+  };
+  field.oninput = fill;
+  panel.append(el("p", { text: `${r.name} · ${r.members.length} 人` }), field, list);
+  fill();
+}
+// 限制實際字寬，避免長名字、全形字及英文寬字壓線。完整名字保留在提示、選單和名單。
+const mapMeasure = document.createElement("canvas").getContext("2d");
+mapMeasure.font = "11px " + getComputedStyle(document.body).fontFamily;
+function mapName(name, width = 44) {
+  const fits = s => mapMeasure.measureText(s).width <= width + .1;
+  if (fits(name)) return name;
+  let out = "";
+  for (const ch of name) {
+    if (!fits(out + ch + "…")) break;
+    out += ch;
+  }
+  return out + "…";
+}
 // look：浮出來的專屬管道（見 drawDeskFloat）用職位鈕的顏色畫虛線框，拖頂面或房名是搬浮窗，不是搬地圖上的房
 function drawRoom(svg, overlay, r, [px, py], look) {
   const sel = !look && (S.sel === r.room_id || S.multi.has(r.room_id));
@@ -1775,15 +1882,18 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   g.append(el("polygon", { points: pts([[0,0,0],[0,D,0],[0,D,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
   g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,0,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
   // 負責人的位置（地板前方）
-  const seat = [W * 0.78, D * 0.78];
-  const [sx, sy] = iso(seat[0], seat[1], 0);
+  const sx = 158, sy = 188;
   const seated = r.members.some(m => m.session === r.owner);
   g.append(el("ellipse", { cx: sx, cy: sy, rx: 24, ry: 13, fill: seated ? "rgba(240,183,47,0.04)" : "rgba(240,183,47,0.08)",
     stroke: seated ? "none" : "var(--warn)", "stroke-dasharray": "3 3", "data-seat": look ? null : r.room_id }));   // 專屬管道的負責人跟著職位走：不收拖上來的點
   // 負責人暫時去了別間：★ 空著，寫他在哪（叫他的訊息照樣送得到）
   const away = !seated && r.owner !== S.ov.user.id ? agentBy(r.owner) : null;
-  if (!seated) g.append(el("text", { x: sx, y: sy + 4, class: "room-sub", "text-anchor": "middle", fill: "var(--warn)", "pointer-events": "none",
-    text: away ? `★ ${r.owner_name}（${away.room_id ? "在 " + away.room_id : "房外"}）` : "★ " + OWNER() }));
+  if (!seated) {
+    const seatText = (y, text) => g.append(el("text", { x: sx, y, class: "room-sub", "text-anchor": "middle",
+      fill: "var(--warn)", "pointer-events": "none", text: mapName(text, 48) }));
+    seatText(sy + 4, "★ " + (away ? r.owner_name : OWNER()));
+    if (away) seatText(sy + 25, away.room_id ? "在 " + away.room_id : "房外");
+  }
   // 前面兩面牆（透明）
   g.append(el("polygon", { points: pts([[0,D,0],[W,D,0],[W,D,H],[0,D,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none", "stroke-dasharray": dash }));
   g.append(el("polygon", { points: pts([[W,0,0],[W,D,0],[W,D,H],[W,0,H]]), fill: "var(--cube)", stroke: line, "pointer-events": "none", "stroke-dasharray": dash }));
@@ -1791,25 +1901,30 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   const top = el("polygon", { "data-roof": r.room_id, points: pts([[0,0,H],[W,0,H],[W,D,H],[0,D,H]]), fill: look ? look.color : sel ? "rgba(108,182,255,0.16)" : "rgba(108,182,255,0.06)",
     "fill-opacity": look ? 0.1 : null, stroke: line, "stroke-width": sel || look ? 2 : 1, "stroke-dasharray": dash, style: look ? "cursor:move" : "cursor:pointer" });
   top.addEventListener("pointerdown", grab);
-  g.append(top);
+  // 保留房邊給搬房。手指落在線上時優先於鄰近成員的 40px 觸控範圍，虛線的空隙也能抓。
+  const edges = el("path", { "data-edge": r.room_id, fill: "none", stroke: "transparent", "stroke-width": 6,
+    "pointer-events": "stroke", cursor: "grab", d: [0, H].map(z => "M" + pts([[0,0,z],[W,0,z],[W,D,z],[0,D,z]]) + "Z").join("") +
+      [[0,0],[W,0],[W,D],[0,D]].map(([x,y]) => "M" + pts([[x,y,0],[x,y,H]])).join("") });
+  edges.addEventListener("pointerdown", grab);
+  g.append(top, edges);
   // 成員的點
-  const others = r.members.filter(m => m.session !== r.owner && !m.off);
+  const others = floorMembers(r), count = Math.ceil(others.length / floorSize);
+  const index = Math.min(memberFloors.get(r.room_id) || 0, Math.max(0, count - 1));
+  rememberFloor(r, index);
+  if (count > 1) drawFloors(g, r, index, count);
+  others.slice(index * floorSize, (index + 1) * floorSize).forEach((m, k) => drawDot(g, m, memberSpots[k], r));
   const gone = r.members.filter(m => m.session !== r.owner && m.off);
-  const cols = Math.max(1, Math.ceil(Math.sqrt(others.length)));
-  others.forEach((m, k) => {
-    const cx = W * 0.14 + (W * 0.56) * ((k % cols) + 0.5) / cols;
-    const cy = D * 0.14 + (D * 0.56) * (Math.floor(k / cols) + 0.5) / Math.ceil(others.length / cols);
-    drawDot(g, m, iso(cx, cy, 0), r);
-  });
-  // 下線的人：收成後牆角的一小疊（點開看名單、叫回來），不佔地板
+  // 下線的人：收在屋頂右側、換層鈕下方（點開看名單、叫回來），不佔地板
   if (gone.length) {
-    const [px0, py0] = iso(W * 0.86, D * 0.12, 0);
+    const px0 = 181, py0 = 83;
     const pile = el("g", { class: "pile" });
     pile.append(el("title", { text: "下線：" + gone.map(m => m.name).join("、") }));
-    pile.append(el("ellipse", { cx: px0, cy: py0 + 7, rx: 17, ry: 6, fill: "url(#shade)" }));
+    pile.append(el("ellipse", { cx: px0, cy: py0 + 6, rx: 15, ry: 4, fill: "url(#shade)" }));
     [[-7, 2], [7, 2], [0, -4]].slice(0, Math.min(3, gone.length)).forEach(([dx, dy]) =>
-      pile.append(el("circle", { cx: px0 + dx, cy: py0 + dy, r: 6, fill: "url(#orb-other)", opacity: .38 })));
-    pile.append(el("text", { x: px0 + 14, y: py0 - 6, class: "room-sub pile-n", text: `下線 ${gone.length}` }));
+      pile.append(el("circle", { cx: px0 + dx, cy: py0 + dy, r: 5, fill: "url(#orb-other)", opacity: .38 })));
+    const text = `下線 ${gone.length}`;
+    pile.append(el("text", { x: px0, y: py0 + 19, "text-anchor": "middle", class: "room-sub pile-n", text,
+      textLength: mapMeasure.measureText(text).width > 34 ? 34 : null, lengthAdjust: "spacingAndGlyphs" }));
     pile.addEventListener("pointerdown", e => { e.stopPropagation(); goneMenu(gone, r, e.clientX, e.clientY); });
     g.append(pile);
   }
@@ -1844,7 +1959,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   svg.append(g);
   if (overlay) drawBubble(overlay, r, px + lx, py + ly - 50);
 }
-function drawDot(g, m, [x, y], room, isOwner, small) {
+function drawDot(g, m, [x, y, slope], room, isOwner) {
   const [state] = stateOf(m);
   const r = isOwner ? 10 : 8, lift = isOwner ? 12 : 9;          // 球浮在地板上一點，底下留影子
   const dot = el("g", { class: "dot", "data-owner": isOwner ? "1" : null, "data-session": m.session });
@@ -1853,38 +1968,52 @@ function drawDot(g, m, [x, y], room, isOwner, small) {
   dot.append(el("ellipse", { cx: x, cy: y + 2, rx: r * 1.3, ry: r * 0.5, fill: "url(#shade)" }));
   if (isOwner) dot.append(el("ellipse", { cx: x, cy: y + 1, rx: 22, ry: 9, fill: "none", stroke: "#f0b72f", "stroke-width": 1.5, opacity: .85 }));
   const ring = RING[state];
-  if (ring) dot.append(el("circle", { class: state === "線上" ? "glow" : null, cx: x, cy: y - lift, r: r + 7, fill: `url(#glow-${ring.slice(1)})` }));
-  dot.append(el("circle", { cx: x, cy: y - lift, r, fill: `url(#orb-${orb})`,
+  if (ring) dot.append(el("circle", { class: state === "線上" ? "glow" : null, cx: x, cy: y - lift, r: r + 7, "pointer-events": "none", fill: `url(#glow-${ring.slice(1)})` }));
+  dot.append(el("circle", { class: "orb", cx: x, cy: y - lift, r, fill: `url(#orb-${orb})`,
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
-  dot.append(el("text", { x, y: y + (isOwner ? 22 : 18), class: "dot-label", "text-anchor": "middle", text: m.name }));
+  dot.append(el("text", { x, y: y + (isOwner ? 23 : 13), class: "dot-label", "text-anchor": "middle", text: mapName(m.name) }));
   const chat = agentBy(m.session);
-  if (dmTalking(chat)) {                       // 使用者正開著跟它的對話框：左上角一個小泡泡，只表示在聊，不露內容
-    const bx = x - r - 12, by = y - lift - r - 9;
+  const markY = side => y - lift + (slope === side ? 4 : -r);
+  if (dmTalking(chat)) {                       // 使用者正開著跟它的對話框：左側一個小泡泡，只表示在聊，不露內容
+    const bx = x - 22, by = markY("left") - 7;
     dot.append(el("g", { class: "dmark", "data-dm-mark": m.session, transform: `translate(${bx},${by})` },
       el("path", { d: "M3 0h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8l-4 3.5V10H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3z",
         fill: "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.2 }),
       ...[4.2, 7.5, 10.8].map(cx => el("circle", { cx, cy: 5, r: 1, fill: "var(--accent)" }))));
-  } else if (dmUnread(chat)) {                 // 它回了、使用者還沒看：左上角一個小紅點，看過才消
-    dot.append(el("circle", { class: "dmark", "data-dm-unread": m.session, cx: x - r - 3, cy: y - lift - r - 2, r: 5,
+  } else if (dmUnread(chat)) {                 // 它回了、使用者還沒看：左側一個小紅點，看過才消
+    dot.append(el("circle", { class: "dmark", "data-dm-unread": m.session, cx: x - r - 3, cy: markY("left"), r: 5,
       fill: "var(--bad)", stroke: "var(--bg)", "stroke-width": 1.2 }));
   }
   const waiting = S.badges[m.session];
   if (waiting) {                               // 有等使用者決定的建議：點上掛數字，點數字直接打開
-    const bx = x + r + 2, by = y - lift - r - 2;
+    const bx = x + 15, by = markY("right");
     const b = el("g", { class: "abadge-dot" }, el("title", { text: `${waiting} 則建議等你決定` }),
       el("circle", { cx: bx, cy: by, r: 8, fill: "#e8833a" }),
-      el("text", { x: bx, y: by + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#0b1220", text: String(waiting) }));
+      el("text", { x: bx, y: by + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#0b1220", text: String(waiting),
+        textLength: waiting > 99 ? 14 : null, lengthAdjust: "spacingAndGlyphs" }));
     b.addEventListener("pointerdown", e => { e.stopPropagation(); accPanel(m); });
     dot.append(b);
   }
   dot.addEventListener("pointerdown", e => startDotDrag(e, m, room));
   g.append(dot);
 }
-// 全域職位的專屬管道不畫在地圖上；點職位鈕（進入跟它講話的模式）時浮出一間虛線框的房，顏色跟那顆鈕一樣，
+// 全域職位的專屬管道平常收起；點職位鈕（進入跟它講話的模式）時浮出一間虛線框的房，顏色跟那顆鈕一樣，
 // 裡面照一般房間畫成員，點成員是同一個選單。再點一次職位鈕（離開模式）就收起：沿用職位鈕本來的開關，不多一顆鈕。
-// 浮在畫面上、不跟地圖縮放：打開時找不蓋到房間、職位鈕、底下那排按鈕和視窗的空處，原尺寸放不下就縮小一點再找；
-// 拖頂面或房名可以搬（這台瀏覽器記著）。
+// 開啟、拖放時用螢幕座標找空位、記落點。地圖上換成 #world 座標，平移、縮放和重畫都保持相對位置。
+// 手機清單沒有地圖，沿用固定浮窗。
 const FLOAT = { w: 290, h: 330, x: 15, y: 56 };
+function floatOrigin() {
+  const { left, top } = $("world").getBoundingClientRect();
+  return $("stage").clientWidth ? { left, top, k: S.view.k } : { left: 0, top: 0, k: 1 };
+}
+function setFloatAt(room, x, y, k) {
+  const o = floatOrigin();
+  S.floatAt = { room, x: (x - o.left) / o.k, y: (y - o.top) / o.k, k: k / o.k };
+}
+function floatScreen() {
+  const o = floatOrigin(), a = S.floatAt;
+  return [o.left + a.x * o.k, o.top + a.y * o.k, a.k * o.k];
+}
 function drawDeskFloat() {
   const old = $("deskFloat");
   const g = S.mode && globals().find(x => x.sid === S.mode);
@@ -1914,25 +2043,26 @@ function drawDeskFloat() {
     const [x, y, k] = covered ? makeFloatSpace(area, 5)
       : kept && floatFits(kept[0], kept[1], kept[2] || 1) ? [kept[0], kept[1], kept[2] || 1]
       : floatSpot(chip?.getBoundingClientRect() || { left: 0, bottom: 0 });
-    S.floatAt = { room: desk.room_id, x, y, k };
+    setFloatAt(desk.room_id, x, y, k);
   }
   const svg = el("svg", { width: FLOAT.w * S.floatAt.k, height: FLOAT.h * S.floatAt.k, viewBox: `0 0 ${FLOAT.w} ${FLOAT.h}` });
   drawRoom(svg, null, desk, [FLOAT.x, FLOAT.y], { color, grab: e => dragFloat(e, box, g.kind) });
   box.append(svg);
-  if (mobileLayout()) {
+  const onMap = $("stage").clientWidth > 0;
+  if (!onMap) {
     // 拖完會重畫，提早攔住合成 click，避免 Android Chrome 吃掉下一次按鈕點擊。
     box.addEventListener("touchstart", preventMenuClick, { passive: false });
     box.addEventListener("touchend", preventMenuClick, { passive: false });
   }
   box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
-  if (old) old.replaceWith(box); else document.body.append(box);
+  old?.remove();
+  (onMap ? $("world") : document.body).append(box);
   // 房名、下線數或多個工具名可能超出原來的框，縮進實際用來避讓的矩形。
   if (box.offsetWidth) {
     const b = svg.getBBox(), x = Math.min(0, b.x - 2), y = Math.min(0, b.y - 2);
     svg.setAttribute("viewBox", [x, y, Math.max(FLOAT.w, b.x + b.width + 2) - x, Math.max(FLOAT.h, b.y + b.height + 2) - y].join(" "));
-    if (!fresh && !floatFits(S.floatAt.x, S.floatAt.y, S.floatAt.k)) scheduleFloatDodge();
   }
-  markFloatOver(box);
+  if (markFloatOver(box) && !fresh) scheduleFloatDodge();
 }
 function markFloatOver(box) {
   // 跟地圖上的房間重疊（擠滿了、或被拖過去）就墊底卡
@@ -1941,7 +2071,8 @@ function markFloatOver(box) {
     const r = n.getBoundingClientRect();
     return r.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top;
   });
-  box.classList.toggle("over", over || (mobileLayout() && !document.body.classList.contains("mobileMap")));
+  box.classList.toggle("over", over || !$("stage").clientWidth);
+  return over;
 }
 function floatArea() {
   const stage = ($("stage").clientWidth ? $("stage") : $("mobileRooms")).getBoundingClientRect();
@@ -1957,17 +2088,20 @@ function floatFits(x, y, k) {
       return r.width && x < r.right && right > r.left && y < r.bottom && bottom > r.top;
     });
 }
-// 地圖平移、縮放或重畫後等畫面穩定；直接搬虛線房則放手就避讓。
+// 搬動其他房間使兩房重疊才重新避讓。平移或縮放到畫面外也保留原位。
 function scheduleFloatDodge() {
   clearTimeout(S.dodgeT);
-  if (S.floatAt) S.dodgeT = setTimeout(floatDodge, 150);
+  if (S.floatAt) S.dodgeT = setTimeout(() => {
+    const box = $("deskFloat");
+    if (box && (!$("stage").clientWidth || markFloatOver(box))) floatDodge();
+  }, 150);
 }
 function floatDodge() {
   const a = S.floatAt;
   if (!a || S.dragging || !$("deskFloat")?.offsetWidth || $("stage").classList.contains("panning")) return;
-  const area = floatArea();
-  if (area.bottom <= area.top + 10 || floatFits(a.x, a.y, a.k)) return;
-  [a.x, a.y, a.k] = floatSpot({ left: a.x, bottom: a.y }, a.k);
+  const area = floatArea(), [x, y, k] = floatScreen();
+  if (area.bottom <= area.top + 10 || floatFits(x, y, k)) return;
+  setFloatAt(a.room, ...floatSpot({ left: x, bottom: y }, k));
   drawDeskFloat();
 }
 // 連最小的虛線房也放不下才暫時縮小地圖，收起時還原。左右、上下兩種排法取房間較大的。
@@ -2045,12 +2179,12 @@ function floatSpot(near, size = 1) {
 }
 function dragFloat(e, box, kind) {
   e.preventDefault(); e.stopPropagation();
-  const sx = e.clientX, sy = e.clientY, x0 = S.floatAt.x, y0 = S.floatAt.y;
+  const sx = e.clientX, sy = e.clientY, start = S.floatAt, [x0, y0, k] = floatScreen();
   S.dragging = true;
   const move = ev => {
     if (ev.pointerId !== e.pointerId) return;
-    S.floatAt.x = Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80));
-    S.floatAt.y = Math.max(0, Math.min(y0 + ev.clientY - sy, innerHeight - 80));
+    setFloatAt(start.room, Math.max(0, Math.min(x0 + ev.clientX - sx, innerWidth - 80)),
+      Math.max(0, Math.min(y0 + ev.clientY - sy, innerHeight - 80)), k);
     box.style.left = S.floatAt.x + "px"; box.style.top = S.floatAt.y + "px";
     markFloatOver(box);
   };
@@ -2058,14 +2192,15 @@ function dragFloat(e, box, kind) {
     if (ev.pointerId !== e.pointerId) return;
     removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
     S.dragging = false;
-    const moved = S.floatAt.x !== x0 || S.floatAt.y !== y0;
+    if (ev.type === "pointercancel") { S.floatAt = start; S.dirty = true; }
+    const moved = S.floatAt !== start;
     if (S.dirty) render();
     if (!S.floatAt || !moved) return;
     floatDodge();
-    const { x, y, k } = S.floatAt;
-    if (ev.type === "pointerup") store.set((mobileLayout() ? "mobileFloat:" : "deskFloat:") + kind, [x, y, k]);
+    store.set((mobileLayout() ? "mobileFloat:" : "deskFloat:") + kind, floatScreen());
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+  return () => up({ pointerId: e.pointerId, type: "pointercancel" });
 }
 // 上方欄的短名：中日韓字算 2、其他算 1，留到 10（中文約 5 個字、英文約 10 個字母），切掉的加「…」；完整名字在滑鼠提示裡
 // 成員是哪家、用哪個帳號：轉送程式回報了帳號就寫帳號名（例如 work-2），沒有才寫平台或 Claude／Codex
@@ -3692,6 +3827,7 @@ function placeRoombar() {
   if (!mobileLayout()) bar.style.left = Math.max(8, Math.min(b.left + b.width / 2 - 100, innerWidth - bar.offsetWidth - 8)) + "px";
 }
 function roomActions(bar, r) {
+  if (floorMembers(r).length > floorSize) bar.append(el("button", { text: "全員名單", on: { click: () => floorList(r) } }));
   if (mobileLayout() || r.desk) {
     const action = (id, text, click) => el("button", { id, text, on: { click } });
     if (mobileLayout()) bar.firstChild.id = "viewChat";
@@ -6293,7 +6429,7 @@ const helperState = () => S.local
 const TOUR_TOPICS = [
   { id: "view", name: "畫面與房間", steps: [
     { sel: "[data-room]", where: "（開了房間才看得到）", title: "每間房是一個透明立方體",
-      text: "立方體裡的點是房裡的對話，點上的 ★ 是負責人的位置。點房間的頂面就選它，底下的輸入框會打進那一間。" },
+      text: "立方體裡的點是房裡的對話，點上的 ★ 是負責人的位置。點房間的頂面就選它，底下的輸入框會打進那一間。<p>地圖上每層放五位成員，主持和下線的人另有固定位置。點屋頂箭頭換層，點層數開全員名單，搜尋名字就能選人。</p>" },
     { sel: "#stage", title: "縮放與移動畫面",
       text: "滾輪以游標為中心縮放，拖空白處移動畫面。" },   // 手機版還沒做（2026-12-17）：做好再加回「手機上用雙指捏合」
     { sel: "#fit", title: "⤢ 全部看得到",
@@ -6362,8 +6498,8 @@ const TOUR_TOPICS = [
       text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。移房不會改負責人，一個對話同時只負責一間。成員自己申請上任或卸任要附你說過的原話，由決策模型查證。" },
     { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, title: "點一下點",
       text: "導覽替你點開了一個成員的選單。可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多兩顆：「對話」開一個只有你和它的對話框（房間裡的人看不到，視窗沒開會先幫你開），「開視窗」在電腦上接回它的對話；成員正在背景跑一輪時，那顆會變成「做完自動開」。導覽不會按任何一顆。" },
-    { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右上會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
-      text: "點右上的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
+    { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右側會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
+      text: "點右側的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", title: "房裡的「下線 N」",
       text: "房裡下線的人收成一小疊，滑鼠停上去看名字。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" },
     { sel: "#memberMenu [data-wait-turn]", where: "（點 Claude 或 Codex 成員的點，選單裡有這顆）", demo: { panel: "dot" }, side: "right", title: "等這一輪做完再收",
@@ -6372,8 +6508,8 @@ const TOUR_TOPICS = [
   { id: "dm", name: "私訊", steps: [
     { sel: "#memberMenu [data-dm]", where: "（點成員的點，選單裡有「對話」）", demo: { panel: "dot" }, side: "right", title: "開一對一私訊",
       text: "<p>按「對話」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「對話」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>" },
-    { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左上角才有）", title: "泡泡和紅點",
-      text: "<p>開著跟它的對話框時，它的點左上角有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
+    { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左側才有）", title: "泡泡和紅點",
+      text: "<p>開著跟它的對話框時，它的點左側有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
     { title: "看它這一輪在做什麼",
       text: "它在跑的時候，對話框上面顯示「正在回答…」或「正在做…」。點一下看這一輪的每一步，再點一次收起來。要本機小幫手開著；遠端成員只看得到送到哪一步。" },
     { title: "立刻送",
@@ -7291,7 +7427,7 @@ function paintOverview(firstLoad) {
     // 同號的新房（舊的刪了）當成第一次看到。還沒記建立時間的（舊版留下的紀錄）：記的則數比這間的訊息還多，就是舊房的
     const reused = roomBorn[id] ? roomBorn[id] !== r.created_at : (seenSeq[id] || 0) > top;
     if (!(id in seenSeq) || reused) { seenSeq[id] = top; first = true; }
-    if (reused) { hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); }
+    if (reused) { memberFloors.delete(id); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); }
     if (roomBorn[id] !== r.created_at) { roomBorn[id] = r.created_at; first = true; }
   }
   if (first) { store.set("seen", seenSeq); store.set("born", roomBorn); }
