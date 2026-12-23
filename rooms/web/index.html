@@ -870,6 +870,7 @@ const W = 150, D = 150, H = 100, COS = 0.866, SIN = 0.5;          // 立方體�
 // 接上別間的六個位置（跟核心的 NEIGHBOR_SIDES 一樣）：地板四個方向＋上下疊；拖到離其中一個這麼近就吸過去
 const SIDES = [[W * COS, W * SIN], [-W * COS, -W * SIN], [-D * COS, D * SIN], [D * COS, -D * SIN], [0, -H], [0, H]];
 const SNAP = 60;
+const apk = window.roomsAndroid;          // 安卓 App 殼放進來的介面（沒有就是瀏覽器）
 const store = {
   get(k, d) { try { const v = localStorage.getItem("rooms." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("rooms." + k, JSON.stringify(v)); } catch (e) {} },
