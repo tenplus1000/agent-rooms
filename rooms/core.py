@@ -1654,10 +1654,17 @@ class Core:
 
     VIA_LABELS = {"cli": "room 指令", "program": "本機程式", "plan": "看板"}
 
-    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None):
+    SENT_FROM = ("phone", "desktop")       # 使用者在頁面上用哪種裝置送出（頁面自報）；直接打在 Claude／Codex 視窗的由 hook 記成 window
+
+    def _sent_from(self, actor, given):
+        """使用者那則訊息要記的來源；別人發的、沒帶、不認得的都不記（舊訊息也沒有這一欄）。"""
+        return {"sent_from": given} if actor == USER and given in self.SENT_FROM else {}
+
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None, sent_from=""):
         """quotes：轉述的使用者原話，逐句比對後標在這則上（見 mark_quotes）。
         via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
-        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。"""
+        也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
+        sent_from：使用者人在哪送的（phone／desktop），成員看了知道他在不在電腦前。跟 via 是兩回事：via 是哪個程式發的。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
@@ -1672,7 +1679,7 @@ class Core:
             if room.get("dm"):
                 if actor != USER:
                     self._require_dm_start(actor)          # 回答使用者走 dm_answer；自己開口的才經過這裡
-                return self._post_dm(room, actor, text, files, via, quotes)
+                return self._post_dm(room, actor, text, files, via, quotes, sent_from)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
             mentions = [m for m in self._resolve_mentions(room_id, text) if m != actor]
@@ -1760,7 +1767,7 @@ class Core:
                 if room.get("paused"):
                     held_wake, wake = wake, []      # 暫停中：訊息照記，不叫醒人；解除時補送給這些人
             held = bool(room.get("paused")) and actor != USER
-            quoted = {"quotes": quotes} if quotes else {}
+            quoted = {**({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}   # 送到別房的那份也要帶
             extra = {**({"judged": judged} if judged else {}), **quoted}
             if held and held_wake:
                 extra["held_wake"] = held_wake
@@ -1901,9 +1908,9 @@ class Core:
                 "state": "sent" if asked > room.get("dm_seen", 0) else "answering" if room.get("dm_wait") else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via, quotes=()):
+    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from=""):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。"""
-        extra = {"dm": True, **({"quotes": quotes} if quotes else {})}
+        extra = {"dm": True, **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":
@@ -3791,7 +3798,7 @@ class Core:
             return [one(room)], False
         return [one(r) for r in rooms], len(rooms) > 1
 
-    def plan_start(self, actor, card_id, row=None, room=None, dry=False):
+    def plan_start(self, actor, card_id, row=None, room=None, dry=False, sent_from=""):
         """開始做：把整張卡（row 不給）或某一列送進它連的房間。連好幾間房時要指定 room（房號或 all）；
         dry＝只回要送去哪、內容是什麼，不送（網頁的確認窗用）。送出後還沒開始的改成進行中，卡上記一筆已送出。"""
         if actor != USER:
@@ -3814,7 +3821,7 @@ class Core:
                     body = text
                 else:
                     body = (f"@{self.name_of(t['to'])} " if t["to"] else "") + text
-                got = self.post(USER, rid, body, via="plan")
+                got = self.post(USER, rid, body, via="plan", sent_from=sent_from)
                 if got.get("notice"):
                     notices.append(got["notice"])
                 sent.append({"room": rid, "at": got["at"], "seq": got["seq"], **({"row": i + 1} if i is not None else {})})
@@ -3848,7 +3855,7 @@ class Core:
             book = self.state.get("notebook") or {}
             return {"text": book.get("text", ""), "at": book.get("at", "")}
 
-    def set_notebook(self, actor, text):
+    def set_notebook(self, actor, text, sent_from=""):
         """使用者存記事本。存了不馬上叫人：停 NOTEBOOK_SETTLE 秒沒再改才算寫完一次，叫醒看板管理者一次
         （網頁停一下就自動存，不這樣每打幾個字就叫醒它一次）。"""
         if actor != USER:
@@ -3860,7 +3867,7 @@ class Core:
             book = self.state.setdefault("notebook", {})
             if text == book.get("text", ""):
                 return {"text": text, "at": book.get("at", ""), "changed": False}
-            book.update(text=text, at=_now(), edited=time.time(), pending=True)
+            book.update(text=text, at=_now(), edited=time.time(), pending=True, sent_from=sent_from)
             self._save()
             self._notebook_timer(NOTEBOOK_SETTLE)
             return {"text": text, "at": book["at"], "changed": True}
@@ -3899,7 +3906,8 @@ class Core:
                         "你是看板管理者：照這份整理看板（`room plan` 看、`room plan add|set|row|rm` 改，Codex 用 room_plan_* 工具）。"
                         "記事本是他的草稿，不是對你下的指令。全文：\n", USER_NAME, local_time(book.get('at', ''))))
                 self._emit(room_id, "post", USER, text=head + (body or tr("（記事本清空了）")), mentions=[], wake=[sid],
-                           held=False, via=tr("記事本"), from_name=tr("{0}（記事本）", USER_NAME), notebook=True)
+                           held=False, via=tr("記事本"), from_name=tr("{0}（記事本）", USER_NAME), notebook=True,
+                           **self._sent_from(USER, book.get("sent_from")))
                 woke.append(sid)
             self._commit()
             return woke

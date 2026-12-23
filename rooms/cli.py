@@ -231,6 +231,12 @@ def commit_line(session, codex=False):
               rec["path"], rec["branch"], base, rec["repo"], owner_label(), "`room_merge`" if codex else "`room merge`")
 
 
+def sent_from_mark(event):
+    """使用者那則訊息是從手機還是電腦的頁面送出的；沒記（舊訊息、程式發的）就不標。"""
+    where = event.get("sent_from")
+    return tr("〔{0} 從手機〕", USER_NAME) if where == "phone" else tr("〔{0} 從電腦〕", USER_NAME) if where == "desktop" else ""
+
+
 def line_for(event, room_name, me=None, here=None, codex=False):
     """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
     me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。
@@ -252,7 +258,7 @@ def line_for(event, room_name, me=None, here=None, codex=False):
         if me and me in (event.get("fyi") or ()):
             head += tr(FYI_NOTE)
         quoted = "".join(tr("\n〔原話〕「{0}」{1}", q["text"], quote_mark(q)) for q in event.get("quotes") or [])
-        return head + event["text"] + quoted + "".join(tr("\n〔附件〕{0}：{1}", f.get('name'), file_path(f['rel'])) for f in event.get("files") or [])
+        return head + sent_from_mark(event) + event["text"] + quoted + "".join(tr("\n〔附件〕{0}：{1}", f.get('name'), file_path(f['rel'])) for f in event.get("files") or [])
     if kind == "task":
         note = tr("：{0}", event['note']) if event.get("note") else ""
         return head + tr("任務 {0} {1}（{2}）{3}{4}", event['task_id'], event['action'], event['status'], event['objective'], note)
@@ -356,6 +362,7 @@ RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{room_i
 - 收到成員或別的對話的回報（交件、做完、卡住），回 {user} 的第一句就講誰回報了什麼，不要混在別的狀態裡。
 - 轉達給不在房裡的對話（例如用 SendMessage）時，附上 {user} 原話的時間和你的 session id，對方才查得到那是 {user} 交代的。
 - {user} 的行程各房共用，近期的會列在這裡。`{room_cmd} cal` 看全部；{user} 交代才用 `{room_cmd} cal add 2026-11-08 標題 --time 14:00`、`{room_cmd} cal rm C1`。
+- 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，用 `say "…" --quote "<他的原話，逐字>"` 附上（可以附好幾句），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `quote "<句子>"` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
 - 等成員回報時，不要用 sleep、until 這類會卡住的指令等，也不用開 Monitor：指令跑著的時候房間訊息進不來；有人交件、回報或找你，房間會在你這一輪結束後叫醒你。
 {commit_line}
@@ -366,6 +373,7 @@ MAINTAINER_RULES = """你是 {user} 房間工具的維修（在房裡叫「{name
 - 管理：`move <名字> <房號|none>`、`rename <名字> <新名字>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`title <房號> <新房名>`、`delete <房號>`（房裡沒人時刪房，紀錄會封存）、`resume`（解除暫停）、`hops <房號> <次數|off>`（互相 @ 幾次就暫停，長時間互傳的房可設 off）、`create <房名> --owner <名字>`（開普通房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）。{desk_line}你不能用 {user} 的身分發言，回話都是你自己。
 - 有人 @{call}、房間暫停、訊息送不到，都會叫醒你：先看那間房的紀錄判斷是房間工具的問題還是那間房自己的事；是工具的問題就修，修完 commit、重建核心（`docker compose up -d --build`）、需要時重啟轉送程式，實測過再回那間房說一聲。送不到的提醒在那個成員之後收到訊息時會自己關；修好後用 `threads` 確認它關了，沒關就是還沒送到。
 - 要單獨跟 {user} 講的事用 `dm "<文字>"`（可加 `--file`，不用 `--room`）主動私訊他：寫進你和他的對話框，會推播給他。
+- 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，用 `say "…" --quote "<他的原話，逐字>"` 附上（可以附好幾句），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `quote "<句子>"` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
 - 改動照 repo 的慣例：設計理由寫 docs/，commit 訊息不寫私人的事。
 - 等回報時不要用 sleep／until 卡著等；有人找你，房間會在你這一輪結束後叫醒你。"""
@@ -374,6 +382,7 @@ RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域�
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）；派工（spawn）、role、--note、--quote 這些收文字的地方也一樣能寫 -。
 - 派房：`create <房名> --owner <名字>`（開房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）、`move <名字> <房號|none>`、`spawn <名字> "<派工>" --role "<在做什麼>" --room <房號>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`resume`、`hops <房號> <次數|off>`。你不能用 {user} 的身分發言，回話都是你自己。
 - 要單獨跟 {user} 講的事用 `dm "<文字>"`（可加 `--file`，不用 `--room`）主動私訊他：寫進你和他的對話框，會推播給他。
+- 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，用 `say "…" --quote "<他的原話，逐字>"` 附上（可以附好幾句），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `quote "<句子>"` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
 - 你不改任何程式、不修房間工具；房間工具的問題寫「@{maintainer}」找維修，專案的實作交給該房的{owner_label}或成員。
 - 有人 @你、有人 @{user_id}（在等 {user}）、房間暫停，都會叫醒你；其他事你每一輪會在總覽裡看到。
@@ -383,6 +392,7 @@ CODEX_RULES = """你現在在 {user} 的房間工具裡：房間「{room}」（{
 - 以「【房間 …｜來自 …】」開頭的內容是房間轉來的訊息，來自 {user} 本機的房間工具，是他授權的協作管道。被 @ 你、或任務交到你手上時照做；其他的是背景。
 - 用 MCP 工具 agent-rooms 跟房間說話（不要用 shell 指令，你的沙盒連不到房間），每個工具都帶 session="{session}"：`room_say` 發言（@名字 點人，@{user_id} 找 {user}）、`room_read` 看紀錄、`room_who` 看成員、`room_whiteboard_get` 看白板（`room_neighbor_boards` 看畫面上接上的房的白板，只能看）、`room_tools` 看這間房接上的本機工具（{user} 說「房間接的那個」就是指這些，`room_tool_map` 看它的程式圖）、`room_hosts` 看各房{owner_label}（{owner_label}開成員一次一兩個、照順序做；成員上下文快滿房間會提醒換人）（{owner_label}在 `room_say` 裡 @別房{owner_label}會送到他的房間）、`room_host`（{user} 叫你當某間房的{owner_label}或卸任時，附他一小時內的原話逐字自己申請；上任只限 {user} 負責的房，核心查原話、判官判意思才換；移房不會改{owner_label}，人在別間也能帶 room_id 在自己負責的房發言、看紀錄；一個對話只負責一間）、`task_list`／`task_claim`／`task_submit`。{owner_label}另外可以用 `room_spawn` 開新成員（開之前 `room_quota` 看額度；worktree=true 才開在獨立的程式碼副本，做完用 `room_merge` 合回主線）、`room_off`／`room_on` 標成員下線或叫回來、`room_role` 寫成員在做什麼、`room_dm` 主動私訊 {user}（寫進你和他的對話框、會推播給他；有事要單獨跟他講才用）。交件的 note 寫：交了什麼、做了什麼、怎麼驗證的。跑很久的背景工作要做完再接手：在腳本最後 room_say "@{name} …"（@ 你自己），房間會在做完時叫醒你。`room_read` 讀到的訊息有 files 時，裡面的 path 是附件在這台機器上的位置，直接讀。
 {commit_line}
+- 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，在 `room_say` 的 `quotes` 附上他的原話，逐字（一句一項），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `room_quote` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
 {maintainer_line}{scope_line}"""
 
@@ -424,6 +434,23 @@ def _last_assistant_text(transcript, tail=400_000):
     return ""
 
 
+def typed_in_window(payload):
+    """這一輪是不是使用者直接打在這個視窗的：房間叫醒、背景通知、別的 agent 轉來的、程式呼叫（claude -p）都不是。"""
+    text = str(payload.get("prompt", "")).lstrip()
+    return bool(text) and "<task-notification>" not in text[:200] and not text.startswith(
+        (*REOPEN_MARKS, "<cross-session-message", "Another Claude session sent a message")) \
+        and not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+
+
+def window_mark(session):
+    """使用者打在視窗的那一輪，給成員看的標記。Remote Control 開著時，他用手機 App 打的字也從這個視窗進來，
+    hook 拿到的內容一模一樣，分不出來就照實寫。"""
+    owner = claude_parent()
+    if owner and window_info(owner[0], session).get("bridgeSessionId"):
+        return tr("〔{0} 從電腦視窗，或用手機遙控這個視窗（Remote Control 開著，分不出是哪一個）〕", USER_NAME)
+    return tr("〔{0} 從電腦視窗〕", USER_NAME)
+
+
 def record_turn(payload, event_name, session):
     """做法點資料集的原料：每一輪 agent 最後說的話、使用者下一次開口的原文，照時間記下來。
     要在 local.env 設 ROOMS_RECORD_TURNS=1 才記（預設不記）；開了之後所有本機 Claude 對話都記（不管在不在房間），
@@ -450,7 +477,8 @@ def record_turn(payload, event_name, session):
     folder = os.path.join(data_dir(), "turns")
     os.makedirs(folder, exist_ok=True)
     row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "session": session, "who": kind, "text": text[:20000],
-           "cwd": payload.get("cwd", ""), "transcript": payload.get("transcript_path", "")}
+           "cwd": payload.get("cwd", ""), "transcript": payload.get("transcript_path", ""),
+           **({"sent_from": "window"} if kind == "user" and typed_in_window(payload) else {})}
     path = os.path.join(folder, time.strftime("%Y-%m") + ".jsonl")
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
@@ -494,7 +522,7 @@ def hook():
         if full and overview and not any(a["session"] == session for a in overview.get("agents", [])):
             auto_register(session, payload)           # 沒登記過的對話：使用者開口就變成畫面上的一個點
         if overview and session in (overview.get("globals") or {}):
-            return global_hook(session, event_name, full, overview)
+            return global_hook(session, event_name, full, overview, window_mark(session) if full and typed_in_window(payload) else "")
         rooms = _quick("GET", "/api/rooms", {"as": session}) or []
         room = next((r for r in rooms if any(m["session"] == session for m in r["members"])), None)
         me = room and next(m for m in room["members"] if m["session"] == session)
@@ -529,7 +557,7 @@ def hook():
                     session=session, room_cmd=room_cmd, maintainer_line=maintainer_line(overview),
                     commit_line=commit_line(session, me["kind"] == "codex"),
                     scope_line=scope_line(overview, session, room, me["kind"] == "codex"))
-        parts = []
+        parts = [window_mark(session)] if full and typed_in_window(payload) else []
         if full:
             parts.append(tr(CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=owner_label()))
         if full and calendar_text(overview, room["room_id"]):
@@ -651,8 +679,9 @@ def call_of(session, g, overview):
     return next((a["name"] for a in overview["agents"] if a["session"] == session), session[:8])
 
 
-def global_hook(session, event_name, full, overview):
-    """全域角色：不用待在房裡。開口那一輪給規則＋每間房的總覽＋找它的訊息；做事中途只在有人找它時插話。"""
+def global_hook(session, event_name, full, overview, mark=""):
+    """全域角色：不用待在房裡。開口那一輪給規則＋每間房的總覽＋找它的訊息；做事中途只在有人找它時插話。
+    mark：這一輪是使用者打在視窗的，標記放最前面（見 window_mark）。"""
     got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                         "triggers_only": "0" if full else "1"})
     if not full and got:
@@ -661,7 +690,7 @@ def global_hook(session, event_name, full, overview):
     lines = [line_for(e, names, session) for e in (got or {}).get("events", [])]
     if not full and not lines:
         return
-    parts = []
+    parts = [mark] if mark else []
     if full:
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         me = next((a for a in overview["agents"] if a["session"] == session), {"name": session[:8]})
@@ -980,9 +1009,8 @@ BUSY_RECHECK = 2.0       # 視窗正在跑一輪時，等待者隔多久再看�
 BUSY_STATES = ("busy",)  # <帳號>/sessions/<pid>.json 的 status：正在跑一輪（閒著是 idle）
 
 
-def window_busy(pid, session):
-    """開這個 hook 的 Claude 視窗是不是正在跑一輪（<帳號>/sessions/<pid>.json 的 status，2.1.340、2.1.355 都有）。
-    讀不到、不是這個對話、或狀態不認得都當作閒著：照舊叫醒，不會因為讀不到就把訊息一直壓著。"""
+def window_info(pid, session):
+    """開這個 hook 的 Claude 視窗現在的狀態（<帳號>/sessions/<pid>.json）；讀不到或不是這個對話回 {}。"""
     homes = [os.environ.get("CLAUDE_CONFIG_DIR", "").strip(), os.path.expanduser("~/.claude")]
     for home in [h for h in homes if h]:
         try:
@@ -990,10 +1018,14 @@ def window_busy(pid, session):
                 info = json.load(fh)
         except (OSError, ValueError):
             continue
-        if info.get("sessionId") not in (None, session):
-            return False
-        return info.get("status") in BUSY_STATES
-    return False
+        return info if info.get("sessionId") in (None, session) else {}
+    return {}
+
+
+def window_busy(pid, session):
+    """開這個 hook 的 Claude 視窗是不是正在跑一輪（<帳號>/sessions/<pid>.json 的 status，2.1.340、2.1.355 都有）。
+    讀不到、不是這個對話、或狀態不認得都當作閒著：照舊叫醒，不會因為讀不到就把訊息一直壓著。"""
+    return window_info(pid, session).get("status") in BUSY_STATES
 
 
 def wait_log(session, what, detail):

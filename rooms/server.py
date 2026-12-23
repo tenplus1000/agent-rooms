@@ -275,6 +275,10 @@ def make_handler(core, remote=False):
             given = (self.headers.get("X-Rooms-Via") or str(a.get("via") or "")).strip()
             return " ".join(given.split())[:24] or "program"
 
+        def _sent_from(self):
+            """頁面自報是手機還是電腦（每個請求都帶）；只用來讓成員知道使用者人在哪，要不要記由核心看身分決定。"""
+            return self.headers.get("X-Rooms-Sent-From") or ""
+
         @staticmethod
         def _quotes(given):
             """發言附的使用者原話。HS 的結果只收本機送來的：遠端那邊沒有這台的 HS，它說查到了沒有根據。"""
@@ -309,10 +313,11 @@ def make_handler(core, remote=False):
                 return core.set_deadline_colors(actor, a["settings"])
             if path == "/api/plan/notebook":
                 if method in ("POST", "PUT"):
-                    return core.set_notebook(actor, a.get("text", ""))
+                    return core.set_notebook(actor, a.get("text", ""), self._sent_from())
                 return core.notebook(actor)
             if path == "/api/plan/start" and method == "POST":
-                return core.plan_start(actor, a.get("id", ""), a.get("row"), a.get("room"), a.get("dry") in (True, 1, "1", "true"))
+                return core.plan_start(actor, a.get("id", ""), a.get("row"), a.get("room"), a.get("dry") in (True, 1, "1", "true"),
+                                       sent_from=self._sent_from())
             if path == "/api/plan/keeper" and method == "POST":
                 return core.set_plan_keeper(actor, a.get("kind", ""))
             m = re.fullmatch(r"/api/plan/(P\d+)(?:/(delete|rows)(?:/(\d+)(?:/(delete))?)?)?", path)
@@ -554,7 +559,7 @@ def make_handler(core, remote=False):
                     judged = core.judge_wake(actor, room_id, text) if text.strip() else None
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
                                      in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a),
-                                     quotes=self._quotes(a.get("quotes")))
+                                     quotes=self._quotes(a.get("quotes")), sent_from=self._sent_from())
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":

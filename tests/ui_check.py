@@ -893,6 +893,30 @@ def check_quotes(mobile):
     js(f"closeWin('{r1}')"); settle()
 
 
+def check_sent_from(mobile):
+    """在頁面上送的訊息標出手機或電腦；房間、私訊、寫 @ 轉到別房的都要有；舊訊息沒有來源就不標。"""
+    device, want = ("手機", "phone") if mobile else ("電腦", "desktop")
+    r3 = call("POST", "/api/rooms", name=f"來源{device}")["room_id"]
+    old = call("POST", f"/api/rooms/{r3}/post", text=f"{device}：沒有來源的舊訊息")
+    dm = call("POST", "/api/dm", session="a2")["room_id"]
+    js("refresh()"); until(f"!!roomOf('{r3}') && !!roomOf('{dm}')", 8)
+    text = f"{device}送的 @主持甲"
+    js(f"deliver('{r3}', '{text}', false)"); js(f"deliver('{dm}', '{text}', false)")
+    js(f"openWin('{r3}')")
+    for box, label in ((r1, "轉到別房"), (dm, "私訊")):
+        got = [e for e in call("GET", f"/api/rooms/{box}/history") if e.get("text", "").endswith(text)]
+        check(f"{device}：{label}的訊息記下從{device}送出", [e.get("sent_from") for e in got] == [want])
+    js(f"deliver('{r3}', '{device}送到這間', false)")
+    row = f"[...document.querySelectorAll('.win[data-win={r3}] .msg')].findLast(m => m.textContent.includes('{device}送到這間'))"
+    until(f"!!({row})", 8)
+    check(f"{device}：自己的訊息旁邊標{device}", js(f"{row}.querySelector('.sentFrom')?.textContent.trim()") == device)
+    check(f"{device}：沒有來源的舊訊息照常顯示、不標", "sent_from" not in old and js(
+        f"(() => {{ const m = [...document.querySelectorAll('.win[data-win={r3}] .msg')].find(m => m.textContent.includes('舊訊息')); return !!m && !m.querySelector('.sentFrom'); }})()"))
+    shot(f"送出來源-{device}")
+    js(f"closeWin('{r3}')"); settle()
+    call("POST", f"/api/rooms/{r3}/delete"); js("refresh()"); until(f"!roomOf('{r3}')", 8)
+
+
 def check_gallery(mobile):
     device = "手機" if mobile else "電腦"
     prev, nxt = '.gallery [aria-label="上一張"]', '.gallery [aria-label="下一張"]'
@@ -1475,11 +1499,13 @@ try:
     ws.cdp("Emulation.setDeviceMetricsOverride", width=1400, height=900, deviceScaleFactor=1, mobile=False); settle()
     check_markdown(False, md_room)
     check_quotes(False)
+    check_sent_from(False)
     check_room_sides(False)
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5); settle()
     check_markdown(True, md_room)
     check_quotes(True)
+    check_sent_from(True)
     check_room_sides(True)
     call("POST", f"/api/rooms/{md_room}/delete"); sync()
     check_gallery(True)

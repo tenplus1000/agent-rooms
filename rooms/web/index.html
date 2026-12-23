@@ -508,7 +508,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .msg.mine { padding-bottom: 9px; }
 .msg.mine .md > :first-child { margin-top: 0; }
 .msg.mine .md > :last-child { margin-bottom: 0; }
-.wake { color: var(--dim); font-size: 11px; }
+.wake, .sentFrom { color: var(--dim); font-size: 11px; }
 .find { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 .find input { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
   padding: 4px 8px; font: inherit; }
@@ -1100,10 +1100,13 @@ async function probeLink() {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && link.down) probeLink(); });
 addEventListener("online", () => { if (link.down) probeLink(); });
+// 使用者人在哪送的：手機版畫面、手機上裝的 PWA（橫放時畫面可能比手機版寬）、安卓 App 都算手機，其他算電腦。
+// 每個請求都帶，新加的發文入口不用各自記得；記在使用者的訊息上，成員看了知道他在不在電腦前。
+const sentFrom = () => mobileLayout() || apk || (standalone() && matchMedia("(pointer: coarse)").matches) ? "phone" : "desktop";
 const bearerHeaders = (key = store.get("key", "")) => key ? { Authorization: "Bearer " + key } : {};
 async function api(method, path, params = {}) {
   const key = store.get("key", "");
-  const headers = { "Content-Type": "application/json", ...bearerHeaders(key) };
+  const headers = { "Content-Type": "application/json", "X-Rooms-Sent-From": sentFrom(), ...bearerHeaders(key) };
   let url = path, body;
   const me = S.ov ? S.ov.user.id : null;
   const p = me ? Object.assign({ as: me }, params) : params;
@@ -2874,6 +2877,7 @@ function msgEl(e) {
     const content = [msgBody(e.text), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
     return el("div", { class: "msg" + (mine ? " mine" : "") },
       el("div", { class: "meta" }, el("b", { text: e.from_name }), document.createTextNode(`　${at}　#${e.seq}`),
+        e.sent_from ? el("span", { class: "sentFrom", text: `　${e.sent_from === "phone" ? "手機" : "電腦"}` }) : null,
         woke ? el("span", { class: "wake", text: `　叫醒 ${woke}` }) : null),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
   }
