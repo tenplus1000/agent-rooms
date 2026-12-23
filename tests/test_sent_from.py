@@ -31,6 +31,7 @@ class Base(unittest.TestCase):
         self.room = self.core.create_room(USER, "工作房", self.a)["room_id"]
         self.core.move(USER, self.a, self.room)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core))
+        server.daemon_threads = False   # hook 逾時斷線後請求仍可能在存檔，讓 server_close 等它寫完再刪暫存資料
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -67,7 +68,8 @@ class PageTest(Base):
 
     def test_copy_sent_to_another_rooms_host_keeps_it(self):
         other = self.core.create_room(USER, "別間", self.b)["room_id"]
-        self.web(f"/api/rooms/{self.room}/post", sent_from="phone", text="@乙 來一下")
+        with mock.patch.dict(os.environ, ROOMS_JUDGE="off"):  # 直接跑 unittest 也不啟動背景判官
+            self.web(f"/api/rooms/{self.room}/post", sent_from="phone", text="@乙 來一下")
         self.assertEqual(self.last(other)["sent_from"], "phone")
 
     def test_board_and_notebook(self):

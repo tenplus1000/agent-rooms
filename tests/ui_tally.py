@@ -6,7 +6,7 @@
 開子程式（Chrome、核心、假小幫手）一律用 spawn：腳本怎麼結束都會收掉。開跑前用 require_free 確認埠沒人佔，
 免得連到上一輪留下的舊 Chrome 或舊核心。
 """
-import atexit, os, re, shutil, signal, socket, subprocess, sys, tempfile
+import atexit, contextlib, os, re, shutil, signal, socket, subprocess, sys, tempfile
 
 # 每個子程式外面包一個看守程式：它的標準輸入接著腳本，腳本一死（連 kill -9 也算）管線就斷，它收掉自己那一個。
 # 子程式另開一個行程群組，整組一起收（Chrome 會再開好幾個）。
@@ -98,17 +98,24 @@ def scratch(shm="/dev/shm", need_mb=600):
     return tempfile.mkdtemp(prefix=f"rooms-ui-run-{os.getpid()}-")
 
 
-def free_base(start=None):
-    """測試用：連著三個埠（核心、遠端入口、假小幫手）加除錯埠都空著的一組。
-    不能只挑一個空埠就用它後面兩個；也避開系統隨手配給連線的那一段（Linux 32768 起），不然挑完就被佔走。"""
-    for base in range(start or 23000 + os.getpid() % 500 * 10, 32000, 10):
-        try:
-            for port in (base, base + 1, base + 2, 9333 + base - 8795):
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port))
+def free_base(start=None, groups=1, *, reserve=None):
+    """每組要三個相連的埠（核心、遠端入口、假小幫手）和除錯埠。避開系統配給連線的那一段。
+    有傳 ExitStack 時，每組多綁一個不用的埠當記號，直到子程式收完；並跑的檢查就不會挑到同一組。"""
+    for base in range(start or 23000 + os.getpid() % 500 * 10, 32000 - (groups - 1) * 10, 10):
+        with contextlib.ExitStack() as guards:
+            try:
+                for k in range(groups):
+                    port = base + 10 * k
+                    guard = guards.enter_context(socket.socket())
+                    guard.bind(("127.0.0.1", port + 3))
+                    for number in (port, port + 1, port + 2, 9333 + port - 8795):
+                        with socket.socket() as probe:
+                            probe.bind(("127.0.0.1", number))
+            except OSError:
+                continue
+            if reserve is not None:
+                reserve.enter_context(guards.pop_all())
             return base
-        except OSError:
-            pass
     raise RuntimeError("找不到空的埠")
 
 
@@ -117,6 +124,7 @@ class Tally:
         self.expected, self.ran, self.failed, self.error, self.finished = expected, 0, [], "", False
         self.wrong, self.stopped = [], False          # wrong：哪一段出錯、項數對不上；stopped：外面叫停
         self.children, self.folders = [], []          # folders：子程式都收掉之後刪
+        self.ports = contextlib.ExitStack()
         previous = sys.excepthook
 
         def hook(kind, value, traceback):
@@ -155,6 +163,10 @@ class Tally:
             print("有別的畫面檢查在跑，排隊中……", flush=True)
             fcntl.flock(self.lock, fcntl.LOCK_EX)
 
+    def base_port(self, groups=1):
+        explicit = os.environ.get("UI_CHECK_PORT")
+        return int(explicit) if explicit else free_base(groups=groups, reserve=self.ports)
+
     def require_free(self, *ports):
         for port in ports:
             with socket.socket() as probe:
@@ -178,6 +190,7 @@ class Tally:
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 child.kill()
+        self.ports.close()
         for folder in self.folders:
             shutil.rmtree(folder, ignore_errors=True)
 

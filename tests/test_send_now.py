@@ -13,6 +13,7 @@ from unittest import mock
 
 from rooms import claude_run, dispatch
 from rooms.core import USER, RoomError
+from tests.fakes import notified_by
 from tests.test_delivery import LiveServer
 
 # 照 Claude Code 2.1.355 實測的行為寫的假 claude：一開始就在跑長指令；收到 priority=now、origin=human、有 uuid 的才把指令移到背景、
@@ -22,7 +23,7 @@ import datetime, json, os, queue, sys, threading, time
 def out(**k): print(json.dumps(k, ensure_ascii=False), flush=True)
 def say(text): out(type="assistant", timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(), message={{"content": [{{"type": "text", "text": text}}]}})
 def log(what, **k):
-    with open({record!r}, "a") as fh: fh.write(json.dumps(dict(k, what=what, at=time.time())) + "\\n")
+    with open({record!r}, "a") as fh: fh.write(json.dumps(dict(k, what=what)) + "\\n")
 inbox = queue.Queue()
 def read():
     for line in sys.stdin: inbox.put(json.loads(line))
@@ -123,13 +124,11 @@ class BackgroundClaudeTest(Base):
         self.core.post(USER, room, "跑測試")
         wait = self.start()
         self.core.post(USER, room, "先停一下")
-        time.sleep(0.4)
+        self.assertEqual(self.core.listen("s-claude", wait=0, now_only=True, consume=False)["events"], [])
         self.assertEqual(len(self.rows("read")), 1)                      # 沒按：照舊等它跑完
         self.assertEqual(self.view()["now"], {"can": True, "why": "", "asked": False})
-        asked = time.time()
         self.assertEqual(self.core.send_now(USER, "s-claude"), {"asked": True})
         got = self.until(lambda: self.rows("read")[1:])[0]
-        self.assertLess(got["at"] - asked, 5)                            # 指令還在跑就收到了
         self.assertIn("先停一下", got["msg"]["message"]["content"])
         self.assertIn("使用者私訊", got["msg"]["message"]["content"])
         self.until(lambda: any("收到：" in e.get("text", "") for e in self.core.events[room]))
@@ -188,28 +187,40 @@ class BackgroundClaudeTest(Base):
 class ClosingTest(unittest.TestCase):
     """什麼時候關 stdin：關了它才會結束，太早關就不能再立刻送。"""
 
-    def run_events(self, *events, **limits):
-        """假 claude 印完這些事件就等 stdin 關；回 (幾秒後關的, 跑完的 ClaudeRun)。"""
+    def run_events(self, *events, busy=False):
+        """假 claude 印完這些事件就等 stdin 關。在 result 當下看入口，之後才推進時鐘。"""
         code = "import sys\nsys.stdin.readline()\nprint(sys.argv[1], flush=True)\nsys.stdin.read()"
         proc = subprocess.Popen([sys.executable, "-c", code, "\n".join(map(json.dumps, events))], text=True,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        with mock.patch.multiple(claude_run, **{"IDLE_CLOSE": 10, **limits}):
-            run, began = claude_run.ClaudeRun(proc, "做事"), time.time()
-            got = [r.get("result") for r in run.results()]
-        self.assertEqual((got, proc.returncode, run.open), (["好"], 0, False))
-        return time.time() - began, run
+        with proc, mock.patch.object(claude_run, "time") as clock:
+            clock.time.return_value = 100
+            run = claude_run.ClaudeRun(proc, "做事")
+            results = run.results()
+            try:
+                self.assertEqual(next(results), self.RESULT)
+                self.assertEqual(run.open, busy)
+                if busy:
+                    clock.time.return_value += claude_run.IDLE_CLOSE_BUSY - 1
+                    run._tick()
+                    self.assertTrue(run.open)
+                    clock.time.return_value += 2
+                    run._tick()
+                    self.assertFalse(run.open)
+                self.assertEqual(list(results), [])
+            finally:
+                results.close()
+        self.assertEqual(proc.returncode, 0)
+        return run
 
     RESULT = {"type": "result", "result": "好"}
 
     def test_closes_at_once_when_nothing_is_left(self):
-        took, run = self.run_events(self.RESULT)
-        self.assertLess(took, 2)
+        run = self.run_events(self.RESULT)
         self.assertFalse(run.send_now("晚了"))                            # 送不進去要說送不進去，不能當作送到
 
     def test_stays_open_for_background_work_but_not_forever(self):
         tasks = {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1"}]}
-        took, _ = self.run_events(tasks, self.RESULT, IDLE_CLOSE_BUSY=1)
-        self.assertGreater(took, 1)
+        self.run_events(tasks, self.RESULT, busy=True)
 
     def test_stays_open_for_its_own_wakeup(self):
         wake = {"type": "assistant", "message": {"content": [
@@ -259,10 +270,14 @@ class CodexTest(Base):
 
     def test_pressing_wakes_a_waiting_worker(self):
         self.core.post("s-claude", self.room, "@工人 停")
-        w, began = dispatch.Worker("s-cx"), time.time()
-        threading.Timer(0.3, self.core.send_now, (USER, "s-cx")).start()
-        w.hold(8)
-        self.assertLess(time.time() - began, 2)
+        w = dispatch.Worker("s-cx")
+        # 超過單次長輪詢的 30 秒：沒認出 now 就會再問一次，或自己 sleep。
+        with mock.patch.object(dispatch, "call", wraps=dispatch.call) as call, \
+                mock.patch.object(dispatch, "time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            notified_by(self, self.core, lambda: w.hold(31), lambda: self.core.send_now(USER, "s-cx"))
+        call.assert_called_once()
+        clock.sleep.assert_not_called()
 
 
 class RulesTest(Base):

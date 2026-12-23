@@ -1,5 +1,5 @@
 """推播的真實收發檢查（要網路和完整版 Chromium，不在 unittest 裡跑）：
-另開一個用暫存資料的核心（8795），用手機寬度打開 App 面板、按「開啟」通知，
+另開一個用暫存資料的核心（自動選空埠，也能用 UI_CHECK_PORT 指定），用手機寬度打開 App 面板、按「開啟」通知，
 瀏覽器向自己的推播服務（Chromium 是 FCM）訂閱，核心經推播服務送一則測試，確認 service worker 真的顯示了那則通知。
 
   CHROMIUM=/path/to/chrome python3 tests/push_check.py
@@ -10,8 +10,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "adapters", "codex_cli"))
 from cli_bridge import WS  # noqa: E402
+from ui_tally import Tally  # noqa: E402
 
-PORT, DEBUG = 8795, 9333
 H = os.environ.get("CHROMIUM") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium-*/chrome-*/chrome")))), "")
 if not H:
@@ -45,19 +45,23 @@ class TcpWS(WS):
                 return msg.get("result", {})
 
 
+tally = Tally(4)
+tally.queue()
+PORT = tally.base_port()
+DEBUG = 9333 + PORT - 8795
+tally.require_free(PORT, PORT + 1, DEBUG)
 data = tempfile.mkdtemp(prefix="rooms-push-")
 print("暫存資料與截圖：", data)
 BASE = f"http://127.0.0.1:{PORT}"
-env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT="8796", ROOMS_JUDGE="off",
+env = dict(os.environ, ROOMS_DATA=data, ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(PORT + 1), ROOMS_JUDGE="off",
            ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者", PYTHONPATH=ROOT)
 core = subprocess.Popen([sys.executable, "-m", "rooms.server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 chrome = subprocess.Popen([H, "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--remote-debugging-port={DEBUG}",
                            f"--user-data-dir={data}/chrome", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-results = []
 
 
 def check(name, ok):
-    results.append((name, bool(ok)))
+    tally.add(name, ok)
     print("✓" if ok else "✗", name)
 
 
@@ -111,9 +115,7 @@ finally:
     chrome.terminate(); core.terminate()
     for proc in (chrome, core):
         try:
-            proc.wait(timeout=10)            # 收乾淨再結束，下一輪的 8795、9333 才不會被佔
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
-    bad = [n for n, ok in results if not ok]
-    print(f"\n{len(results) - len(bad)}／{len(results)} 通過", "；沒過：" + "、".join(bad) if bad else "")
-    sys.exit(1 if bad or not results else 0)
+sys.exit(tally.finish())

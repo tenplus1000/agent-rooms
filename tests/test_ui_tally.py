@@ -3,7 +3,8 @@
 跑的是真的腳本，只把瀏覽器、核心和小幫手換成假的（不需要 Chrome）：第一項檢查印出來之後，
 下一次跟瀏覽器要東西就丟指定的例外。
 """
-import os, re, socket, subprocess, sys, tempfile, unittest
+import contextlib, os, re, socket, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -13,7 +14,10 @@ RUNNER = r"""
 import builtins, io, json, runpy, socket, subprocess, sys, time, urllib.request
 script, kind = sys.argv[1], sys.argv[2]
 sys.path[:0] = [sys.argv[3] + "/tests", sys.argv[3], sys.argv[3] + "/adapters/codex_cli"]
-import cli_bridge
+import cli_bridge, ui_tally
+
+# 沒有任何真的服務，假瀏覽器也不該去連別人的埠；實際佔埠另由 test_ui_cleanup 測。
+ui_tally.Tally.require_free = lambda *a: None
 
 printed = []
 real_print = builtins.print
@@ -171,10 +175,19 @@ class Sections(unittest.TestCase):
         self.assertEqual((got.returncode, got.stdout.strip()), (1, "1／2 通過；沒過：壞"))
 
     def test_free_base_needs_all_four_ports(self):
-        first = free_base()
-        with socket.socket() as taken:
-            taken.bind(("127.0.0.1", first + 2))              # 只有假小幫手那個埠被佔，也不能用這一組
-            self.assertNotEqual(free_base(first), first)
+        first = free_base(groups=2)  # 下面模擬別人搶先佔用第二組的埠
+        for offset in (0, 1, 2, 9333 - 8795):
+            with self.subTest(offset=offset), mock.patch.object(socket, "socket") as sock:
+                def bind(address):
+                    if address[1] == first + 10 + offset:
+                        raise OSError("第二組被佔")
+                sock.return_value.__enter__.return_value.bind.side_effect = bind
+                self.assertEqual(free_base(first, groups=2), first + 20)
+
+    def test_parallel_runs_do_not_pick_the_same_ports(self):
+        with contextlib.ExitStack() as guards:
+            first = free_base(groups=2, reserve=guards)
+            self.assertGreaterEqual(free_base(first), first + 20)
 
 
 if __name__ == "__main__":

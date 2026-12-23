@@ -6,10 +6,21 @@
 import os
 
 DROP = ("ROOMS_", "CLAUDE_CODE_")
+KEY_SUFFIXES = ("_API_KEY", "_API_TOKEN", "_AUTH_TOKEN", "_ACCESS_TOKEN", "_BEARER_TOKEN")
+KEYS = {"OPENAI_ADMIN_KEY", "HF_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS",
+        "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
+
+
+def drop_provider_keys(env):
+    # 判官沒有 ROOMS_JUDGE_KEY 時還會讀 OPENROUTER_API_KEY，跨房點名就會在背景連出去、寫紀錄。
+    for name in list(env):
+        if name.upper().endswith(KEY_SUFFIXES) or name.upper() in KEYS:
+            del env[name]
 
 
 def clean(env):
     """拿掉就地改的那份，也回傳它。測試自己要的設定，由測試自己在這之後設。"""
+    drop_provider_keys(env)
     for name in [n for n in env if n.startswith(DROP) or n in ("PYTHONPATH", "CLAUDECODE")]:
         del env[name]
     return env

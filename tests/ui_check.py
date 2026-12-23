@@ -1,8 +1,8 @@
 """介面的互動檢查（不在 unittest 裡跑，要有 headless Chrome）：
-另開一個用暫存資料的核心（8795），建假房間假成員，用 Chrome 除錯協定點、拖、打字，每步截圖。
+另開一個用暫存資料的核心，建假房間假成員，用 Chrome 除錯協定點、拖、打字，每步截圖。
 
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check.py
-截圖在印出來的暫存資料夾裡。埠被佔用時用 UI_CHECK_PORT=<別的埠>。英文介面在 tests/ui_check_en.py。
+截圖在印出來的暫存資料夾裡。自動選空埠，也能用 UI_CHECK_PORT 指定。英文介面在 tests/ui_check_en.py。
 
 分成一段一段（--list 看段名）。每段都從同一份起始資料開始：新的測試核心、新的分頁，只有 Chrome 共用。
 所以單跑一段、照順序全跑、分幾組同時跑，結果都一樣；要加檢查就放進相關的段，或自己開一段（見 docs/testing.md）。
@@ -25,10 +25,8 @@ from ui_tally import Tally, scratch  # noqa: E402
 
 tally = Tally(0)
 
-PORT = int(os.environ.get("UI_CHECK_PORT", "8795"))      # 連用三個埠：核心、遠端入口、假小幫手；同時跑兩份就給不同的
 JOBS = 3                     # 預設最多分幾組；TEAM_MB：一組（Chrome＋核心）算多少記憶體。實測和理由見 docs/testing.md
 TEAM_MB = 500
-HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795              # DEBUG：Chrome 除錯協定
 FAKE_LOCAL = """
 import json, os
 from rooms import local
@@ -74,10 +72,6 @@ clipwatch.SETTING = OPENED + ".clipsync"
 clipwatch.sources = lambda: [("lines", ["true"])]
 local.serve(int(os.environ["HELPER_PORT"]))
 """
-REMOTE = PORT + 1
-BASE = f"http://127.0.0.1:{PORT}"
-env = dict(clean(dict(os.environ)), ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
-           PYTHONPATH=ROOT)
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 home = throwaway = data = OUT = ""                             # home：截圖和分組的結果；throwaway：用完就丟的（Chrome、核心）；data：現在這一段的核心資料
 core = chrome = fake = ws = None
@@ -6205,7 +6199,7 @@ def default_jobs():
 
 
 def main():
-    global home, throwaway, OUT
+    global home, throwaway, OUT, PORT, REMOTE, HELPER, DEBUG, BASE, env
     parse = argparse.ArgumentParser(description="介面的互動檢查")
     parse.add_argument("--only", default="", help="只跑名字裡有這些字的段，用逗號分開")
     parse.add_argument("--list", action="store_true", help="列出所有段名和項數")
@@ -6231,6 +6225,12 @@ def main():
     home = tempfile.mkdtemp(prefix="rooms-ui-", dir=args.share and os.path.dirname(args.share))
     OUT = os.path.join(home, "shot")
     jobs = 1 if args.share else min(args.jobs or default_jobs(), len(names))
+    PORT = tally.base_port(jobs)
+    HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795
+    REMOTE = PORT + 1
+    BASE = f"http://127.0.0.1:{PORT}"
+    env = dict(clean(dict(os.environ)), ROOMS_PORT=str(PORT), ROOMS_REMOTE_PORT=str(REMOTE), ROOMS_JUDGE="off", ROOMS_LANG="zh", HELPER_PORT=str(HELPER), ROOMS_USER_ID="user", ROOMS_USER_NAME="使用者",
+               PYTHONPATH=ROOT)
     if not args.share:
         print(f"暫存資料與截圖：{home}\n{len(names)} 段、{tally.expected} 項，{f'分 {jobs} 組同時跑' if jobs > 1 else '一段一段跑'}", flush=True)
     if jobs > 1:

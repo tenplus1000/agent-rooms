@@ -247,7 +247,7 @@ class Entrance(Base):
         self.assertEqual(w.ask(op="state")["why"], "")
         got = w.ask(op="send", text=self.HELLO)
         self.assertTrue(got["ok"], got)
-        self.assertLess(got["took"], 2)
+        self.assertTrue(got["sent"])
         self.assertEqual(self.rows("sent"), [self.HELLO])
         self.assertEqual(self.rows("raw"), [f"\x1b[200~{self.HELLO}\x1b[201~", "\r"])       # 看到字進了輸入框才按 Enter
 

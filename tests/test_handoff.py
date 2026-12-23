@@ -261,13 +261,12 @@ class ClipboardTest(unittest.TestCase):
     def test_real_process_gets_the_text_and_may_stay_in_the_background(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake, out = Path(tmp) / "xclip", Path(tmp) / "out"
-            # 跟真的一樣：收完就留一個背景程式抓著輸出不放，write 不能等它
-            fake.write_text(f"#!/bin/sh\ncat > {out}\nsleep 15 &\n")
+            # 背景程式會繼承這兩個輸出。直接驗證它們不接回呼叫端的管線。
+            fake.write_text(f'#!/bin/sh\ncat > "{out}"\n'
+                            'test /proc/$$/fd/1 -ef /dev/null && test /proc/$$/fd/2 -ef /dev/null\n')
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             with simulate("linux"), mock.patch.dict(os.environ, {"DISPLAY": ":0", "WAYLAND_DISPLAY": "", "PATH": f"{tmp}:/usr/bin:/bin"}):
-                start = time.monotonic()
                 self.assertEqual(clipboard.write(SECRET), {"copied": True})
-                self.assertLess(time.monotonic() - start, 5)
             self.assertEqual(out.read_text(encoding="utf-8"), SECRET)
 
 

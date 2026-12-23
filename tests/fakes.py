@@ -1,7 +1,28 @@
 """幾個測試共用的假程序。"""
 import io
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
+
+
+def notified_by(test, core, listen, trigger):
+    """等 listen 確實進入等待才做 trigger，驗證是通知叫醒它，逾時醒來不算。"""
+    waiting, woke = threading.Event(), []
+    wait = core.cond.wait
+
+    def observe(timeout):
+        waiting.set()                  # 還拿著 cond 的鎖，trigger 要等到 wait 放鎖才能通知
+        woke.append(wait(timeout))
+        return woke[-1]
+
+    with mock.patch.object(core.cond, "wait", observe), ThreadPoolExecutor(1) as pool:
+        result = pool.submit(listen)
+        test.assertTrue(waiting.wait(10), "沒有進入等待")
+        trigger()
+        got = result.result()
+    test.assertEqual(woke, [True], "應由這次通知直接叫醒")
+    return got
 
 
 def claude_proc(out, code=0, rows=()):

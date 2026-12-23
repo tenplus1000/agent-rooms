@@ -36,12 +36,14 @@ class Remote(unittest.TestCase):
         self.core.register("m1", "muse", "遠端助理")
         self.priv = Ed25519PrivateKey.generate()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.core, remote=True))
+        self.httpd.daemon_threads = False  # 等還在處理的請求結束再刪測試資料
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         server.NONCES.seen.clear()
 
     def tearDown(self):
         self.httpd.shutdown()
+        self.httpd.server_close()
         self._tmp.cleanup()
 
     def req(self, method, target, headers, body=b""):
@@ -71,9 +73,10 @@ class Remote(unittest.TestCase):
 
     def test_query_string_is_signed(self):
         self.core.add_pubkey(USER, "m1", ssh_line(self.priv))
-        t = "/api/listen?session=m1&wait=0"
+        # 只驗查詢字串，不讓第一次監聽順便把心跳寫回磁碟。
+        t = "/api/listen?session=m1&heartbeat=0&wait=0"
         self.assertEqual(self.req("GET", t, sign(self.priv, "GET", t))[0], 200)
-        self.assertEqual(self.req("GET", "/api/listen?session=m1&wait=1", sign(self.priv, "GET", t))[0], 401)
+        self.assertEqual(self.req("GET", t.replace("wait=0", "wait=1"), sign(self.priv, "GET", t))[0], 401)
 
     def test_replay_and_stale_time_and_wrong_key(self):
         self.core.add_pubkey(USER, "m1", ssh_line(self.priv))

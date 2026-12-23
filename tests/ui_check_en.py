@@ -1,7 +1,7 @@
 """英文介面的檢查（要有 headless Chrome）：從中文介面按設定換成英文，逐個面板看有沒有漏翻的字、有沒有被切掉的按鈕，並截圖。
 
   CHROME=/path/to/chrome-headless-shell python3 tests/ui_check_en.py
-用三個連著的埠（預設 8995 起；UI_CHECK_PORT 改），資料、截圖都在印出來的暫存資料夾。
+自動選空埠（也能用 UI_CHECK_PORT 指定），資料、截圖都在印出來的暫存資料夾。
 
 只有每一項都跑完才印通過（tests/ui_tally.py）。預計項數是下面的 EXPECTED：寫死的上次完整跑的數。
 不用數原始碼裡的 check（迴圈、手機和電腦各跑一次，數不準），也不記在檔案裡（新的副本沒有上次）。
@@ -16,7 +16,8 @@ from ui_tally import Tally  # noqa: E402
 EXPECTED = 57
 tally = Tally(EXPECTED)
 
-PORT = int(os.environ.get("UI_CHECK_PORT", "8995"))
+tally.queue()
+PORT = tally.base_port()
 HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795
 BASE = f"http://127.0.0.1:{PORT}"
 FAKE_HELPER = """
@@ -30,7 +31,6 @@ local.accounts_view = lambda force=False: [{"name": "claude", "kind": "claude", 
     "usage": {"five_hours": {"used": 85, "resets_at": 1893456000}, "week": week}}]
 local.serve(%d)
 """ % HELPER
-tally.queue()
 tally.require_free(PORT, PORT + 1, HELPER, DEBUG)
 CHROME = os.environ.get("CHROME") or next(iter(sorted(glob.glob(os.path.expanduser(
     "~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))), "")

@@ -2,7 +2,7 @@
 
 跑的是真的腳本和真的核心，只有 Chrome 換成一支只會睡覺的假程式（腳本連不到它，會自己出錯）。
 """
-import glob, os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
+import contextlib, glob, os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +32,7 @@ def alive(pid):
     try:
         with open(f"/proc/{pid}/stat") as fh:
             return fh.read().rsplit(")", 1)[1].split()[0] != "Z"      # 收掉了、只等人收屍的不算活著
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # 開啟 stat 和讀取之間行程也可能剛好結束
         if os.path.isdir("/proc/self"):
             return False
     try:
@@ -87,8 +87,8 @@ class Cleanup(unittest.TestCase):
     def test_nothing_left_behind(self):
         for script in SCRIPTS:
             for how in ("error", "SIGTERM", "SIGINT", "SIGKILL"):
-                with self.subTest(script=script, how=how):
-                    port = free_base()
+                with self.subTest(script=script, how=how), contextlib.ExitStack() as guards:
+                    port = free_base(groups=2 if "2" in script else 1, reserve=guards)
                     env = dict(self.env(port), FAKE_LIFE="2" if how == "error" else "120")      # error：Chrome 自己先倒了，留下它的子程式
                     ports = [port, port + 10] if "2" in script else [port]
                     run = subprocess.Popen([sys.executable, os.path.join(HERE, script[0]), *script[1:]], env=env,
@@ -124,8 +124,8 @@ class Cleanup(unittest.TestCase):
     def test_taken_port_stops_and_names_the_owner(self):
         for script in SCRIPTS:
             for which in ("core", "debug"):
-                with self.subTest(script=script, which=which):
-                    port = free_base()
+                with self.subTest(script=script, which=which), contextlib.ExitStack() as guards:
+                    port = free_base(groups=2 if "2" in script else 1, reserve=guards)
                     env = self.env(port)
                     with socket.socket() as holder:
                         holder.bind(("127.0.0.1", port if which == "core" else 9333 + port - 8795))

@@ -6,11 +6,22 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import cli_bridge as bridge
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
+from clean_env import clean  # noqa: E402
+
+
+def setUpModule():
+    isolated = patch.dict(os.environ, clean(dict(os.environ)), clear=True)
+    isolated.start()
+    unittest.addModuleCleanup(isolated.stop)
 
 
 class FakeDaemon:

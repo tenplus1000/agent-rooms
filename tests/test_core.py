@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from rooms.core import NEW_ROOM_GAP, USER, USER_NAME, Core, RoomError
+from tests.fakes import notified_by
 
 
 class CoreTest(unittest.TestCase):
@@ -385,18 +386,8 @@ class CoreTest(unittest.TestCase):
 
     def test_waiting_listener_wakes_on_post(self):
         self.drain("s-claude")
-        got = {}
-
-        def wait():
-            got.update(self.core.listen("s-claude", wait=5))
-
-        worker = threading.Thread(target=wait)
-        worker.start()
-        time.sleep(0.2)
-        started = time.time()
-        self.core.post(USER, self.room, "醒醒")
-        worker.join(3)
-        self.assertLess(time.time() - started, 2)
+        got = notified_by(self, self.core, lambda: self.core.listen("s-claude", wait=5),
+                          lambda: self.core.post(USER, self.room, "醒醒"))
         self.assertEqual([e["text"] for e in got["events"]], ["醒醒"])
 
     def test_listening_is_presence(self):

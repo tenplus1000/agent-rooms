@@ -13,6 +13,9 @@ import urllib.error
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tests'))
+from clean_env import clean  # noqa: E402
+
 EXPECTED = {
     'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_quote', 'room_dm',
     'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_host', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
@@ -111,7 +114,8 @@ def main():
             reservation.bind(('127.0.0.1', 0))
             port = reservation.getsockname()[1]
         base_url = f'http://127.0.0.1:{port}'
-        env = {**os.environ, 'ROOMS_LANG': 'zh', 'ROOMS_HOST': '127.0.0.1', 'ROOMS_PORT': str(port),
+        env = {**clean(dict(os.environ)), 'ROOMS_LANG': 'zh', 'ROOMS_HOST': '127.0.0.1', 'ROOMS_PORT': str(port),
+               'ROOMS_JUDGE': 'off', 'ROOMS_STATE_DIR': str(base / 'state'),
                'ROOMS_DATA': str(base / 'data'), 'ROOMS_URL': base_url,
                'ROOMS_HISTORY_SEARCH': str(base / 'no-hs'),        # 不查這台電腦真的聊天紀錄
                'PYTHONDONTWRITEBYTECODE': '1'}
@@ -359,6 +363,7 @@ def main():
         (base / 'verification.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
         print('Cleanup: only recorded core/MCP children stopped; report=' + str(base / 'verification.json'), flush=True)
     assert mcp.returncode == 0, mcp.returncode
+    assert not (base / 'data' / 'judge.jsonl').exists(), 'The offline MCP test ran the judge'
     assert not (base / 'mcp.stderr').read_text(), (base / 'mcp.stderr').read_text()
     print('PASS all checks; MCP exited cleanly on stdin EOF', flush=True)
 
