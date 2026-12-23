@@ -1,0 +1,28 @@
+# Standalone project. Do not layer over the desktop compose.yaml (it publishes 8775).
+services:
+  core:
+    build: ../..
+    user: "${CLOUD_UID:?}:${CLOUD_GID:?}"
+    environment:
+      ROOMS_USER_ID: ${CLOUD_USER:?}
+      ROOMS_USER_NAME: ${CLOUD_NAME:?}
+      ROOMS_OWNER_LABEL: ${CLOUD_OWNER:-}
+      ROOMS_LANG: ${CLOUD_LANG:-en}
+      ROOMS_TZ: ${CLOUD_TZ:-UTC}
+      ROOMS_JUDGE: "off"
+    volumes:
+      - "${CLOUD_HOME:?}/data:/data"
+    ports:
+      - "127.0.0.1:${CLOUD_PORT:?}:8776"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client as h; c=h.HTTPConnection('127.0.0.1',8776,timeout=3); c.request('GET','/api/overview'); exit(c.getresponse().status != 401)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
