@@ -252,6 +252,8 @@ class TriggerTest(unittest.TestCase):
         self.core.set_chat(USER, self.room, True)
         self.core.post("s-host", self.room, "主持回話")
         self.assertEqual([m["kind"] for m in self.pushed()], ["reply"])
+        self.core.post("s-res", desk, "@工人 這件你接著做")               # 主人在專屬管道 @ 成員派工：不推
+        self.assertEqual(self.pushed(), [])
 
     def test_reply_in_a_room_the_user_bound_as_chat(self):
         self.core.post("s-host", self.room, self.SECRET)
