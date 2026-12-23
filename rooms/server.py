@@ -610,7 +610,8 @@ def make_handler(core, remote=False):
                     judged = core.judge_wake(actor, room_id, text) if text.strip() else None
                     return core.post(actor, room_id, text, judged=judged, files=a.get("files"),
                                      in_turn=a.get("in_turn") in (True, "1", "true", 1), via=self._via(a),
-                                     quotes=self._quotes(a.get("quotes")), sent_from=self._sent_from())
+                                     quotes=self._quotes(a.get("quotes")), sent_from=self._sent_from(),
+                                     stand_in=not remote and a.get("stand_in") is True)   # 代貼只有本機的轉送程式會做
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":

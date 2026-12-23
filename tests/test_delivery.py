@@ -512,6 +512,12 @@ class RemoteTest(unittest.TestCase):
         status, got = self.http("POST", f"/api/rooms/{self.room}/post", key=self.user_key, text="我來了")
         self.assertEqual(got["result"]["from"], USER)
 
+    def test_remote_entry_cannot_mark_a_stand_in(self):
+        """代貼（stand_in）只有本機的轉送程式會做；遠端帶了不算，照一般發言。"""
+        status, got = self.http("POST", f"/api/rooms/{self.room}/post", key=self.res_key, text="大家好", stand_in=True)
+        self.assertEqual(status, 200)
+        self.assertNotIn("stand_in", got["result"])
+
     def test_resident_manages_but_cannot_delete_or_issue_keys(self):
         self.assertEqual(self.http("POST", "/api/rooms", key=self.res_key, name="新房", owner="s-boss")[0], 200)
         self.assertEqual(self.http("POST", f"/api/rooms/{self.room}/delete", key=self.res_key)[0], 403)

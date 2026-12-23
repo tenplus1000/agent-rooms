@@ -650,6 +650,7 @@
 "標下線失敗": "could not set it offline",
 "代貼最後的輸出失敗": "could not post the final output",
 "這一輪沒在房裡回話，最後的輸出已代貼進 {0}": "it did not reply in the room this turn; its final output was posted to {0}",
+"這一輪沒有人在等它回話（只是順帶讓它知道，或是房間代貼、通知的），最後的輸出不代貼": "nobody was waiting for its reply this turn (it was only kept informed, or woken by an output the rooms posted or a notice from the rooms); its final output was not posted",
 "上下文快滿，提醒負責人換人": "context nearly full; told the lead to hand over",
 "{0:.0f}%（{1}／{2}）": "{0:.0f}% ({1} of {2})",
 "量上下文時出錯": "error while measuring context",

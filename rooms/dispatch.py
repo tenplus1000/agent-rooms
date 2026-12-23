@@ -1735,16 +1735,24 @@ class HeadlessClaudeWorker(Worker):
                 log(self.session, tr("交私訊的回答失敗"), error)
         return False
 
+    def awaits_reply(self, event):
+        """這則叫醒他，而且發的人在等他回話。叫醒不等於在問他，這三種叫醒了也沒有人在等：
+        判官順帶讓他知道的（fyi）、房間代貼的（stand_in，是在回答他）、房間通知他有人送不到的（delivery）。
+        代貼和「沒回話」的通知只看這裡：算錯會叫醒沒在等的人，他也沒話要說，又被代貼回來，兩邊一直互相叫醒。"""
+        return (self.session in (event.get("wake") or ()) and self.session not in (event.get("fyi") or ())
+                and not event.get("stand_in") and event.get("type") != "delivery")
+
     def asked_in(self, room_id, events):
-        """這一批是哪幾間叫醒他的：{房號: 那間的事件}。主持人在別間時，叫他的那間跟他人在的那間（room_id）不是同一間。"""
+        """這一批是哪幾間有人在等他回話：{房號: 那間的事件}。主持人在別間時，叫他的那間跟他人在的那間（room_id）不是同一間。"""
         rooms = {}
         for e in events:
             rooms.setdefault(e.get("room_id") or room_id, []).append(e)
-        woke = {rid: es for rid, es in rooms.items() if any(self.session in e.get("wake", ()) for e in es)}
-        return woke or {room_id: events}
+        if not any(self.session in e.get("wake", ()) for e in events):
+            return {room_id: events}
+        return {rid: es for rid, es in rooms.items() if any(self.awaits_reply(e) for e in es)}
 
     def silent_in(self, room_id, events):
-        """叫醒他的那幾間裡，他這一輪沒說過話的。每間各看各的：在所在的那間說過話，不算回了別間。"""
+        """在等他回話的那幾間裡，他這一輪沒說過話的。每間各看各的：在所在的那間說過話，不算回了別間。"""
         silent = {}
         for rid, es in self.asked_in(room_id, events).items():
             try:
@@ -1756,7 +1764,7 @@ class HeadlessClaudeWorker(Worker):
         return silent
 
     def private_turn(self, room_id, events):
-        silent = [e for es in self.silent_in(room_id, events).values() for e in es]
+        silent = [e for es in self.silent_in(room_id, events).values() for e in es if self.awaits_reply(e)]
         if silent:
             self.fail("no_reply", tr("這一輪中途 {0} 也在跟它一對一對話，最後的回答給了他，沒在房裡回話；要的話再找它一次", USER_NAME), silent)
 
@@ -1799,12 +1807,16 @@ class HeadlessClaudeWorker(Worker):
         背景成員最後寫的話只在它自己的輸出裡，房間看不到；它忘了 say、或以為「等一下會被叫醒」時，
         找它的人會一直等（2026-12-15 R40 物資補帳：改完說「測試跑完房間會叫醒我」就結束，升級沒收到）。
         不靠規則文字提醒它，由程式看這一輪有沒有發言。
+        只代貼給在等他回話的人（awaits_reply）；一個都沒有就不貼，輸出留在它的紀錄檔。
         貼回叫他的那間；一批跨好幾間就各間各貼一則、各 @ 那間找他的人：只貼一間，另一間的人照樣一直等。"""
         if not said.strip():
             return
         text = said.strip()
         if len(text) > self.RELAY_CLIP:
             text = text[:self.RELAY_CLIP] + tr("…（全文在 {0}）", os.path.join(CLAUDE_MEMBERS, 'logs', self.session + '.jsonl'))
+        if not self.asked_in(room_id, events):
+            self.note("relay_skipped", tr("這一輪沒有人在等它回話（只是順帶讓它知道，或是房間代貼、通知的），最後的輸出不代貼"))
+            return
         silent = self.silent_in(room_id, events)
         if not silent:
             return
@@ -1817,14 +1829,14 @@ class HeadlessClaudeWorker(Worker):
         for rid, es in silent.items():
             askers = []
             for e in es:
-                if self.session in e.get("wake", ()) and e.get("from") != self.session:
+                if self.awaits_reply(e) and e.get("from") != self.session:
                     who = USER_NAME if e.get("from") == USER else names.get(e.get("from"))
                     if who and who not in askers:
                         askers.append(who)
             head = tr("（這一輪結束時沒在房裡回話，以下是它最後的輸出，由房間代貼）")
             try:
                 call("POST", f"/api/rooms/{rid}/post", text=" ".join(f"@{n}" for n in askers) + f" {head}\n{text}",
-                     **{"as": self.session})
+                     stand_in=True, **{"as": self.session})
                 self.note("relayed", tr("這一輪沒在房裡回話，最後的輸出已代貼進 {0}", rid))
             except Refused as error:
                 refused[rid] = (error, tr("、").join(askers) or tr("找你的人"))

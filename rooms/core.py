@@ -1665,11 +1665,13 @@ class Core:
         """使用者那則訊息要記的來源；別人發的、沒帶、不認得的都不記（舊訊息也沒有這一欄）。"""
         return {"sent_from": given} if actor == USER and given in self.SENT_FROM else {}
 
-    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None, sent_from=""):
+    def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None, sent_from="",
+             stand_in=False):
         """quotes：轉述的使用者原話，逐句比對後標在這則上（見 mark_quotes）。
         via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
         也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
-        sent_from：使用者人在哪送的（phone／desktop），成員看了知道他在不在電腦前。跟 via 是兩回事：via 是哪個程式發的。"""
+        sent_from：使用者人在哪送的（phone／desktop），成員看了知道他在不在電腦前。跟 via 是兩回事：via 是哪個程式發的。
+        stand_in：轉送程式替沒回話的成員代貼的（見 dispatch.relay_if_silent）。記在事件上：這則是回答，收到的人不欠它回話。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
             if not str(f.get("rel", "")).startswith(room_id + "/"):
@@ -1772,7 +1774,8 @@ class Core:
                 if room.get("paused"):
                     held_wake, wake = wake, []      # 暫停中：訊息照記，不叫醒人；解除時補送給這些人
             held = bool(room.get("paused")) and actor != USER
-            quoted = {**({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}   # 送到別房的那份也要帶
+            quoted = {**({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from),
+                      **({"stand_in": True} if stand_in else {})}   # 送到別房的那份也要帶
             extra = {**({"judged": judged} if judged else {}), **quoted}
             if held and held_wake:
                 extra["held_wake"] = held_wake
