@@ -372,7 +372,8 @@ class Live(unittest.TestCase):
         page = server.web_index("zh").decode()
         for value in ("lab-dm", "lab-status", "測試鑰匙", "模擬助手", self.box.state["account"]):
             self.assertNotIn(value, page)
-        self.assertIn("friendsCard", page)
+        self.assertIn("friendsTab", page)
+        self.assertNotIn("friendsCard", page)
         for remote in (False, True):
             port = self.enterContext(lab.serving(server.ThreadingHTTPServer(
                 (relay.HOST, 0), server.make_handler(self.core, remote=remote))))

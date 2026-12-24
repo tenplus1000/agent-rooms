@@ -773,7 +773,7 @@ def back():
 
 
 def check_app():
-    """App（PWA）：localhost 算安全來源，要有 manifest、service worker、App 卡與面板；http 非安全來源完全不出現。"""
+    """App（PWA）：localhost 算安全來源，要有 manifest、service worker、設定中的安裝與通知；http 非安全來源完全不出現。"""
     ws.cdp("Browser.grantPermissions", permissions=["notifications"], origin=BASE)
     ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
     ws.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
@@ -788,32 +788,31 @@ def check_app():
         e.prompt = () => { window.__installed++; }; e.userChoice = Promise.resolve({ outcome: 'accepted' });
         dispatchEvent(e); })()"""); settle()
     tap("#mobileMenu")
-    check("App：手機個人抽屜有 App 卡", visible("#quota #appCard"))
-    if visible("#quota #appCard"):
-        tap("#quota #appCard"); until("!!document.querySelector('#appPanel #pushOn')")
-        check("App：面板有安裝鈕和通知開關", visible("#appPanel #installApp") and visible("#appPanel #pushOn"))
-        check("App：面板列出可綁成對話框的房", visible(f'#appPanel [data-chatbind="{r1}"]') and visible(f'#appPanel [data-chatbind="{r2}"]'))
-        shot("手機 App 面板")
-        tap(f'#appPanel [data-chatbind="{r2}"]')
-        until(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'true'")
-        check("App：綁成對話框存到核心", next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat") is True
-              and js(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]').textContent") == "會通知")
-        tap(f'#appPanel [data-chatbind="{r2}"]')
-        until(f"document.querySelector('#appPanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'false'")
-        check("App：再按取消綁定", not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat"))
-        tap("#appPanel #installApp")
-        check("App：按安裝叫出瀏覽器的安裝視窗，面板關掉", js("__installed") == 1 and not visible("#appPanel"))
-    # 設定裡也找得到通知：寫著這台開著沒有，按了到同一個開關
-    if visible("#quota"):
-        tap("#mobileMenu")
-    tap("#mobileSettings")
-    check("設定有「通知」一行，寫這台裝置開著沒有", "這台裝置：關" in (js("document.querySelector('.mobilePanel [data-notifyset]')?.textContent") or ""))
+    check("App：手機個人抽屜不再有 App 卡", visible("#quota [data-mecard]") and not visible("#quota #appCard"))
+    tap("#mobileMenu"); tap("#mobileSettings")
+    until("!!document.querySelector('[data-notifyset] #pushOn')")
+    check("設定：通知這行直接開關，手機有安裝鈕", visible("#installApp") and visible("[data-notifyset] #pushOn"))
     shot("手機設定的通知")
-    if visible("[data-notifyset] button"):
-        tap("[data-notifyset] button"); until("!!document.querySelector('#appPanel #pushOn')")
-    check("設定的「通知」按了直接到通知開關，設定面板收掉", visible("#appPanel #pushOn") and js("document.querySelectorAll('.mobilePanel').length") == 1)
+    if visible(".push-details summary"):
+        tap(".push-details summary")
+        check("App：面板列出可綁成對話框的房", visible(f'.mobilePanel [data-chatbind="{r1}"]') and visible(f'.mobilePanel [data-chatbind="{r2}"]'))
+        shot("手機 App 面板")
+        tap(f'.mobilePanel [data-chatbind="{r2}"]')
+        until(f"document.querySelector('.mobilePanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'true'")
+        check("App：綁成對話框存到核心", next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat") is True
+              and js(f"document.querySelector('.mobilePanel [data-chatbind=\"{r2}\"]').textContent") == "會通知")
+        tap(f'.mobilePanel [data-chatbind="{r2}"]')
+        until(f"document.querySelector('.mobilePanel [data-chatbind=\"{r2}\"]')?.getAttribute('aria-pressed') === 'false'")
+        check("App：再按取消綁定", not next(r for r in call("GET", "/api/overview")["rooms"] if r["room_id"] == r2).get("chat"))
+        tap(".mobilePanel #installApp")
+        check("App：按安裝叫出瀏覽器的安裝視窗，留在設定", js("__installed") == 1 and visible("[data-notifyset] #pushOn"))
+    js("dispatchEvent(new Event('appinstalled'))")
+    check("安裝後立即隱藏加到主畫面", not visible("[data-install]") and visible("[data-notifyset]"))
     back()
-    check("從設定跳過去的面板，返回就關掉", not visible(".mobilePanel"))
+    check("從設定返回就關掉", not visible(".mobilePanel"))
+    tap("#mobileSettings")
+    check("重開設定仍然隱藏加到主畫面", not visible("[data-install]") and visible("[data-notifyset]"))
+    back()
     insecure = f"http://rooms-http.test:{PORT}/"
     ws.cdp("Page.navigate", url=insecure); wait_load()
     tap("#mobileMenu")
@@ -839,15 +838,16 @@ def check_push_text(mobile):
         api = async (m, p, a, ...r) => { if (p === '/api/push') return { supported: true, key: '', devices: [{ id: 'me', label: '這台', service: 'x', text }] };
             if (p === '/api/push/subscribe') { if (__fail) throw new Error('斷線'); __asked.push(a.text); text = a.text; return {}; }
             return real(m, p, a, ...r); };
-        appPanel(); })()""")
-    button = "document.querySelector('#appPanel #pushText')"
+        openSettings(); })()""")
+    button = "document.querySelector('.mobilePanel #pushText')"
     until("!!" + button)
+    check(f"{device}：只有手機顯示加到主畫面，左欄沒有 App 卡", visible("[data-install]") == mobile and not js("!!$('appCard')"))
     check(f"{device}：通知內容預設不顯示，面板也寫明分組由瀏覽器決定", js(button + "?.textContent") == "不顯示"
-          and "由瀏覽器和系統決定" in (js("document.querySelector('#appPanel').innerText") or ""))
+          and "由瀏覽器和系統決定" in (js("document.querySelector('.mobilePanel').innerText") or ""))
     js(button + "?.click()"); until(button + "?.textContent === '顯示'")
     check(f"{device}：打開後告訴核心這台要內容", js("[__asked.join(), store.get('pushText')].join('|')") == "true|true")
     shot(f"{device}通知設定")
-    js("__fail = true; " + button + "?.click()"); until("document.querySelector('#appPanel').innerText.includes('斷線')")
+    js("__fail = true; " + button + "?.click()"); until("document.querySelector('.mobilePanel').innerText.includes('斷線')")
     check(f"{device}：沒送成就維持原樣", js(button + "?.textContent") == "顯示" and js("store.get('pushText')") is True)
     js("__fail = false; " + button + "?.click()"); until(button + "?.textContent === '不顯示'")
     check(f"{device}：關掉後告訴核心不要內容", js("__asked.at(-1)") is False and js("store.get('pushText')") is False)
@@ -3073,7 +3073,7 @@ def check_apk(room):
     load_apk()
     row = "[...document.querySelectorAll('.layer .line')].some(l => l.textContent.includes('連線與通知'))"
     js("openSettings(); 0"); until(row)
-    check("App：設定裡有「連線與通知」", js(row) and js("!!appCard()"))
+    check("App：設定裡有「連線與通知」", js(row) and not visible("#appCard, [data-install], #pushOn"))
     js(f"closeTop(); openWin('{room}'); 0"); until("!!document.querySelector('.win .msg .body.md')")
     if js("!!document.querySelector('.win .copymsg')"):
         js("[...document.querySelectorAll('.win .msg:has(.copymsg)')].at(-1).id = 'copyrow'; $('copyrow').scrollIntoView(); 0"); settle()
@@ -3081,7 +3081,7 @@ def check_apk(room):
     check("App：訊息的複製鈕走原生的 Rooms.copy，內容是整則原文", js("__calls.includes('copy') && __args.text === document.querySelector('#copyrow .body').dataset.raw"))
     js(f"closeWin('{room}'); openSettings(); 0"); until(row)
     js("closeTop(); APK_SINCE.settings = 2; openSettings(); 0"); settle(0.5)
-    check("App 比網頁舊：沒有的功能不顯示入口", js("!!apk && !!document.querySelector('.layer .line')") and not js(row) and not js("appCard()"))
+    check("App 比網頁舊：沒有的功能不顯示入口", js("!!apk && !!document.querySelector('.layer .line')") and not js(row) and not visible("#appCard, [data-install], #pushOn"))
     js("closeTop(); window.__calls.length = 0; APK_SINCE.copy = 2; copyText('x').then(() => { window.__copied = 1; }); 0"); until("window.__copied")
     check("App 比網頁舊：不去叫它沒有的功能", js("!!apk && __calls.length === 0"))
     bar = "$('updatebar').classList.contains('on')"
@@ -3422,9 +3422,34 @@ def check_member_floors(device, press, desk):
         errors.push("缺少成員角標");
       if (!pile?.querySelector('.pile-n') || gap(bounds(pile), [{x:center,y:0},{x:center,y:250}]) < 2)
         errors.push("下線堆");
+      // 有第二席時，原尺寸的球在那一席右側，文字留在名字下方。
+      const second = g.querySelectorAll(".dot:not([data-owner])")[1];
+      const [px, py] = second ? [238, 174] : iso(W*.86, D*.12, 0);
+      const count = pile.querySelector(".pile-n"), balls = [...pile.querySelectorAll("circle")];
+      if (parseFloat(getComputedStyle(count).fontSize) !== 11 || balls.length !== 3 ||
+          balls.some(c => Math.abs(bounds(c).width - 10) > .01)) errors.push("下線堆尺寸");
+      if (second) {
+        const seat = bounds(second), name = bounds(second.querySelector(".dot-label"));
+        if (balls.some(c => bounds(c).x <= seat.x + seat.width)) errors.push("下線堆不在第二席右邊");
+        if (bounds(count).y < name.y + name.height + 2) errors.push("下線數字太靠近第二席名字");
+      }
+      const shadow = pile?.querySelector('ellipse');
+      if (!shadow || Math.abs(shadow.cx.baseVal.value-px) > .01 || Math.abs(shadow.cy.baseVal.value-py-4) > .01 ||
+          !floor.isPointInFill(new DOMPoint(px,py))) errors.push("下線堆不在預定地板位置");
       const id = n => n.dataset.session || n.getAttribute("class");
+      // 角落的球和文字分開，量各自的範圍與引線，避免把中間的空白也當成下線堆。
+      const link = pile.querySelector("path");
+      const stroke = [];
+      if (link) {
+        const length = link.getTotalLength(), steps = Math.ceil(length * 2);
+        for (let i=0; i<=steps; i++) {
+          const {x,y} = link.getPointAtLength(i * length / steps);
+          stroke.push({x:x-.4, y:y-.4, width:.8, height:.8});
+        }
+      }
+      const boxes = n => n === pile && link ?
+        [bounds(shadow), bounds(count), ...balls.map(bounds), ...stroke] : [bounds(n)];
       for (const [i, n] of items.entries()) {
-        const b = bounds(n);
         if (!n.matches('.floors, [data-owner]')) {
           if (n.matches('.dot')) {
             const orb = bounds(n.querySelector('.orb')), label = bounds(n.querySelector('.dot-label'));
@@ -3432,17 +3457,20 @@ def check_member_floors(device, press, desk):
           }
           for (const child of n.querySelectorAll(':scope > :not(.abadge-dot), .abadge-dot > *')) {
             if (child.matches('title, [fill^="url(#glow-"]')) continue;
-            const box = bounds(child), distance = child.matches('circle') ? circleGap : gap;
-            const d = Math.min(...edges.map(e => distance(box,e)));
-            if (d < 2) errors.push([id(n), child.tagName, d]);
-            if (n.matches('.dot') && !floor.isPointInFill(new DOMPoint(box.x+box.width/2, box.y+box.height/2)))
-              errors.push([id(n), child.tagName, "在地板外"]);
+            const distance = child === link || child.matches('circle') ? circleGap : gap;
+            for (const box of child === link ? stroke : [bounds(child)]) {
+              const d = Math.min(...edges.map(e => distance(box,e)));
+              if (d < 2) errors.push([id(n), child.tagName, d]);
+              if (!floor.isPointInFill(new DOMPoint(box.x+box.width/2, box.y+box.height/2)))
+                errors.push([id(n), child.tagName, "在地板外"]);
+            }
           }
         }
         for (const other of items.slice(i+1)) {
-          const a = bounds(other);
-          if (b.x < a.x+a.width && a.x < b.x+b.width && b.y < a.y+a.height && a.y < b.y+b.height)
-            errors.push([id(n), id(other)]);
+          for (const a of boxes(other)) for (const b of boxes(n)) {
+            if (b.x < a.x+a.width && a.x < b.x+b.width && b.y < a.y+a.height && a.y < b.y+b.height)
+              errors.push([id(n), id(other)]);
+          }
         }
       }
       return errors;
@@ -3485,6 +3513,7 @@ def check_member_floors(device, press, desk):
             return hit(b.x+b.width/2, b.y+b.height/2, n);
         };
         return hit(130,183).hasAttribute('data-edge') && picks(g.querySelector('.pile-n')).closest('.pile')
+            && picks(g.querySelector('.pile circle')).closest('.pile')
             && [...g.querySelectorAll('.dot')].every(dot => picks(dot.querySelector('.orb')).closest('.dot') === dot
                 && picks(dot.querySelector('.dot-label')).closest('.dot') === dot);
     })()"""))
@@ -3680,6 +3709,15 @@ def check_tour(mobile, room):
     ws.cdp("Page.navigate", url=BASE + "/"); wait_load()
     call("POST", f"/api/rooms/{room}/post", text="剛到的新訊息", **{"as": "tl"})      # 打開頁面之後才有的才冒泡泡
     js(TOUR_LOCAL); sync()
+    js("""(() => {
+        const real = api;
+        api = async (...args) => {
+            const result = await real(...args);
+            if (args[1] === '/api/overview') result.friends = true;
+            return result;
+        };
+        S.ov.friends = true;
+    })()""")
     state = "JSON.stringify([S.sel, S.mode, [...S.multi], Object.keys(S.wins), S.layers.map(l => l.id), document.body.className, mobilePage, $('input').value, S.view])"
     js("S.view.x += 7; applyView()"); settle()       # 自己移過地圖：不然手機停在「全部」時，頂列高度一變就會自動重擺
     before = js(state)
@@ -3744,9 +3782,9 @@ def check_tour(mobile, room):
     until("!!document.querySelector('.driver-popover-next-btn')", 5)
     progress = "document.querySelector('.driver-popover-progress-text')?.textContent.split(' / ')[0]"
     press(".driver-popover-next-btn"); until(progress + " === '2'", 3)
-    check(device + "導覽：通知那一步帶到通知開關", js("document.querySelector('.driver-active-element')?.dataset.line") == "notify" and visible("#appPanel #pushOn"))
+    check(device + "導覽：通知那一步帶到通知開關", visible(".driver-active-element[data-notifyset] #pushOn"))
     press(".driver-popover-prev-btn"); until(progress + " === '1'", 3)
-    check(device + "導覽：可以上一步", js(progress) == "1" and js("document.querySelector('.driver-active-element')?.id") == "appCard")
+    check(device + "導覽：可以上一步", js(progress) == "1" and js("document.querySelector('.driver-active-element')?.id") == ("mobileSettings" if mobile else "deskSettings"))
     press(".tour-end"); settle()
     check(device + "導覽：「結束」收掉並還原", not js("tourActive()") and js(state) == before)
     if mobile:
@@ -3768,7 +3806,7 @@ def _():
     check_reload()
 
 
-@section("通知設定", 8)
+@section("通知設定", 10)
 def _():
     for mobile in (False, True):
         check_push_text(mobile)
@@ -4261,7 +4299,8 @@ def _():
             const dots = [...g.querySelectorAll('.dot:not([data-owner]) .orb')];
             if (!at(g.querySelector('[data-owner] .orb'), 129.9, 205) || !g.querySelector('.pile')) return false;
             if (!compact) return dots.length === 5 && at(dots[0], 54, 164) && !!g.querySelector('.floors');
-            return !g.querySelector('.floors') && dots.length === 8 && dots.every((n, i) => {
+            const [px, py] = iso(W*.86, D*.12, 0);
+            return at(g.querySelector('.pile ellipse'), px, py+4) && !g.querySelector('.floors') && dots.length === 8 && dots.every((n, i) => {
                 const [x,y] = iso(35+28*(i%3), 35+28*Math.floor(i/3), 0);
                 return at(n, x, y-9);
             });
@@ -5247,6 +5286,34 @@ def _():
         press(".me-close")
 
 
+@section("個人裡的朋友", 10)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        name = "手機" if mobile else "電腦"
+        press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
+        js("""(async () => {
+            await refreshing; refreshOverview = async () => {};
+            Object.assign(S.ov, {friends:true, friend_unread:1, plan_open:10, calendar:[]});
+            store.set("key", "test-key"); store.set("meTab", "cal"); drawQuota();
+        })()""")
+        if mobile:
+            press("#mobileMenu")
+        check(name + "：待辦和未讀朋友信共用個人副標", js("document.querySelector('[data-mecount]')?.textContent") == "待辦 10 · 朋友 1"
+              and not visible("#quota #friendsCard, #quota #appCard") and js("$('mobileMenu').classList.contains('unread')"))
+        shot(name + "個人副標")
+        press("[data-mecard]")
+        check(name + "：個人有朋友分頁", visible(".mep [data-metab=friends]"))
+        press("[data-metab=friends]")
+        check(name + "：朋友收件箱在個人面板內，保留沙盒", visible('.mep iframe[title="朋友"][sandbox="allow-scripts"]'))
+        press("[data-metab=cal]")
+        check(name + "：切回行程就卸下收件箱", not visible(".mep iframe") and visible(".mep .me-cal"))
+        press(".mep .me-close")
+        js("S.ov.friend_unread = 0; drawQuota()")
+        check(name + "：沒有未讀就只寫待辦", js("document.querySelector('[data-mecount]')?.textContent") == "待辦 10"
+              and not js("$('mobileMenu').classList.contains('unread')"))
+
+
 @section("個人與看板", 101, slow=True)
 def _():
     helper()
@@ -5913,7 +5980,7 @@ def _():
                        ("talk", ("時間旁邊會出現「回覆」", "跳到那間房的那一則", "輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
                        ("view", ("點空白處取消選取",)), ("member", ("做事中先不打擾",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
-                       ("settings", ("記下名稱和網址", "正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
+                       ("settings", ("記下名稱和網址", "正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "展開「通知裝置與對話框」")),
                        ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "直接拖", "長按職位鈕拿起時震動"))):
         text = topic_text(tid)
         check(f"電腦「？」{tid}：寫到 " + "、".join(words), all(w in text for w in words))

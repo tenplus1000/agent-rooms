@@ -42,8 +42,11 @@ def check():
         (a, url), (b, dest) = pages
 
         def enter(p):
-            p.click("#friendsCard")
-            frame = p.frame_locator("#appPage iframe")
+            if p.locator("#mobileMenu").is_visible():
+                p.click("#mobileMenu")
+            p.click("[data-mecard]")
+            p.click("[data-metab=friends]")
+            frame = p.frame_locator(".mep iframe")
             expect(frame.locator("#grid")).to_be_visible()
             return frame
 
@@ -75,7 +78,7 @@ def check():
         left.locator("#letter").fill("週六下午三點在東門集合，方便嗎？")
         click(left, "預覽全文")
         click(left, "確認送出這一則")
-        expect(b.locator("#friendsCard")).to_contain_text("1 封未讀")
+        expect(b.locator("[data-mecard]")).to_contain_text("朋友 1")
         b.click("#mobileMenu")
         shot(b, "phone-entry")
         b.click("#mobileMenu")
@@ -84,16 +87,22 @@ def check():
         right.locator(".letter").scroll_into_view_if_needed()
         shot(b, "phone")
         click(right, "標為已讀")
-        expect(b.locator("#friendsCard")).not_to_contain_text("未讀")
+        expect(b.locator("[data-mecard]")).not_to_contain_text("朋友")
         click(right, "自己回覆")
         right.locator("#letter").fill("好，週六下午三點見。")
         click(right, "預覽全文")
         click(right, "確認送出這一則")
         expect(left.locator(".letter")).to_have_count(2)
         shot(a, "desktop")
-        a.click("#appPage header button")
-        expect(a.locator("#friendsCard")).to_contain_text("1 封未讀")
+        a.click(".me-close")
+        expect(a.locator("[data-mecard]")).to_contain_text("朋友 1")
         shot(a, "desktop-entry")
+        b.click("#appPage header button")
+        phone = enter(b)
+        expect(phone.locator(".letter").first).to_be_visible()
+        shot(b, "phone-personal")
+        b.click("[data-metab=cal]")
+        expect(b.locator(".mep iframe")).to_have_count(0)
         assert not errors, errors
         print("PASS 412/1400 owner bearer, deep link, pairing, send, notification route, unread/read and reply", flush=True)
 

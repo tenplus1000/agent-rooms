@@ -205,13 +205,15 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .row span:first-child { width: 22px; }
 .calform { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .calform input { width: 100%; box-sizing: border-box; }
-/* 個人面板：佔大部分畫面；上面三個分頁（行程、待辦、公告），待辦裡再分記事本、看板 */
+/* 個人面板：佔大部分畫面；行程、待辦、公告，設好朋友中繼再加朋友分頁，待辦裡再分記事本、看板 */
 .dialog.mep { width: min(1280px, 96vw); height: min(880px, 90vh); display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 16px; }
 .mep .me-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .mep .me-head h3 { margin: 0; }
 .mep .me-close { margin-left: auto; }
 .mep .me-tabs, .mep .me-seg { display: flex; gap: 6px; }
 .mep .me-seg { margin-bottom: 8px; }
+.mep iframe { border: 0; flex: 1; min-height: 0; width: 100%; }
+.mep .me-tabs { flex-wrap: wrap; }
 .mep .me-tab { padding: 3px 14px; }
 .mep .me-tab.on { border-color: var(--accent); color: var(--accent); background: rgba(108,182,255,.1); font-weight: 600; }
 .mep .me-body, .mep .me-view, .mep .me-cal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -448,7 +450,9 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .floor-list span { margin-left: auto; }
 .floor-list em { font-size: 20px; font-style: normal; }
 .pile { cursor: pointer; }
-#world .pile, #deskFloat .pile { pointer-events: bounding-box; }
+/* 角落的灰球和文字之間有成員，不能讓整個外框攔截點按。 */
+#world .pile:not(.corner), #deskFloat .pile:not(.corner), .pile.corner .pile-n { pointer-events: bounding-box; }
+.pile.corner { pointer-events: visiblePainted; }
 .pile:hover .pile-n { fill: var(--text); }
 .tray-label { fill: var(--dim); font-size: 12px; }
 #bar { position: fixed; left: 0; right: 0; bottom: 0; height: 96px; background: var(--panel); border-top: 1px solid var(--line);
@@ -681,6 +685,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
 .handcard .acts button[data-handcopy] { flex: 2; background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
 :is(#roomSettings, #roleSettings) { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
 :is(#roomSettings, #roleSettings) .danger { color: var(--bad); }
+.mobilePanel .push-details summary { padding: 9px 0; cursor: pointer; color: var(--accent); }
 .mobilePanel .sect { color: var(--dim); font-size: 12px; margin: 12px 0 4px; }
 :is(.mobilePanel, #mobileRooms) .line { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 :is(.mobilePanel, #mobileRooms) .line > span { flex: 1; min-width: 0; }
@@ -931,6 +936,8 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .mep .me-sub > span:first-child { flex: 1; min-width: 130px; }
   .mep .me-sub:has([data-duecolors]) > span:first-child { flex-basis: 100%; }
   .mep .me-tab { padding: 4px 9px; }
+  .mep .me-tabs:has([data-metab=friends]) { order: 1; width: 100%; }
+  .mep .me-tabs:has([data-metab=friends]) button { flex: 1; padding-inline: 4px; }
   .mep .me-body { min-height: min(230px, 55vh); }
   .mep .me-view { overflow: auto; }
   .plan-cols { grid-template-columns: minmax(0, 1fr); padding: 4px; }
@@ -1067,7 +1074,7 @@ const store = {
   },
   set(k, v) { try { localStorage.setItem("rooms." + k, JSON.stringify(v)); } catch (e) {} },
 };
-// App（PWA）的狀態放前面：額度欄（drawQuota）一開始就會讀它
+// App（PWA）的安裝與通知狀態
 const pwa = { secure: !apk && !!(window.isSecureContext && "serviceWorker" in navigator), reg: null, prompt: null, error: "" };
 const seenSeq = store.get("seen", {});        // 每間房看到第幾則
 const hiddenSeq = store.get("hidden", {});    // 泡泡收起時的最後一則（有更新的才再冒出來）
@@ -1697,7 +1704,7 @@ function mobileHelp() {
       "傳到電腦：點左上「個人」→「傳到電腦」，貼上文字按「傳送」，到電腦直接貼上。電腦要開著本機小幫手。",
       "在瀏覽器裡按「設定」→「這台的鑰匙」→「複製」，貼到另一個 App 就能登入。"]],
     ["notify", "通知與 App", [
-      "瀏覽器：點左上「個人」→「App」，可以加到主畫面、開通知。「設定」裡的「通知」也會帶你到那裡。",
+      "瀏覽器：按右上角「設定」，可以直接開通知。手機也可以在這裡加到主畫面。",
       "安卓 App：「設定」→「連線與通知」，開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」。",
       "通知要快就開「螢幕關掉時保持喚醒」（比較耗電），並按「電池設定」改成「不受限制」。改網址或鑰匙按「修改連線」。",
       "有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時會通知。主人在裡面 @ 別人的那則不通知。",
@@ -1991,17 +1998,20 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   // 成員的點
   drawMembers(g, r);
   const gone = r.members.filter(m => m.session !== r.owner && m.off);
-  // 下線的人：收在屋頂右側、換層鈕下方（點開看名單、叫回來），不佔地板
+  // 分層前的地板右角。分散的第二席會壓住這裡，只在這層有第二席時，把球放到更右邊的尖角，文字排到名字下方。
   if (gone.length) {
-    const px0 = 181, py0 = 83;
-    const pile = el("g", { class: "pile" });
+    const shift = memberLayout() === "spread" && g.querySelectorAll(".dot").length >= 2;
+    const [px0, py0] = shift ? [238, 174] : iso(W * 0.86, D * 0.12, 0);
+    const pile = el("g", { class: shift ? "pile corner" : "pile" });
     pile.append(el("title", { text: "下線：" + gone.map(m => m.name).join("、") }));
-    pile.append(el("ellipse", { cx: px0, cy: py0 + 6, rx: 15, ry: 4, fill: "url(#shade)" }));
-    [[-7, 2], [7, 2], [0, -4]].slice(0, Math.min(3, gone.length)).forEach(([dx, dy]) =>
+    pile.append(el("ellipse", { cx: px0, cy: py0 + 4, rx: shift ? 8 : 13, ry: shift ? 2 : 3, fill: "url(#shade)" }));
+    const balls = shift ? [[-3, 2], [4, 1], [-1, -3]] : [[-7, 2], [7, 2], [0, -3]];
+    balls.slice(0, Math.min(3, gone.length)).forEach(([dx, dy]) =>
       pile.append(el("circle", { cx: px0 + dx, cy: py0 + dy, r: 5, fill: "url(#orb-other)", opacity: .38 })));
-    const text = `下線 ${gone.length}`;
-    pile.append(el("text", { x: px0, y: py0 + 19, "text-anchor": "middle", class: "room-sub pile-n", text,
-      textLength: mapMeasure.measureText(text).width > 34 ? 34 : null, lengthAdjust: "spacingAndGlyphs" }));
+    const text = `下線 ${gone.length}`, width = 32;
+    if (shift) pile.append(el("path", { d: "M205 198 L229.5 189.6 L234 182", fill: "none", stroke: "var(--dim)", "stroke-width": .8 }));
+    pile.append(el("text", { x: shift ? 186 : px0 - 21, y: shift ? 202 : py0 + 17, "text-anchor": "middle", class: "room-sub pile-n", text,
+      textLength: mapMeasure.measureText(text).width > width ? width : null, lengthAdjust: "spacingAndGlyphs" }));
     pile.addEventListener("pointerdown", e => { e.stopPropagation(); goneMenu(gone, r, e.clientX, e.clientY); });
     g.append(pile);
   }
@@ -4768,11 +4778,12 @@ function localDay(offset = 0) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 function calUpcoming() { return ((S.ov && S.ov.calendar) || []).filter(e => e.date >= localDay()); }
-// 左欄的「個人」按鈕：只寫有幾件待辦、幾個近期行程；0 的那項不寫，兩項都 0 就只有按鈕本身（沒事時不佔眼）
+// 左欄的「個人」按鈕：待辦、近期行程、未讀朋友信，數量為 0 的省略
 function calCard() {
   const up = calUpcoming(), next = up[0], todo = (S.ov && S.ov.plan_open) || 0;
-  const counts = [todo && `待辦 ${todo}`, up.length && `行程 ${up.length}`].filter(Boolean);
-  const tip = ["打開個人：行程、待辦與公告", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
+  const unread = S.ov?.friends && S.ov.friend_unread;
+  const counts = [todo && `待辦 ${todo}`, up.length && `行程 ${up.length}`, unread && `朋友 ${unread}`].filter(Boolean);
+  const tip = [S.ov?.friends ? "打開個人：行程、待辦、公告與朋友" : "打開個人：行程、待辦與公告", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
   return el("button", { class: "mebtn", "data-mecard": "1", title: tip, on: { click: () => mePanel() } },
     el("span", { class: "me-l" }, icon("person"), el("b", { text: "個人" })),
     counts.length ? el("span", { class: "me-n", "data-mecount": "1", text: counts.join(" · ") }) : null);
@@ -4787,6 +4798,8 @@ const groupLabel = g => g === PLAN_GLOBAL ? "全域" : g;
 const roomNum = g => g === PLAN_GLOBAL ? Infinity : +g.slice(1);
 const ZOOM_MAX = 2, ZOOM_STEP = 1.2;
 function mePanel(tab = store.get("meTab", "cal")) {
+  const sections = [["cal", "行程"], ["todo", "待辦"], ["notice", "公告"]];
+  if (S.ov?.friends) sections.push(["friends", "朋友"]);
   const body = el("div", { class: "me-body" });
   const tabs = el("div", { class: "me-tabs", role: "tablist" });
   const box = el("div", { class: "dialog accp mep", role: "dialog", "aria-label": "個人" },
@@ -4799,13 +4812,18 @@ function mePanel(tab = store.get("meTab", "cal")) {
     if (stop) stop();
     stop = null;
     store.set("meTab", which);
-    tabs.replaceChildren(...[["cal", "行程"], ["todo", "待辦"], ["notice", "公告"]].map(([k, t]) =>
+    tabs.replaceChildren(...sections.map(([k, t]) =>
       el("button", { class: "me-tab" + (k === which ? " on" : ""), role: "tab", "aria-selected": String(k === which), "data-metab": k, text: t,
-        on: { click: () => show(k) } })));
+        on: { click: async () => {
+          if (which === k) return;
+          if (k === "friends" && !store.get("key", "") && !await askKey(false)) return;
+          if (layer.isConnected) show(k);
+        } } })));
     body.replaceChildren();
-    stop = ({ cal: calTab, todo: todoTab, notice: noticeTab })[which](body);
+    stop = ({ cal: calTab, todo: todoTab, notice: noticeTab, friends: friendsTab })[which](body);
   }
-  show(["todo", "notice"].includes(tab) ? tab : "cal");
+  if (tab === "friends" && !store.get("key", "")) tab = "cal";
+  show(sections.some(([k]) => k === tab) ? tab : "cal");
   document.body.append(layer);
   pushLayer(() => { if (stop) stop(); layer.remove(); });
 }
@@ -5809,11 +5827,6 @@ function drawQuota() {
   }
   box.append(calCard());
   $("mobileMenu").classList.toggle("unread", !!S.ov.friend_unread);
-  if (S.ov.friends) box.append(el("button", { class: "mebtn", id: "friendsCard", on: { click: () => openFriends() } },
-    el("span", { class: "me-l" }, icon("mail"), el("b", { text: "朋友" })),
-    S.ov.friend_unread ? el("span", { class: "me-n", style: "color:var(--accent)", text: `${S.ov.friend_unread} 封未讀` }) : null));
-  const app = appCard();
-  if (app) box.append(app);
   const pc = pcCard();
   if (pc) box.append(pc);
   if (S.keys && S.keys.configured) box.append(keyCard());
@@ -6065,14 +6078,6 @@ async function setMemberLayout(layout, note) {
     pendingLayout = null;
     render();
   }
-}
-// 通知：開關只有一個，在「個人 → App」（安卓 App 在原生的「連線與通知」）；這一行寫現在開著沒有，按了直接到那裡
-function notifySettings(box) {
-  const line = (name, note, go) => box.append(el("div", { class: "line", "data-notifyset": 1 },
-    el("span", {}, document.createTextNode(name), el("small", { text: note })), go ? el("button", { text: "設定", on: { click: go } }) : null));
-  if (apk) { if (apkCan("settings")) line("連線與通知", "常駐連線、通知怎麼跳、電池設定", () => apkCall("settings")); return; }
-  if (!pwa.secure) return line("通知", "要用 https 網址，或在這台電腦用 localhost 打開，才能開通知");
-  line("通知", pushOnHere() ? "這台裝置：開" : "這台裝置：關", () => { closeTop(); appPanel(); });
 }
 // 剪貼簿同步：電腦和手機各有自己的開關。電腦的存在那台電腦（本機小幫手），手機的存在 App
 function clipboardSettings(box) {
@@ -6930,11 +6935,13 @@ const TOUR_TOPICS = [
   ] },
   { id: "left", name: "左邊的面板", side: "right", steps: [
     { desk: false, sel: "#quota", demo: { panel: "drawer" }, title: "左上角「☰ 個人」",
-      text: "按左上角的「☰ 個人」打開這一欄：行程與待辦、App（通知開關在這裡）、傳到電腦、OpenRouter key、帳號額度。點旁邊收起來。" },
+      text: "按左上角的「☰ 個人」打開這一欄：行程、待辦、公告、朋友、傳到電腦、OpenRouter key、帳號額度。點旁邊收起來。" },
     { sel: () => document.querySelector(".dialog.accp") || document.querySelector("[data-loosecard]"), where: "（有建議等你決定、而且不屬於畫面上任何對話時，左邊最上面才會出現「等你決定 N」）", demo: { panel: "loose" }, title: "等你決定 N",
       text: "判斷層（本機的 acc 和判官）提出、但掛不到畫面上任何一個點的建議，例如過期的記憶條目、或不在畫面上的對話。點開逐則看原因和依據，每一則按「接受」或「拒絕」，決定後馬上執行。屬於某個成員的建議在那個成員的 acc 裡看。要本機小幫手開著才有。導覽不會按任何一顆。" },
     { sel: () => document.querySelector(".dialog.mep") || document.querySelector("[data-mecard]"), where: "（登入畫面後，左邊會有「個人」）", demo: { panel: "cal" }, title: "個人：行程與待辦", wide: true,
-      text: "左上「個人」按鈕下方寫「待辦 N · 行程 M」，分別是還沒結案的卡和從今天起的行程。數量是 0 的那項會省略。<p><b>行程</b>分頁可以新增或刪除行程。新增時填日期和名稱，時間、備註可省略。全域角色看得到全部，標了房間的行程也會讓那間房的成員看到。</p><p><b>待辦</b>分成「記事本」和「看板」。記事本只有你能編輯，打字停一下就自動存。停 30 秒後，看板管理者（預設常駐）會收到通知來整理成專案卡。你可以回記事本修改文字。</p>" },
+      text: "「個人」下方顯示待辦、近期行程和未讀朋友信的數量。數量是 0 的那項會省略。<p><b>行程</b>分頁可以新增或刪除行程。新增時填日期和名稱，時間、備註可省略。全域角色看得到全部，標了房間的行程也會讓那間房的成員看到。</p><p><b>待辦</b>分成「記事本」和「看板」。記事本只有你能編輯，打字停一下就自動存。停 30 秒後，看板管理者（預設常駐）會收到通知來整理成專案卡。你可以回記事本修改文字。</p>" },
+    { available: () => S.ov?.friends, sel: ".mep [data-metab=friends]", demo: { panel: "cal" }, title: "個人裡的朋友",
+      where: "（核心設好朋友中繼後才有這個分頁）", text: "在「個人」的「朋友」分頁收信、回覆和邀請朋友。「個人」下方的「朋友 1」表示有一封未讀信。" },
     { sel: () => document.querySelector(".dialog.mep .plan-card:not(.behind) [data-cardstatus]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, title: "看板的狀態與分工",
       text: "點卡片或列上的狀態，從五種狀態直接選。列全部結案時，卡會自動標成「可以結案」。整張卡結案後會從看板收起，按上方「已結案 N」只看已結案的卡，再按「回到看板」切回。<p>使用者和全域角色可點房間標籤改房，或點排名調整優先順序（「R2 #1」是 R2 的第一優先）。按「開始做」並確認後，會用你的身分把整張卡或那一列送進房間，沒有連房就交給看板管理者。</p><p>卡派到某間房後，該房成員可新增列，也能編輯自己房或沒標房的列的文字、狀態、備註和任務。新增與修改會記在卡上，包含誰在何時改了什麼。刪列限使用者和全域角色。卡連到的房的主持也能改整張卡的狀態，限還沒開始、進行中、可以結案；改成卡住或已結案留給你和全域角色。</p>" },
     { sel: () => document.querySelector(".dialog.mep .plan-stage.canvas") || document.querySelector(".dialog.mep [data-boardgroup]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, phone: { text: "手機預設分欄，按「分類」可以照狀態、房間或優先排；按住卡片標題拖到別欄，就改狀態、換房或調整排名。點標題左邊的 ▼ 收成一行，再點 ▶ 展開。<p>按「換成畫布」是自由擺放：單指拖空白處移動，兩指縮放，「⤢ 全部」把卡都放回畫面。把一張卡拖到另一張上，會疊在後面等它；前一張結案時自動拆開並標「可以動了」。</p>" }, title: "移動畫布、收合與疊卡",
@@ -6949,20 +6956,14 @@ const TOUR_TOPICS = [
       text: "點帳號卡出選單：「改」（資料夾、提醒線）和「拿掉」（只是不在這裡顯示，帳號本身不受影響）；最下面「＋ 加帳號」新增；標題旁 ↻ 現在重查、◂ 把整欄收成一個「額度 ▸」小標籤。帳號設定存在這台電腦，每台機器各自一份。" },
   ] },
   { id: "settings", name: "通知與設定", steps: [
-    { sel: "#appCard", where: "（用 https 或 localhost 打開時，左邊才有「App」）", side: "right", title: "通知開關在「個人 → App」",
-      text: "左上「個人」下面的「App」：通知開關、加到主畫面都在這裡。「設定」裡的「通知」也會帶你到同一個地方。",
-      phone: { demo: { panel: "drawer" }, text: "按左上角「☰ 個人」，再按「App」：通知開關、加到主畫面都在這裡。「設定」裡的「通知」也會帶你到同一個地方。" } },
-    { sel: () => apk ? $("appCard") : document.querySelector('#appPanel [data-line=notify]'), where: "（用 https 或 localhost 打開，才能開通知）",
-      demo: () => ({ panel: apk ? "drawer" : "app" }), title: "開通知",
-      text: () => apk ? "按「App」打開「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。"
-        : isIOS() && !pushCapable() ? iosPushHint()
-        : "就是這一行：按「開啟」、允許，再按「送一則測試」的「測試」。每台裝置各開各的。下面「對話框」那一段可以把某間房設成「會通知」。" },
-    { title: "什麼時候會通知",
-      text: "<p>有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時通知。預設只寫誰在哪間房找你；想在通知上看到訊息開頭，到「個人 → App」開「通知顯示訊息內容」（安卓 App 在「連線與通知」）。</p><p>常駐對話框是維修、常駐的專屬管道，和你設成「會通知」的房。主人在裡面 @ 別人的那則是在跟成員講話，不通知。</p><p>這台裝置正開著那個對話在看時，那個對話不跳；離開、切到背景、關螢幕就照常跳。電腦上看著，手機照樣會通知。</p>" },
     { sel: "#deskSettings", side: "bottom", phone: { sel: "#mobileSettings", text: "右上角「設定」，在「？」上面：通知、重新載入、震動、剪貼簿同步、語言、成員上下文。" }, title: "設定",
       text: "右上角兩顆上下排：上面「設定」、下面「?」。「設定」裡有通知、重新載入、剪貼簿同步、語言和成員上下文。用鑰匙登入的頁面還有「這台的鑰匙」。" },
-    { sel: ".mobilePanel [data-notifyset]", demo: { panel: "settings" }, title: "設定裡的「通知」",
-      text: "寫著這台裝置現在開著還是關著，按旁邊的「設定」直接到通知開關。" },
+    { sel: ".mobilePanel [data-notifyset]", demo: { panel: "settings" }, title: "開通知",
+      text: () => apk ? "按「設定」打開「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。"
+        : isIOS() && !pushCapable() ? iosPushHint()
+        : "就是這一行：按「開啟」、允許，再按「送一則測試」的「測試」。每台裝置各開各的。展開「通知裝置與對話框」可以把某間房設成「會通知」。" },
+    { title: "什麼時候會通知",
+      text: "<p>有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時通知。預設只寫誰在哪間房找你；想在通知上看到訊息開頭，到「設定」開「通知顯示訊息內容」（安卓 App 在「連線與通知」）。</p><p>常駐對話框是維修、常駐的專屬管道，和你設成「會通知」的房。主人在裡面 @ 別人的那則是在跟成員講話，不通知。</p><p>這台裝置正開著那個對話在看時，那個對話不跳；離開、切到背景、關螢幕就照常跳。電腦上看著，手機照樣會通知。</p>" },
     { sel: () => document.querySelector(".mobilePanel [data-lang]")?.closest(".line"), demo: { panel: "settings" }, title: "語言",
       text: "按「中文」或「English」：畫面、指令和送給成員的規則一起換，所有裝置共用。" },
     { sel: () => document.querySelector(".mobilePanel [data-ctxmode]")?.closest(".line"), demo: { panel: "settings" }, title: "成員上下文",
@@ -7032,7 +7033,7 @@ const TOUR_TOPICS = [
   { id: "phone", name: "手機與 App", steps: [
     { title: "用手機打開",
       text: "<p>手機經 https 網址（例如 Tailscale Serve）連到 8776 埠，貼上使用者鑰匙就能用。可以加到主畫面，安卓也可以裝 App：到公開版 repo 的 Releases 下載 APK（步驟在 README「安裝安卓 App」）。</p><p>手機上的「?」是同一套導覽，框的是手機畫面上的按鈕。</p>",
-      phone: { sel: () => apk ? $("appCard") : document.querySelector('#appPanel [data-line=install]'), demo: () => ({ panel: apk ? "drawer" : "app" }), title: "加到主畫面、安卓 App", text: "裝到主畫面，之後像 App 一樣打開，沒有網址列。安卓也有自己的 App，到公開版 repo 的 Releases 下載 APK（步驟在 README「安裝安卓 App」）；常駐連線和剪貼簿同步只有安卓 App 有。" } },
+      phone: { sel: () => document.querySelector(".mobilePanel [data-install]:not([hidden])") || document.querySelector(".mobilePanel [data-notifyset]"), demo: { panel: "settings" }, title: "加到主畫面、安卓 App", text: "手機瀏覽器可從「設定」加到主畫面，之後像 App 一樣打開，沒有網址列。安卓也有自己的 App，到公開版 repo 的 Releases 下載 APK（步驟在 README「安裝安卓 App」）；常駐連線和剪貼簿同步只有安卓 App 有。" } },
     { title: "安卓 App：連線與通知",
       text: "<p>「設定」→「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。</p><p>「螢幕關掉時保持喚醒」開著，通知幾秒就到，但比較耗電；「心跳間隔」預設 2 分鐘；「電池設定」改成「不受限制」。改網址或鑰匙按「修改連線」。App 畫面和通知頻道的語言跟著核心。</p>" },
     { title: "傳到手機",
@@ -7144,7 +7145,6 @@ const tourDemo = {
     else if (name === "todo") mePanel("todo");
     else if (name === "loose") { if ((S.loose || []).length) loosePanel(); }
     else if (name === "settings") openSettings();
-    else if (name === "app") appPanel();
     else if (name === "drawer") mobileDrawer(true);
     else if (name === "tools") showMobileTools(true);
     else if (name === "clip") clipMenu();
@@ -7234,7 +7234,7 @@ const tourText = (s, here) => (typeof s.text === "function" ? s.text() : s.text)
   (s.sel && !here ? `<p class="tour-where">${s.where || "（這個元件現在沒有出現在畫面上）"}</p>` : "");
 function tourSteps(topics) {
   const phone = mobileLayout();
-  return topics.flatMap(t => t.steps.filter(s => phone ? s.phone !== false : s.desk !== false)
+  return topics.flatMap(t => t.steps.filter(s => (!s.available || s.available()) && (phone ? s.phone !== false : s.desk !== false))
     .map(s => ({ ...s, topic: t.name, ...(phone ? { side: null, ...s.phone } : { side: s.side || t.side }) })));
 }
 function tourStart(topics) {
@@ -7402,6 +7402,35 @@ function pageUpdate() {
   const g = resident();
   appPage.port?.postMessage({ type: "update", resident: g ? { name: g.name, unread: dmUnread(agentBy(g.sid)) } : null });
 }
+function pageFrame(item) {
+  const frame = el("iframe", { sandbox: "allow-scripts", title: item.name, referrerpolicy: "no-referrer" });
+  frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
+  return frame;
+}
+function friendsTab(host, invitation = "") {
+  const frame = pageFrame({ name: "朋友", html: friendsHTML });
+  const { port1, port2 } = new MessageChannel();
+  frame.addEventListener("load", () => {
+    if (!frame.isConnected) return;
+    // Only this built-in iframe receives a mailbox port. No cookie, bearer,
+    // arbitrary endpoint, resident identity or room API is exposed to it.
+    port1.onmessage = async ({ data: { id, action, data } }) => {
+      if (!frame.isConnected) return;
+      try {
+        let result;
+        if (action === "copy" && typeof data === "string" && data.startsWith("agentrooms://friends/#invite="))
+          result = await copyText(data, true);
+        else if (action === "mail")
+          result = await api(data ? "POST" : "GET", "/api/friends", data || {}, { redirect: "error", cache: "no-store" });
+        else return;
+        if (frame.isConnected) port1.postMessage({ id, result });
+      } catch (e) { if (frame.isConnected) port1.postMessage({ id, error: e.message }); }
+    };
+    frame.contentWindow.postMessage({ type: "friends", invitation }, "*", [port2]);
+  }, { once: true });
+  host.append(frame);
+  return () => port1.close();
+}
 function showAppPage(mailbox = null) {
   if (appPage || (!mailbox && !appPages.length)) return;
   $("input").blur();
@@ -7413,34 +7442,16 @@ function showAppPage(mailbox = null) {
   const current = appPage = { panel, mailbox };
   document.body.append(panel);
   pushLayer(() => {
-    current.port?.close(); panel.remove(); appPage = null; dmPresence();
+    current.stop?.(); current.port?.close(); panel.remove(); appPage = null; dmPresence();
   }, "appPage");
   dmPresence();
   function load(item) {
     title.textContent = item.icon + " " + item.name;
-    const frame = el("iframe", { sandbox: "allow-scripts", title: item.name, referrerpolicy: "no-referrer" });
+    const frame = pageFrame(item);
     frame.addEventListener("load", () => {
       if (current !== appPage) return;
       const { port1, port2 } = new MessageChannel();
       current.port = port1;
-      if (mailbox) {
-        // Only this built-in iframe receives a mailbox port. No cookie, bearer,
-        // arbitrary endpoint, resident identity or room API is exposed to it.
-        port1.onmessage = async ({ data: { id, action, data } }) => {
-          if (current !== appPage) return;
-          try {
-            let result;
-            if (action === "copy" && typeof data === "string" && data.startsWith("agentrooms://friends/#invite="))
-              result = await copyText(data, true);
-            else if (action === "mail")
-              result = await api(data ? "POST" : "GET", "/api/friends", data || {}, { redirect: "error", cache: "no-store" });
-            else return;
-            if (current === appPage) port1.postMessage({ id, result });
-          } catch (e) { if (current === appPage) port1.postMessage({ id, error: e.message }); }
-        };
-        frame.contentWindow.postMessage({ type: "friends", invitation: mailbox.invitation }, "*", [port2]);
-        return;
-      }
       port1.onmessage = ({ data }) => {
         if (current !== appPage) return;
         if (data?.type === "back") return back();
@@ -7455,12 +7466,12 @@ function showAppPage(mailbox = null) {
       frame.contentWindow.postMessage({ type: "ready", lang: document.documentElement.lang }, "*", [port2]);
       pageUpdate();
     }, { once: true });
-    frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
     panel.append(frame);
   }
   if (mailbox) {
     panel.setAttribute("aria-label", "朋友");
-    load({ name: "朋友", icon: "✉", html: friendsHTML });
+    title.textContent = "✉ " + "朋友";
+    current.stop = friendsTab(panel, mailbox.invitation);
   } else if (appPages.length === 1) load(appPages[0]);
   else {
     const list = el("nav");
@@ -7613,9 +7624,16 @@ if (pwa.secure || apk) {
   setInterval(() => { if (!document.hidden && Date.now() - lastCheck > 30 * 60e3) checkUpdate(); }, 5 * 60e3);
 }
 if (pwa.secure) {
-  navigator.serviceWorker.register("sw.js").then(r => { pwa.reg = r; drawQuota(); }).catch(e => { pwa.error = e.message; });
-  addEventListener("beforeinstallprompt", e => { e.preventDefault(); pwa.prompt = e; drawQuota(); });
-  addEventListener("appinstalled", () => { pwa.prompt = null; toast("已加到主畫面"); drawQuota(); });
+  navigator.serviceWorker.register("sw.js").then(r => { pwa.reg = r; }).catch(e => { pwa.error = e.message; });
+  addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); pwa.prompt = e; store.set("installed", false);
+    document.querySelectorAll("[data-install]").forEach(drawInstall);
+  });
+  addEventListener("appinstalled", () => {
+    pwa.prompt = null; store.set("installed", true);
+    document.querySelectorAll("[data-install]").forEach(drawInstall);
+    toast("已加到主畫面");
+  });
   navigator.serviceWorker.addEventListener("message", e => {
     const m = e.data || {};
     if (m.type === "open-room" && m.room) openPushedRoom(m.room);
@@ -7680,70 +7698,81 @@ async function pushResync() {
     if (info.supported) await pushTurnOn(info);
   } catch (e) { /* 下次打開再對 */ }
 }
-const pushOnHere = () => pushCapable() && store.get("pushOn", false) && Notification.permission === "granted";
-function appCard() {
-  if (apk) return !apkCan("settings") ? null : el("button", { class: "mebtn", id: "appCard", on: { click: () => apkCall("settings") } },
-    el("b", { text: "App" }), el("span", { class: "me-n", text: "連線與通知" }));
-  if (!pwa.secure) return null;
-  // 跟「個人」同一種按鈕：額度欄的 .qcard 是帳號卡，這張不是帳號
-  return el("button", { class: "mebtn", id: "appCard", title: "加到主畫面、手機通知", on: { click: () => appPanel() } },
-    el("span", { class: "me-l" }, el("b", { text: "App" })),
-    el("span", { class: "me-n", text: pushOnHere() ? "通知開" : standalone() ? "已加到主畫面" : "加到主畫面、通知" }));
+function drawInstall(install) {
+  install.replaceChildren();
+  install.hidden = standalone() || store.get("installed", false);
+  if (install.hidden) { install.className = ""; return; }
+  const prompt = pwa.prompt;
+  const hint = prompt ? "裝好之後從主畫面或桌面直接打開"
+    : isIOS() ? "Safari 按「分享」→「加入主畫面」。若有「打開為網頁 App」，請保持開啟。" : "瀏覽器選單裡的「安裝」或「加到主畫面」";
+  install.className = "line";
+  install.append(el("span", {}, document.createTextNode("加到主畫面"), el("small", { text: hint })));
+  if (prompt) install.append(el("button", { id: "installApp", text: "安裝", on: { click: async () => {
+    pwa.prompt = null;
+    try { await prompt.prompt(); await prompt.userChoice; }
+    catch (e) { toast(e.message); }
+    finally { drawInstall(install); }
+  } } }));
 }
-async function appPanel() {
-  const box = mobilePanel("App", () => drawQuota());
-  box.id = "appPanel";
-  const line = (title, hint, ...btns) => el("div", { class: "line" },
-    el("span", {}, document.createTextNode(title), hint ? el("small", { text: hint }) : null), ...btns);
-  const mark = (key, node) => { node.dataset.line = key; return node; };            // 導覽框的是這兩行
-  // 安裝
-  if (standalone()) box.append(mark("install", line("加到主畫面", "現在就是用 App 開的")));
-  else if (pwa.prompt) box.append(mark("install", line("加到主畫面", "裝好之後從主畫面或桌面直接打開",
-    el("button", { id: "installApp", text: "安裝", on: { click: async () => {
-      const p = pwa.prompt; pwa.prompt = null; p.prompt();
-      try { await p.userChoice; } finally { closeTop(); }
-    } } }))));
-  else box.append(mark("install", line("加到主畫面", isIOS() ? "Safari 按「分享」→「加入主畫面」。若有「打開為網頁 App」，請保持開啟。" : "瀏覽器選單裡的「安裝」或「加到主畫面」")));
-  // 通知
-  const status = el("small", { text: "" });
-  const notes = el("div", {});
-  box.append(notes);
-  if (!pushCapable()) {
-    notes.append(mark("notify", line("通知", isIOS() ? iosPushHint() : "這個瀏覽器不支援推播")));
+async function notifySettings(box) {
+  const label = (title, hint) => el("span", {}, document.createTextNode(title), hint ? el("small", { text: hint }) : null);
+  const line = (title, hint, ...btns) => el("div", { class: "line" }, label(title, hint), ...btns);
+  // 保留同一個節點，導覽框選時不會因為非同步查詢訂閱狀態失去目標。
+  const row = el("div", { class: "line", "data-notifyset": 1 });
+  const notify = (title, hint, ...btns) => row.replaceChildren(label(title, hint), ...btns);
+  if (apk) {
+    if (apkCan("settings")) {
+      notify("連線與通知", "常駐連線、通知怎麼跳、電池設定", el("button", { text: "設定", on: { click: () => apkCall("settings") } }));
+      box.append(row);
+    }
     return;
   }
+  box.append(row);
+  if (!pwa.secure) return notify("通知", "要用 https 網址，或在這台電腦用 localhost 打開，才能開通知");
+  const notes = el("div", {}), status = el("small", {});
+  const details = el("details", { class: "push-details" });
+  box.append(notes);
+  if (mobileLayout()) {
+    const install = el("div", { "data-install": 1 });
+    box.append(install);
+    drawInstall(install);
+  }
+  if (!pushCapable()) return notify("通知", isIOS() ? iosPushHint() : "這個瀏覽器不支援推播");
+  notify("通知", "讀取中…");
   let info;
-  try { info = await api("GET", "/api/push"); } catch (e) { notes.append(mark("notify", line("通知", e.message))); return; }
-  if (!info.supported) { notes.append(mark("notify", line("通知", info.reason))); return; }
+  try { info = await api("GET", "/api/push"); } catch (e) { return notify("通知", e.message); }
+  if (!info.supported) return notify("通知", info.reason);
   const draw = async () => {
-    notes.replaceChildren();
     const sub = await pushSubscription().catch(() => null);
     const mine = sub ? await pushHash(sub.endpoint) : "";
     const device = info.devices.find(d => d.id === mine), here = !!sub && !!device, text = !!device?.text;
     const run = fn => async () => { status.textContent = "…"; try { await fn(); info = await api("GET", "/api/push"); status.textContent = ""; }
       catch (e) { status.textContent = e.message; } draw(); };
     const blocked = Notification.permission === "denied";
-    notes.append(mark("notify", line("通知", blocked ? (isIOS() ? iosPushBlocked() : "瀏覽器擋了這個網站的通知：到網站設定打開") :
+    notes.replaceChildren();
+    notify("通知", blocked ? (isIOS() ? iosPushBlocked() : "瀏覽器擋了這個網站的通知：到網站設定打開") :
       "有人在常駐對話框回話、有人 @ 你、房間暫停時通知這台裝置",
       here ? el("button", { id: "pushOff", text: "關閉", on: { click: run(pushTurnOff) } })
-        : el("button", { id: "pushOn", text: "開啟", disabled: blocked || null, on: { click: run(() => pushTurnOn(info)) } }))));
+        : el("button", { id: "pushOn", text: "開啟", disabled: blocked || null, on: { click: run(() => pushTurnOn(info)) } }));
     if (here) notes.append(line("送一則測試", "", el("button", { id: "pushTest", text: "測試",
       on: { click: run(() => api("POST", "/api/push/test")) } })),
       line("通知顯示訊息內容", "關著只寫誰在哪間房找你。打開後，這台的通知會帶訊息開頭，鎖定畫面上可能也看得到",
         el("button", { id: "pushText", "aria-pressed": String(text), text: text ? "顯示" : "不顯示", on: { click: run(() => pushText(info, !text)) } })),
       line("通知分組", "由瀏覽器和系統決定，網頁改不了。安卓 App 可以選「每個對話的通知分開」"));
     notes.append(status);
-    for (const d of info.devices) notes.append(line((d.label || d.service) + (d.id === mine ? "（這台）" : ""),
+    if (!details.parentNode) notes.after(details);
+    details.replaceChildren(el("summary", { text: "通知裝置與對話框" }));
+    for (const d of info.devices) details.append(line((d.label || d.service) + (d.id === mine ? "（這台）" : ""),
       [d.service, d.added && "訂閱 " + d.added.slice(0, 10), d.last_ok && "最近送達 " + when(d.last_ok)].filter(Boolean).join("　"),
       d.id === mine ? null : el("button", { text: "移除", class: "danger",
         on: { click: run(() => api("POST", "/api/push/unsubscribe", { id: d.id })) } })));
     // 對話框：全域角色的專屬管道固定會通知；其他房（例如廠商常駐當主持的房）可以在這裡綁上
     const chats = (S.ov ? S.ov.rooms : []).filter(r => !r.hidden || r.desk);
-    if (chats.length) notes.append(el("div", { class: "line" }, el("span", {}, document.createTextNode("對話框"),
+    if (chats.length) details.append(el("div", { class: "line" }, el("span", {}, document.createTextNode("對話框"),
       el("small", { text: "這些房的主人或主持回話就通知你（專屬管道固定會）" }))));
     for (const r of chats) {
       const fixed = !!r.desk;
-      notes.append(line(r.name, r.room_id + (fixed ? "　專屬管道" : ""), fixed ? el("span", { class: "chatfixed", text: "固定通知", style: "color: var(--dim); font-size: 13px; white-space: nowrap" }) : el("button", {
+      details.append(line(r.name, r.room_id + (fixed ? "　專屬管道" : ""), fixed ? el("span", { class: "chatfixed", text: "固定通知", style: "color: var(--dim); font-size: 13px; white-space: nowrap" }) : el("button", {
         "data-chatbind": r.room_id, "aria-pressed": String(!!r.chat), text: r.chat ? "會通知" : "不通知",
         on: { click: run(async () => { await api("POST", `/api/rooms/${r.room_id}/chat`, { on: !r.chat }); await refresh(); }) } })));
     }

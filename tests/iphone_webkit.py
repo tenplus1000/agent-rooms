@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_push(page, shot):
     # Linux WebKit 沒有 APNs。先確認普通分頁的提示，再補上假的 API 和主畫面模式測開關。
-    page.tap("#appCard")
-    panel = page.locator("#appPanel")
+    page.tap("#mobileSettings")
+    panel = page.locator(".mobilePanel")
     assert "16.4" in panel.inner_text() and "打開為網頁 App" in panel.inner_text()
     assert not page.locator("#pushOn").count()
     shot("install")
-    page.tap("#appPanel h3 button")
+    page.tap(".mobilePanel h3 button")
     page.evaluate("""() => {
         const real = api, endpoint = "https://push.example.invalid/iphone";
         let sub = null, devices = [];
@@ -53,20 +53,21 @@ def check_push(page, shot):
     }""")
     assert not page.evaluate("pushCapable()")
     page.evaluate("Object.defineProperty(navigator, 'standalone', {value:true})")
-    page.tap("#appCard")
+    page.tap("#mobileSettings")
     page.tap("#pushOn")
     page.locator("#pushOff").wait_for()
-    assert page.evaluate("pushOnHere()")
+    assert not page.locator("[data-install]").is_visible()
+    assert page.evaluate("store.get('pushOn')")
     shot("mock-push")
     page.tap("#pushTest")
     page.wait_for_function("calls.includes('/api/push/test')")
     page.tap("#pushOff")
     page.locator("#pushOn").wait_for()
-    assert not page.evaluate("pushOnHere()")
+    assert not page.evaluate("store.get('pushOn')")
     assert page.evaluate("calls") == ["tap", True, "/api/push/subscribe", "/api/push/test", "/api/push/unsubscribe"]
-    page.tap("#appPanel h3 button")
+    page.tap(".mobilePanel h3 button")
     page.evaluate("Notification.permission = 'denied'")
-    page.tap("#appCard")
+    page.tap("#mobileSettings")
     page.locator("#pushOn:disabled").wait_for()
     assert "允許通知" in panel.inner_text()
 
@@ -176,8 +177,6 @@ def check(p, base, post, shots):
         tap("#toComputerSend")
         page.locator("#toComputerText").wait_for(state="detached")
         assert page.evaluate("sent") == ["測試剪貼簿"]
-        if not page.locator("#appCard").is_visible():
-            tap("#mobileMenu")
         check_push(page, shot)
         cached = page.evaluate("""async () => {
             const shell = await caches.open((await caches.keys()).find(k => k.startsWith('rooms-shell-')));
