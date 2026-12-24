@@ -101,6 +101,25 @@ final class CoreStore {
         return cores;
     }
 
+    // Keep the picker position (including cores with alerts off) so the service can translate it again.
+    record NotificationSource(String id, String name, int position) {
+        String label(Context text) {
+            if (position == 0) return null;
+            return name == null ? text.getString(R.string.numbered_core, position) : name;
+        }
+    }
+
+    static NotificationSource notificationSource(List<Core> cores, String id) {
+        for (int i = 0; i < cores.size(); i++) {
+            Core core = cores.get(i);
+            if (!core.id.equals(id)) continue;
+            // Editing a key in older versions could save the default authority as the name.
+            boolean unnamed = core.name.equalsIgnoreCase(URI.create(core.origin).getAuthority());
+            return new NotificationSource(id, unnamed ? null : core.name, cores.size() == 1 ? 0 : i + 1);
+        }
+        return null;
+    }
+
     void select(String id) throws Exception {
         if (get(id) == null || !data.edit().putString("active", id).commit()) throw new IOException();
     }

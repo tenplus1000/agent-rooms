@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URL;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
@@ -30,7 +31,7 @@ public final class NotificationService extends Service {
     private static final long ALERT_MS = 15000;
     private record Stream(CoreStore.Core core, int minutes, boolean clips, boolean texts, boolean awake) {}
     private final Map<String, Reader> readers = new HashMap<>();
-    private CoreStore.Core clipboard;
+    private CoreStore.NotificationSource clipboard;
     private boolean shown;
     private PowerManager.WakeLock alerting;
     // SharedPreferences only keeps a weak reference to its listeners.
@@ -52,17 +53,19 @@ public final class NotificationService extends Service {
     private Notification status() {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
             PendingIntent.FLAG_IMMUTABLE);
+        Context text = Lang.wrap(this);
         Notification.Builder status = new Notification.Builder(this, Alerts.STATUS)
             .setSmallIcon(R.drawable.ic_notify).setContentTitle(getString(R.string.app_name))
-            .setContentText(Lang.wrap(this).getString(R.string.connected))
+            .setContentText(text.getString(R.string.connected))
             .setOnlyAlertOnce(true).setContentIntent(open).setCategory(Notification.CATEGORY_SERVICE);
         if (clipboard != null) {
-            status.setSubText(Lang.wrap(this).getString(R.string.sync_target, clipboard.name()));
+            String label = clipboard.label(text);
+            if (label != null) status.setSubText(text.getString(R.string.sync_target, label));
             // Android 10+: a background app cannot read the clipboard, so the text goes to the computer when tapped.
             PendingIntent send = PendingIntent.getActivity(this, 1, new Intent(this, ToComputer.class)
                 .setAction(clipboard.id()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
             status.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notify),
-                Lang.wrap(this).getString(R.string.to_computer), send).build());
+                text.getString(R.string.to_computer), send).build());
         }
         return status.build();
     }
@@ -77,14 +80,15 @@ public final class NotificationService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         CoreStore store = new CoreStore(this);
         Map<String, Stream> wanted = new HashMap<>();
-        CoreStore.Core previous = clipboard;
+        CoreStore.NotificationSource previous = clipboard;
         clipboard = null;
-        for (CoreStore.Core core : store.all()) {
+        List<CoreStore.Core> cores = store.all();
+        for (CoreStore.Core core : cores) {
             String id = core.id();
             if (!Alerts.enabled(this, id) || Alerts.fcm(this, id)) continue;
             SharedPreferences prefs = store.options(this, id);
             boolean clips = id.equals(store.activeId()) && prefs.getBoolean("clipboard", true);
-            if (clips) clipboard = core;
+            if (clips) clipboard = CoreStore.notificationSource(cores, id);
             wanted.put(id, new Stream(core, prefs.getInt("minutes", 2), clips,
                 prefs.getBoolean("text", false), prefs.getBoolean("awake", true)));
         }

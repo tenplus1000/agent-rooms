@@ -1,5 +1,6 @@
 package io.github.agentrooms.mobile;
 
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Instrumentation;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -149,10 +150,14 @@ public class RoomsTest {
             sandbox.edit().remove("first").commit();
             String old = sandbox.getString("core." + first, "");
             assertEquals("a.example.org", store.active().name());
+            Context zh = Lang.wrap(app, false);
+            assertNull(CoreStore.notificationSource(store.all(), first).label(zh));
             String next = store.save(null, "https://b.example.org", "fake.second", "Cloud");
             assertEquals(2, store.all().size());
             assertEquals(old, sandbox.getString("core." + first, ""));
             assertEquals("Cloud", new CoreStore(sandbox).active().name());
+            assertEquals("Cloud", CoreStore.notificationSource(store.all(), next).label(zh));
+            assertEquals("核心 2", CoreStore.notificationSource(store.all(), first).label(zh));
             assertNotEquals(store.options(app, first), store.options(app, next));
             assertEquals(app.getSharedPreferences("notifications", 0), store.options(app, first));
             assertThrows(IllegalArgumentException.class, () ->
@@ -172,6 +177,7 @@ public class RoomsTest {
             assertEquals(next, store.activeId());
             assertThrows(java.io.IOException.class, () -> store.select(first));
             assertNull(store.get(first));
+            assertNull(CoreStore.notificationSource(store.all(), next).label(zh));
             store.forget(next);
             assertNull(store.active());
         } finally { sandbox.edit().clear().commit(); }
@@ -183,12 +189,22 @@ public class RoomsTest {
         CoreStore store = new CoreStore(app);
         NotificationManager manager = app.getSystemService(NotificationManager.class);
         assumeTrue(store.activeId() == null && manager.areNotificationsEnabled());
-        String first = store.save(null, "https://127.0.0.1:8", "fake.one", "One");
+        String first = store.save(null, "https://127.0.0.1:8", "fake.one", "");
         SharedPreferences original = Alerts.prefs(app);
         int mode = original.getInt("mode", 0);
         original.edit().putInt("mode", 1).commit();
-        String second = store.save(null, "https://127.0.0.1:9", "fake.two", "Two");
+        String second = null;
         try {
+            assertTrue(alerted(manager, app, Map.of("room", "D1", "title", "Maple",
+                "body", "Hello", "tag", "single", "device", first)));
+            Notification single = null;
+            for (StatusBarNotification item : manager.getActiveNotifications())
+                if ((first + ":single").equals(item.getTag())) single = item.getNotification();
+            assertNotNull(single);
+            assertNull(single.extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+            assertEquals("Maple", single.extras.getString(Notification.EXTRA_TITLE));
+            assertEquals("Hello", single.extras.getString(Notification.EXTRA_TEXT));
+            second = store.save(null, "https://127.0.0.1:9", "fake.two", "Two");
             Map<String, String> data = new HashMap<>(Map.of("room", "R1", "title", "Test",
                 "body", "Hello", "tag", "same", "device", second));
             assertFalse(Alerts.show(app, data));
@@ -209,15 +225,20 @@ public class RoomsTest {
             assertEquals(Alerts.NORMAL, a.getChannelId());
             assertEquals(Alerts.URGENT, b.getChannelId());
             assertNotEquals(a.contentIntent, b.contentIntent);
+            assertEquals(Lang.wrap(app).getString(R.string.numbered_core, 1), a.extras.getString(Notification.EXTRA_SUB_TEXT));
+            assertEquals("Two", b.extras.getString(Notification.EXTRA_SUB_TEXT));
             Alerts.prefs(app).edit().putInt("mode", 0).commit();
             assertFalse(Alerts.show(app, data));
             assertTrue(Alerts.enabled(app, first));
         } finally {
+            manager.cancel(first + ":single", 1);
             manager.cancel(first + ":same", 1);
-            manager.cancel(second + ":same", 1);
-            store.options(app, second).edit().clear().commit();
+            if (second != null) {
+                manager.cancel(second + ":same", 1);
+                store.options(app, second).edit().clear().commit();
+                store.forget(second);
+            }
             original.edit().putInt("mode", mode).commit();
-            store.forget(second);
             store.forget(first);
         }
     }

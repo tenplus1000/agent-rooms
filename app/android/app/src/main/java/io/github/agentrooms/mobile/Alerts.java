@@ -217,6 +217,8 @@ final class Alerts {
 
     /** The core cannot send alerts. Say so once instead of silently staying quiet. */
     static void outdated(Context context, CoreStore.Core core) {
+        CoreStore.NotificationSource source = CoreStore.notificationSource(new CoreStore(context).all(), core.id());
+        if (source == null) return;
         channels(context);
         Context text = Lang.wrap(context);
         PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, OpenAlert.class)
@@ -225,7 +227,8 @@ final class Alerts {
         String message = text.getString(R.string.old_alerts);
         context.getSystemService(NotificationManager.class).notify(core.id() + ":old-core", 1,
             new Notification.Builder(context, NORMAL).setSmallIcon(R.drawable.ic_notify)
-                .setSubText(core.name()).setContentTitle(text.getString(R.string.old_title)).setContentText(message)
+                .setSubText(source.label(text))
+                .setContentTitle(text.getString(R.string.old_title)).setContentText(message)
                 .setStyle(new Notification.BigTextStyle().bigText(message))
                 .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
     }
@@ -237,23 +240,24 @@ final class Alerts {
         String room = data.get("room");
         if (room == null || !room.matches("[RD][0-9]+")) return false;
         try {
-            CoreStore.Core core = new CoreStore(context).get(id);
-            if (core == null) return false;
+            CoreStore.NotificationSource source = CoreStore.notificationSource(new CoreStore(context).all(), id);
+            if (source == null) return false;
             SharedPreferences options = prefs(context, id);
             if (MainActivity.viewing(id, room) || !enabled(context, id)) return false;
             channels(context);
             String channel = options.getInt("mode", 0) == 2 ? URGENT : NORMAL;
             Intent target = new Intent(context, OpenAlert.class)
                 .setAction(id + ":" + room)
-                .putExtra("core", core.id()).putExtra("room", room);
+                .putExtra("core", id).putExtra("room", room);
             PendingIntent tap = PendingIntent.getActivity(context, room.hashCode(), target,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             // Checked again here: something sent just before the switch was turned off must not show it either.
             String excerpt = options.getBoolean("text", false) ? data.get("text") : null;
             String body = excerpt == null || excerpt.isEmpty() ? data.get("body") : excerpt;
             Notification.Builder alert = new Notification.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notify).setSubText(core.name()).setContentTitle(data.get("title"))
-                .setContentText(body)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setSubText(source.label(Lang.wrap(context)))
+                .setContentTitle(data.get("title")).setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(tap).setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE);
             // A group of its own and no summary: Android only bundles alerts that name no group. A summary would stay

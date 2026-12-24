@@ -5,6 +5,7 @@
     <string name="package_name" translatable="false">io.github.agentrooms.mobile</string>
     <string name="custom_url_scheme" translatable="false">io.github.agentrooms.mobile</string>
     <string name="cores">Switch core</string>
+    <string name="numbered_core">Core %1$d</string>
     <string name="current_core">In use</string>
     <string name="add_core">Add a core</string>
     <string name="name">Core name</string>
