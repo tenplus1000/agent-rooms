@@ -379,9 +379,11 @@ def window_holder(thread_id):
 
     有的話回那個視窗的 CODEX_HOME（看它屬於哪個帳號），沒有回 None。
     """
+    from rooms import windows
     for pid in procs.holding(thread_id):
-        if "app-server-daemon" in (procs.exe(pid) or ""):
-            continue                        # 背景服務自己開著的不算視窗
+        args = procs.args(pid) or [""]
+        if "app-server-daemon" in (procs.exe(pid) or "") and (os.path.basename(args[0]) != "codex" or windows.codex_service(args)):
+            continue                        # 背景服務自己開著的不算視窗（房間開的視窗跟它用同一個執行檔，要看子指令）
         env = procs.environ(pid) or {}      # macOS 讀不到別的程式的環境變數：當作預設帳號
         return env.get("CODEX_HOME", "~/.codex")
     return None

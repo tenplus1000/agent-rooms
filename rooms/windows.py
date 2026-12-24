@@ -4,7 +4,7 @@ Claude：<帳號>/sessions/<pid>.json 記著開著的 claude 程式與對話 id�
 Codex：視窗有兩種。
 - 接在帳號背景服務上的（房間開的視窗、`codex resume` 都是）：服務只在有人看著時把對話留在記憶體裡，
   沒人看就卸掉，所以問服務 thread/loaded/list。閒著還載入著＝有視窗；正在跑的可能是房間送進去的那一輪，
-  這時要這個帳號真的有 codex 視窗程式才算。
+  這時要這個帳號真的有接著這個對話的 codex 視窗程式才算（看指令列 `resume <對話 id>`；看不出接哪個的，算可能是它）。
 - 沒接服務、自己跑的：程式自己開著對話的紀錄檔（rollout-…-<對話 id>.jsonl）。
 """
 import glob
@@ -16,7 +16,8 @@ import sys
 from rooms import procs
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ROLLOUT = re.compile(r"rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
+THREAD = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+ROLLOUT = re.compile(rf"rollout-.*-({THREAD})\.jsonl$")
 
 
 def _alive(info):
@@ -63,12 +64,24 @@ def claude_open(homes, background=()):
     return found
 
 
+def codex_service(args):
+    """這個 codex 程式是背景服務（codex app-server …），不是視窗。只看子指令、不看執行檔在哪：
+    房間開的視窗跟服務用同一個執行檔（paths.codex_bin，在 packages/app-server-daemon 底下）。"""
+    return "app-server" in (args or ())
+
+
+def _resumed(args):
+    """視窗指令列 `codex resume <對話 id>` 的那個 id；看不出來回 None。"""
+    after = args[args.index("resume") + 1:] if "resume" in args else []
+    return next((a for a in after if re.fullmatch(THREAD, a)), None)
+
+
 def _codex_windows():
     """codex 視窗程式（不含背景服務）：[(pid, CODEX_HOME 或 None, 指令列)]。"""
     out = []
     for pid, args in procs.all_args():
         exe = os.path.basename(args[0]) if args else ""
-        if exe != "codex" or "app-server" in args or "app-server-daemon" in (args[0] or ""):
+        if exe != "codex" or codex_service(args):
             continue
         env = procs.environ(pid)
         out.append((pid, (env or {}).get("CODEX_HOME") if env is not None else None, args))
@@ -106,14 +119,18 @@ def codex_open(homes, default_home=None):
     """有視窗開著的 Codex 對話 id。"""
     default_home = os.path.realpath(default_home or os.path.expanduser("~/.codex"))
     windows = _codex_windows()
-    homes_with_window = set()
-    for _, home, _ in windows:
-        homes_with_window.add(os.path.realpath(home) if home else default_home)
+    shown = {}                  # {帳號資料夾: 各視窗接的對話 id（看不出來的是 None）}
+    for _, home, args in windows:
+        shown.setdefault(os.path.realpath(home) if home else default_home, set()).add(_resumed(args))
     found = set()
     for home in homes:
-        for tid, status in _loaded(home).items():
-            # 閒著還載入著＝有人看著；正在跑的可能只是房間送進去的那一輪，要這個帳號有視窗程式才算
-            if status != "active" or os.path.realpath(home) in homes_with_window or not procs.LINUX:
+        loaded = _loaded(home)
+        # 看不出接哪個對話的視窗：沒寫 id，或寫的那個已經沒載入（在視窗裡換到別的對話了）
+        here = shown.get(os.path.realpath(home), set())
+        unsure = any(tid not in loaded for tid in here)
+        for tid, status in loaded.items():
+            # 閒著還載入著＝有人看著；正在跑的可能只是房間送進去的那一輪，要有視窗接著它（或看不出接哪個）才算
+            if status != "active" or tid in here or unsure or not procs.LINUX:
                 found.add(tid)
     # 沒接背景服務、自己跑的視窗：它開著那個對話的紀錄檔
     pids = {pid for pid, _, _ in windows}
