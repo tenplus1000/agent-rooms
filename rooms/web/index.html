@@ -7451,17 +7451,18 @@ function toComputer() {
 }
 
 // ── 啟動與更新 ───────────────────────────────────
-let refreshing, refreshAgain = false;
+// 同時只抓一輪，後來的推送合併成下一輪。每次呼叫只等自己排到的那輪，
+// 否則核心持續推送時，按「對話」會一直等不到總覽空下來。
+let refreshing = Promise.resolve(), refreshQueued = false;
 function refresh() {
-  refreshAgain = true;
-  if (!refreshing) refreshing = (async () => {
-    try {
-      while (refreshAgain) {
-        refreshAgain = false;
-        await refreshOverview();
-      }
-    } finally { refreshing = null; }
-  })();
+  if (!refreshQueued) {
+    refreshQueued = true;
+    const run = () => {
+      refreshQueued = false;
+      return refreshOverview();
+    };
+    refreshing = refreshing.then(run, run);
+  }
   return refreshing;
 }
 async function refreshOverview() {

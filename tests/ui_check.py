@@ -2215,6 +2215,32 @@ def check_dm_background(mobile):
     done()
 
 
+def press_dm_busy(mobile, press, selector, who, label):
+    """私訊建立後這輪總覽還沒結束又來一次推送。扣住後一輪，確認私訊不用等它。"""
+    device = "手機" if mobile else "電腦"
+    js("""(() => {
+        const send = api, run = refreshOverview;
+        window.__resumeOverview = null;
+        window.__restoreOverview = () => { api = send; refreshOverview = run; window.__resumeOverview?.(); };
+        api = async (...args) => {
+            const result = await send(...args);
+            if (args[1] === '/api/dm') refreshOverview = async () => {
+                await run();
+                refreshOverview = () => new Promise(resolve => { window.__resumeOverview = resolve; });
+                refresh();
+            };
+            return result;
+        };
+    })()""")
+    try:
+        press(selector)
+        opened = f"Object.values(S.wins).some(w => w.dm?.session === '{who}' && w.el.offsetWidth && (!mobileLayout() || w.el.classList.contains('activeChat')))"
+        until(f"window.__resumeOverview && {opened}")
+        check(f"{device}：{label}按「對話」在下一輪總覽回來前就打開私訊", js(f"!!window.__resumeOverview && {opened}"))
+    finally:
+        js("__restoreOverview()")
+
+
 def check_dm_remote(mobile):
     """雲端成員：選單裡一樣有「對話」鈕，按了直接能打字、不請小幫手開視窗；狀態列寫送到哪一步、回答貼回來；沒有路送得到的，按了講原因。"""
     device = "手機" if mobile else "電腦"
@@ -2223,6 +2249,7 @@ def check_dm_remote(mobile):
     menu = lambda sid: (js(f"dotMenu(agentBy('{sid}'), S.ov.rooms.find(r => r.room_id === agentBy('{sid}').room_id), 200, 200)"), settle())
     box = "#input" if mobile else ".win[data-win^=D] textarea"
     call("POST", "/api/register", session="c-lost", kind="other", name="沒接線")
+    call("POST", f"/api/rooms/{r2}/owner", session="c1")
     call("POST", "/api/windows", sessions=[], windows=[], relayed={"c1": "slack"}); sync()
     js("""(() => { window.__chat = []; window.__realLocal = local; window.__hadLocal = S.local; S.local = null;
         local = async (method, path, data) => { if (path === '/local/chat') __chat.push(data.session); return {}; }; })()""")
@@ -2234,7 +2261,8 @@ def check_dm_remote(mobile):
         js("closeTop()"); settle()
     menu("c1")
     if has("#memberMenu [data-dm=c1]"):
-        press("#memberMenu [data-dm=c1]"); until("!!document.querySelector('.win[data-win^=D]')")
+        press_dm_busy(mobile, press, "#memberMenu [data-dm=c1]", "c1", "雲端主持")
+        until("!!document.querySelector('.win[data-win^=D]')")
     settle()
     check(f"{device}：雲端成員按「對話」直接能打字，不開視窗", has(box) and not js(f"document.querySelector('{box}').disabled") and js("__chat") == [] and not dm_bar())
     room = js("document.querySelector('.win[data-win^=D]')?.dataset.win")
@@ -3048,8 +3076,12 @@ def check_role_dm(mobile):
               and js(f"document.querySelector('#roombar [data-dm={who}]').textContent") == "對話（新）")
         if who == "m":
             shot(f"職位對話-{device}-紅點")
-        js(f"openWin('{room}')"); until(f"!document.querySelector('{chip} [data-dm-unread]')")
-        check(f"{device}：看過紅點就消", not has(chip + " [data-dm-unread]"))
+        press_dm_busy(mobile, press, f"#roombar [data-dm={who}]", who, kind)
+        until(f"!document.querySelector('{chip} [data-dm-unread]') && __chat.length")
+        check(f"{device}：重開同一個私訊後紅點消失", js("__chat.splice(0)") == [who]
+              and visible(f'.win[data-win="{room}"]') and not has(chip + " [data-dm-unread]"))
+        if who == "m":
+            shot(f"職位對話-{device}-重開私訊")
         js(f"closeWin('{room}')"); settle()
         press(chip)
     js("local = __realLocal; S.local = __hadLocal;"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
@@ -3588,13 +3620,13 @@ def _():
     check_dm(True)
 
 
-@section("職位私訊（電腦）", 22, slow=True)
+@section("職位私訊（電腦）", 24, slow=True)
 def _():
     device(False)
     check_role_dm(False)
 
 
-@section("職位私訊（手機）", 20, slow=True)
+@section("職位私訊（手機）", 22, slow=True)
 def _():
     device(True)
     check_role_dm(True)
@@ -3637,7 +3669,7 @@ def _():
         check_dm_background(mobile)
 
 
-@section("遠端成員私訊", 16)
+@section("遠端成員私訊", 18)
 def _():
     for mobile in (False, True):
         device(mobile)
