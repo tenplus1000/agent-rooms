@@ -16,7 +16,7 @@ from clean_env import clean  # noqa: E402
 from core_ports import wait_ports  # noqa: E402
 
 EXPECTED = {
-    'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_quote', 'room_dm',
+    'room_join', 'room_leave', 'room_who', 'room_read', 'room_say', 'room_quote', 'room_dm', 'room_dm_read',
     'room_whiteboard_get', 'room_whiteboard_set', 'room_neighbor_boards', 'room_hosts', 'room_host', 'room_tools', 'room_tool_map', 'room_threads', 'room_thread_close',
     'room_moves', 'room_calendar', 'room_calendar_add', 'room_calendar_remove', 'room_dnd', 'task_new', 'task_list', 'task_claim', 'task_submit',
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
@@ -291,6 +291,7 @@ def main():
         print(f'PASS core error verbatim, isError=true: {forwarded}', flush=True)
         assert '只開放給' in client.tool('room_dm', 'mcp-b', fail=True, text='一般成員不能主動私訊')
         assert client.tool('room_dm', text='負責人主動私訊')['room_id'].startswith('D')
+        assert '常駐' in client.tool('room_dm_read', target='mcp-b', fail=True), '不是常駐不能讀別人的私訊'
         assert client.tool('room_leave', 'mcp-b')['room_id'] is None
         assert client.tool('room_who', 'mcp-b', fail=True) == '你現在不在任何房間。先 room join <房間>'
         assert client.tool('room_read', 'mcp-b', fail=True, room_id=room_id) == '你不在這間房，看不到它的內容'

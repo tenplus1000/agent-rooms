@@ -78,6 +78,8 @@ TOOLS = [
         'conversation': field('string', '選填，在哪個對話說的（對話 id，至少前 8 碼）。')}, ('text',)),
     tool('room_dm', '主動私訊使用者：寫進你和他的一對一對話框，會推播給他。房間的負責人和全域角色才能用；'
          '有事要單獨跟他講才用，房間的事照常用 room_say。', {'text': TEXT, 'files': FILES}, ('text',)),
+    tool('room_dm_read', '讀使用者跟某個成員的私訊全文（只有使用者自己的常駐能用）。內容只用來判斷，不貼進房間、不轉給別人。',
+         {'target': TARGET, 'since': field('integer', '第幾則之後；不填是最新的。'), 'limit': field('integer', '最多幾則，預設 50。')}, ('target',)),
     tool('room_whiteboard_get', '讀取白板。', {'room_id': ROOM}),
     tool('room_whiteboard_set', '設定白板。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
     tool('room_neighbor_boards', '讀取畫面上跟這間接上的房的白板（只能看，不能改）。', {'room_id': ROOM}),
@@ -161,7 +163,7 @@ TOOLS = [
 ]
 # 改到別人、或替別人開對話的工具：只認 Codex 帶來的身分
 ADMIN = {'room_spawn', 'room_merge', 'room_adopt', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
-         'room_role', 'room_resume', 'room_hops'}
+         'room_role', 'room_resume', 'room_hops', 'room_dm_read'}
 BY_NAME = {t['name']: t for t in TOOLS}
 ROOM_ROUTES = {
     'room_who': ('GET', ''), 'room_read': ('GET', '/history'),
@@ -480,6 +482,9 @@ def _admin(cli, name, params, actor):
                                                      reason=params.get('reason', '')))
     if name == 'room_role':
         return cli.call('POST', '/api/role', actor, session=cli.agent_of(params['target']), role=params['text'])
+    if name == 'room_dm_read':
+        return cli.call('GET', '/api/dm/read', actor, session=cli.agent_of(params['target']), since=params.get('since', 0),
+                        limit=params.get('limit', 50))
     if name == 'room_resume':
         return cli.call('POST', room + '/resume', actor)
     if name == 'room_hops':

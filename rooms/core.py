@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from rooms import i18n, judge, perms
+from rooms import i18n, judge, perms, wakecheck
 from rooms.i18n import tr
 from rooms.identity import USER, USER_NAME, local_time, owner_label, relay_marks, squash
 
@@ -49,7 +49,7 @@ def read_jsonl(path):
 
 # 全域角色：不待在房裡、每間房都看得到、管得動人和房間（不能用使用者的身分發言）。
 #   maintainer：改房間工具本身；被 @、房間暫停、訊息送不到時叫醒它
-#   resident  ：常駐型代理（掌握全局、派房，不改程式）；被 @、有人 @使用者、房間暫停時叫醒它
+#   resident  ：常駐型代理（掌握全局、派房，不改程式）；被 @、有人 @使用者、房間暫停時叫醒它，另外定時檢查（wakecheck.py）
 GLOBAL_KINDS = {
     "maintainer": ("mention", "paused", "delivery"),
     "resident": ("mention", "user", "paused"),
@@ -154,7 +154,7 @@ NOTEBOOK_WAKE_CHARS = 3000   # 叫醒看板管理者時附的記事本字數上�
 GATE_MODES = ("off", "observe", "enforce")
 
 
-class Core:
+class Core(wakecheck.WakeCheck):
     def __init__(self, data_dir):
         self.data = Path(data_dir)
         (self.data / "rooms").mkdir(parents=True, exist_ok=True)
@@ -267,6 +267,9 @@ class Core:
             n += 1
         for agent in self.state["agents"].values():
             agent.get("cursor", {}).pop(f"R{n}", None)
+        for rec in self.state.get("wake_check", {}).values():
+            for marks in (rec["marks"], rec["told"]):
+                marks.pop(f"R{n}", None)
         return f"R{n}"
 
     def _drop_stale_cursors(self):
@@ -290,6 +293,9 @@ class Core:
         rows.append(event)
         with self._events_path(room_id).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+        if kind in ("post", "task") and actor in self.state["agents"]:
+            self.state["agents"][actor].pop("passive", None)      # 他說話了：不是只被順帶通知（見 wakecheck._woken_by）
+        self._wake_note(event.get("wake"))
         return event
 
     def _speaker(self, actor):
@@ -477,7 +483,7 @@ class Core:
         負責人暫時去別間，他負責的那間照樣是他的：叫他的事送得到他手上，他也要看得到前後文、在那間回話。
         發言、附檔、紀錄、白板、任務都問這裡，卸任當下就看不到了。"""
         dm = (self.state["rooms"].get(room_id) or {}).get("dm")
-        if dm:                                    # 成員對話：只有使用者和那個成員，全域角色也看不到
+        if dm:                                    # 成員對話：只有使用者和那個成員，全域角色也看不到（使用者自己的常駐要讀全文走 wakecheck.dm_read）
             return actor in (USER, dm)
         if self._admin(actor):
             return True
@@ -2105,6 +2111,8 @@ class Core:
             room.setdefault("dm_wait", []).append({"seq": event["seq"], "at": time.time(), "turn": str(turn or ""), "typed": True,
                                                    "asked": datetime.datetime.fromisoformat(event["at"]).timestamp()})
             room.pop("dm_unread", None)
+            self.state["agents"][session].pop("passive", None)
+            self._wake_note([session])           # 使用者直接在常駐的視窗講話：它醒著，叫醒檢查從現在重算
             self._commit()
             return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
 
@@ -3291,6 +3299,7 @@ class Core:
         return [note] + kept
 
     def _advance(self, agent, rows):
+        self._woken_by(agent, rows)
         for e in rows:
             agent["cursor"][e["room_id"]] = max(agent["cursor"].get(e["room_id"], 0), e["seq"])
             self._room_delivered(agent, e)
@@ -3366,6 +3375,9 @@ class Core:
             changed = relayed is not None and relayed != self._dm_relays
             if changed:
                 self._dm_relays = dict(relayed)
+                if self.state.get("resident_relays") != self._dm_relays:
+                    self.state["resident_relays"] = dict(relayed)       # 重啟後、下次回報前認得出哪個常駐是廠商的
+                    self._save()
             for sid, agent in self.state["agents"].items():
                 was = self._online(agent), self._has_window(agent), self._has_shell(agent)
                 for key, on in (("window_at", sid in open_), ("open_at", sid in real), ("shell_at", sid in (shells or ()))):
@@ -3396,6 +3408,7 @@ class Core:
             current = agent["cursor"].get(room_id, 0)
             agent["cursor"][room_id] = max(current, int(seq))
             self._received(agent, room_id, int(seq))
+            self._woken_by(agent, self.events.get(room_id, ())[current:int(seq)])
             wake = next((e for e in reversed(self.events.get(room_id, ())[current:int(seq)])
                          if session in e.get("wake", ())), None)
             woken = wake is not None

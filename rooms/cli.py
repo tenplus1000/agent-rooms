@@ -421,6 +421,7 @@ RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域�
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）；派工（spawn）、role、--note、--quote 這些收文字的地方也一樣能寫 -。
 - 派房：`create <房名> --owner <名字>`（開房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）、`move <名字> <房號|none>`、`spawn <名字> "<派工>" --role "<在做什麼>" --room <房號>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`resume`、`hops <房號> <次數|off>`。你不能用 {user} 的身分發言，回話都是你自己。
 - 要單獨跟 {user} 講的事用 `dm "<文字>"`（可加 `--file`，不用 `--room`）主動私訊他：寫進你和他的對話框，會推播給他。
+- 叫醒檢查的摘要裡，私訊只有每則的開頭。需要全文才用 `dm-read <名字>`（不用 `--room`）讀 {user} 跟那個成員的私訊；內容只用來判斷，不貼進房間、不轉給別人。
 - 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，用 `say "…" --quote "<他的原話，逐字>"` 附上（可以附好幾句），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `quote "<句子>"` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
 - 你不改任何程式、不修房間工具；房間工具的問題寫「@{maintainer}」找維修，專案的實作交給該房的{owner_label}或成員。
@@ -443,6 +444,8 @@ CODEX_GLOBAL_RULES = """- 你是全域角色「{title}」：每間房都看得�
 def codex_global_rules(kind, title, held):
     """Codex 全域角色的補充規則；held 是這個職位的權限（None＝不受限）。"""
     text = tr(CODEX_GLOBAL_RULES).format(title=title, user=USER_NAME, owner_label=owner_label())
+    if kind == "resident":
+        text += tr("\n- 叫醒檢查的摘要裡，私訊只有每則的開頭。需要全文才用 `room_dm_read` 讀；內容只用來判斷，不貼進房間、不轉給別人。")
     if held:
         text += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
                  tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) + tr("。"))
@@ -1888,6 +1891,8 @@ def main(argv=None):
     s = sub.add_parser("dm", help=tr("主動私訊{0}（房間的{1}、全域角色才能用）：寫進你和他的對話框，會推播給他", USER_NAME, owner_label()))
     s.add_argument("text", nargs="?", default="", help=tr("- 是從 stdin 讀"))
     s.add_argument("--file", action="append", metavar="PATH", help=tr("附檔案（可以重複）"))
+    s = sub.add_parser("dm-read", help=tr("讀{0}跟某個成員的私訊全文（只有{0}自己的常駐能用）；預設最新的 --limit 則", USER_NAME))
+    s.add_argument("target"); s.add_argument("--since", type=int, default=0); s.add_argument("--before", type=int); s.add_argument("--limit", type=int, default=50)
     s = sub.add_parser("handoff", help=tr("傳一段文字到{0}開著的房間頁面（手機、電腦），按一下就複製；只放在核心的記憶體，"
                                           "複製一次或 10 分鐘後消失（使用者、全域角色）", USER_NAME))
     s.add_argument("text", nargs="?", default="-", help=tr("- 是從 stdin 讀"))
@@ -2145,6 +2150,12 @@ def main(argv=None):
         room = call("POST", "/api/dm", actor, session=actor)["room_id"]
         files = [upload_file(room, actor, path) for path in a.file or []]
         return show(call("POST", f"/api/rooms/{room}/post", actor, text=a.text, files=files or None))
+    if a.cmd == "dm-read":
+        target = agent_of(a.target)
+        for e in call("GET", "/api/dm/read", actor, session=target, since=a.since, limit=a.limit, **({"before": a.before} if a.before else {})):
+            print(f"#{e['seq']} {local_time(e['at'], '%Y-%m-%d %H:%M:%S %Z')} {e['from_name']}" + tr("：{0}", e.get("text") or e.get("detail") or "")
+                  + "".join(tr("\n〔附件〕{0}：{1}", f.get("name"), file_path(f["rel"])) for f in e.get("files") or []))
+        return
     if a.cmd == "handoff":
         got = call("POST", "/api/handoff", actor, text=a.text, secret=a.secret)
         where = tr("用鑰匙登入的房間頁面（手機、遠端入口）") if got["secret"] else tr("開著的房間頁面")

@@ -49,7 +49,7 @@ SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 #    （text=1 和 fcm 登記的 text 不升版：舊核心不認得就照舊不帶內容，App 不必擋。）
 API_HEADER, API = "X-Rooms-Api", 2
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard", "/api/notice")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard", "/api/notice", "/api/wake_check")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
@@ -530,6 +530,14 @@ def make_handler(core, remote=False):
                 if method == "POST":
                     return core.set_context_settings(actor, a.get("settings"))
                 return core.context_settings()
+            if path == "/api/settings/wake-check":
+                if method == "POST":
+                    return core.set_wake_settings(actor, a.get("settings"))
+                return core.wake_settings()
+            if path == "/api/settings/resident-vendor" and method == "POST":
+                return core.set_resident_vendor(actor, str(a.get("session") or ""), a.get("vendor"))
+            if path == "/api/wake_check":            # 轉送程式：到時間了嗎（GET），送本機看到的狀態來檢查（POST）
+                return core.wake_check(a.get("facts") or {}) if method == "POST" else core.wake_due()
             if path == "/api/settings/member-layout":
                 if method == "POST":
                     return core.set_member_layout(actor, a.get("layout"))
@@ -651,6 +659,9 @@ def make_handler(core, remote=False):
                 return core.dm_viewing(actor, a["session"], str(a.get("client", ""))[:64],
                                        a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0),
                                        n=int(a.get("n") or 0), sent_from=self._sent_from())
+            if method == "GET" and path == "/api/dm/read":
+                return core.dm_read(actor, a.get("session", ""), int(a.get("since") or 0), int(a.get("limit") or 50),
+                                    int(a["before"]) if a.get("before") else None)
             if method == "POST" and path == "/api/dm/answer":
                 return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
                                       float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"))
@@ -822,6 +833,7 @@ def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
     remote_port = 0 if auto else int(remote_port or 0)
     core = Core(data_dir)
     judge.on_key_refused = core.judge_key_refused
+    core.start_wake_checks()
     if (core.data / "friends" / "config.json").is_file():
         try:
             from rooms.friends.service import start

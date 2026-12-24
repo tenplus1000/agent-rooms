@@ -510,6 +510,19 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual(self.http("GET", "/api/overview", key="wrong-key")[0], 401)
         self.assertEqual(self.http("GET", "/api/overview", key=self.res_key)[0], 200)
 
+    def test_the_users_own_resident_reads_private_messages_with_its_key(self):
+        dm = self.core.open_dm(USER, "s-boss")["room_id"]
+        self.core.post(USER, dm, "只跟你說")
+        read = lambda key, **more: self.http("GET", "/api/dm/read", key=key, session="s-boss", **more)
+        status, got = read(self.res_key)
+        self.assertEqual((status, got["result"][-1]["text"]), (200, "只跟你說"))
+        boss = self.core.issue_key(USER, "s-boss")["key"]
+        self.assertEqual([read(None)[0], read("wrong-key")[0], read(boss)[0], read(boss, **{"as": "s-res"})[0]], [401, 401, 403, 403])
+        self.assertEqual(self.http("GET", f"/api/rooms/{dm}/history", key=self.res_key)[0], 403, "只開這一個入口")
+        self.assertEqual(self.http("GET", "/api/wake_check", key=self.res_key)[0], 403)
+        self.core.set_resident_vendor(USER, "s-res", True)
+        self.assertEqual(read(self.res_key)[0], 403, "改成廠商就讀不到")
+
     def test_identity_comes_from_the_key_not_as(self):
         status, got = self.http("POST", f"/api/rooms/{self.room}/post", key=self.res_key, text="大家好", **{"as": USER})
         self.assertEqual(status, 200)

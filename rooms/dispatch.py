@@ -1415,7 +1415,7 @@ def calls_for(session, events, now=None):
         except (KeyError, ValueError):
             continue
         fresh_for = SELF_RETRY * (SELF_TRIES + 1) if e.get("self_call") else REOPEN_FRESH   # @自己 會重試，放寬
-        if e.get("type") in ("post", "task") and session in (e.get("wake") or ()) and now - at < fresh_for:
+        if (e.get("type") in ("post", "task") or e.get("wake_check")) and session in (e.get("wake") or ()) and now - at < fresh_for:
             fresh.append(e)
     return fresh
 
@@ -1974,11 +1974,11 @@ class HeadlessClaudeWorker(Worker):
         return False
 
     def awaits_reply(self, event):
-        """這則叫醒他，而且發的人在等他回話。叫醒不等於在問他，這三種叫醒了也沒有人在等：
-        判官順帶讓他知道的（fyi）、房間代貼的（stand_in，是在回答他）、房間通知他有人送不到的（delivery）。
+        """這則叫醒他，而且發的人在等他回話。叫醒不等於在問他，這幾種叫醒了也沒有人在等：
+        判官順帶讓他知道的（fyi）、房間代貼的（stand_in，是在回答他）、房間通知他有人送不到的（delivery）、叫醒檢查（wake_check）。
         代貼和「沒回話」的通知只看這裡：算錯會叫醒沒在等的人，他也沒話要說，又被代貼回來，兩邊一直互相叫醒。"""
         return (self.session in (event.get("wake") or ()) and self.session not in (event.get("fyi") or ())
-                and not event.get("stand_in") and event.get("type") != "delivery")
+                and not event.get("stand_in") and event.get("type") != "delivery" and not event.get("wake_check"))
 
     def asked_in(self, room_id, events):
         """這一批是哪幾間有人在等他回話：{房號: 那間的事件}。主持人在別間時，叫他的那間跟他人在的那間（room_id）不是同一間。"""
@@ -2329,6 +2329,180 @@ def worktree_loop():
         time.sleep(60)
 
 
+WAKE_EVERY = 30      # 幾秒問一次核心：常駐的叫醒檢查到時間了沒
+
+
+_park_log = {"path": "", "pos": 0, "why": {}}
+
+
+def park_reasons():
+    """acc 的擱置理由只寫在它的 events.jsonl（十幾 MB、可能在 Windows 那邊的磁碟）：接著上次讀到的地方讀。{(session, oid): 理由}。"""
+    path = os.path.join(os.path.dirname(os.path.dirname(ACC_SESSIONS)), "events.jsonl")
+    try:
+        if _park_log["path"] != path or os.path.getsize(path) < _park_log["pos"]:
+            _park_log.update(path=path, pos=0, why={})
+        with open(path, "rb", buffering=4 << 20) as fh:      # Windows 磁碟每讀一次都很慢：一次讀一大塊
+            fh.seek(_park_log["pos"])
+            for line in fh:
+                if not line.endswith(b"\n"):
+                    break                          # 還沒寫完的那行下次再讀
+                _park_log["pos"] += len(line)
+                if b"objective.parked" not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    if row["type"] == "objective.parked":
+                        _park_log["why"][(row["session_id"], row["oid"])] = str(row.get("reason") or "")
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return _park_log["why"]
+
+
+def acc_goals(session):
+    """acc 裡這個對話進行中的 Objective（{id, text, since}，沒有是 None）和擱置的（[{id, label, text, since}]）。這台沒裝 acc 就都沒有。"""
+    from rooms.cli import eval_list
+
+    def when(text):
+        try:
+            return datetime.datetime.fromisoformat(text).timestamp()
+        except (TypeError, ValueError):
+            return 0
+    try:
+        with open(os.path.join(ACC_SESSIONS, session + ".json"), encoding="utf-8") as fh:
+            info = json.load(fh)
+        text = str(info.get("objective") or "").strip() if info.get("status") == "active" else ""
+        parked = [{"id": str(p.get("oid") or ""), "label": f"P{n}", "text": str(p["objective"]).strip(), "since": when(p.get("parked_at"))}
+                  for n, p in enumerate(eval_list(info.get("parked")), 1) if p.get("objective")]
+    except (OSError, ValueError, SyntaxError, AttributeError, TypeError):
+        return None, []
+    return {"id": str(info.get("oid") or ""), "text": text, "since": when(info.get("started"))} if text else None, parked
+
+
+def last_output(session, before=None):
+    """這個對話的紀錄檔最後一筆往來（回應、工具、收到的訊息）的時間；找不到回 0。
+    不看檔案的修改時間：帳號紀錄清理會改寫閒置的檔，看起來像剛有輸出。before：只看這個時間以前的。"""
+    from rooms import doing
+    found = doing.record_of(session)
+    if not found:
+        return 0
+    kinds = ("assistant", "user") if found[1] == "claude" else ("response_item", "event_msg")
+    try:
+        for line in doing.lines_back(found[0]):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            at = doing.epoch(row.get("timestamp")) if isinstance(row, dict) and row.get("type") in kinds else None
+            if at and (before is None or at < before):
+                return at
+    except OSError:
+        pass
+    return 0
+
+
+def last_typed(session):
+    """使用者最後一次直接在這個對話的視窗打字的時間；找不到回 0。房間送進去的、別的對話轉來的、工具結果都不算。"""
+    from rooms import doing
+    from rooms.core import Core
+    found = doing.record_of(session)
+    if not found:
+        return 0
+    try:
+        for line in doing.lines_back(found[0], 2 * 1024 * 1024):
+            if b'"user' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if found[1] == "claude":
+                if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or row.get("isCompactSummary"):
+                    continue
+                text = (row.get("message") or {}).get("content")
+                if isinstance(text, list):
+                    text = "\n".join(str(b.get("text") or "") for b in text if isinstance(b, dict) and b.get("type") == "text")
+            else:
+                p = row.get("payload") or {}
+                text = p.get("message") if p.get("type") == "user_message" else ""
+            # 角括號開頭的是程式寫的（背景工作通知、指令輸出……），不是他打的字
+            if isinstance(text, str) and text.strip() and not text.lstrip().startswith("<") and not Core._relayed(text):
+                return doing.epoch(row.get("timestamp")) or 0
+    except OSError:
+        pass
+    return 0
+
+
+def quota_wait(session, kind, home_quota):
+    """這個對話在等額度重置就回重置時間（不知道確切時間就回一小時後），沒在等回 0。home_quota：同一輪裡各 Codex 帳號查過的結果。"""
+    now = time.time()
+    if kind == "claude":
+        stuck = quota_stuck(session)
+        until = max(stuck[1] if stuck else 0, quota_until((claude_member(session) or {}).get("account", "")) or 0)
+        return until if until > now else 0
+    home = codex_member(session).get("home") or _seen_home(session)
+    if not home:
+        return 0
+    if home not in home_quota:
+        home_quota[home] = _has_quota(home)
+    return 0 if home_quota[home] else now + 3600
+
+
+def wake_facts(sessions, look, agents, teams=None, passive=None):
+    """核心的叫醒檢查要、只有這台看得到的：{session: {running, last, typed, quota, objective, parked}}，只被順帶通知的另帶 active（那之前的最後動靜）。這台沒有紀錄檔的對話不列（在別台）。
+    先一起讀完 acc（很小，但可能在 Windows 那邊的磁碟，一個一個讀很慢），有 Objective 的和 look 裡的才去翻紀錄檔。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from rooms import doing
+    with ThreadPoolExecutor(8) as pool:
+        read = dict(zip(sessions, pool.map(acc_goals, sessions)))
+    goals = {s: goal for s, (goal, _) in read.items()}
+    why = park_reasons() if any(parked for _, parked in read.values()) else {}
+    look = set(look).union(*(team for sid, team in (teams or {}).items() if goals.get(sid)))      # 負責人的 Objective 也要看他派出去的人
+    kinds, facts, home_quota, background = {a["session"]: a.get("kind") for a in agents}, {}, {}, running_sessions()
+    for session in sessions:
+        goal = goals[session]
+        parked = [dict(p, reason=why.get((session, p["id"]), "")) for p in read[session][1]]
+        if parked:                          # 擱置本身就是沒人在做，不用翻紀錄檔
+            facts[session] = {"parked": parked}
+        if not goal and session not in look:
+            continue
+        try:
+            last = last_output(session)
+            running = session in background or bool(last) and doing.busy(session)["running"]
+            if not (last or running or goal):
+                continue
+            facts[session] = {"running": running, "last": last, "objective": goal, "typed": last_typed(session), "parked": parked,
+                              "quota": 0 if running else quota_wait(session, kinds.get(session), home_quota)}
+            since = (passive or {}).get(session)
+            if since and facts[session]["typed"] < since:
+                facts[session]["active"] = last_output(session, since)
+        except Exception as error:          # 一個對話的紀錄壞了，不能讓整次檢查停擺
+            log(session, tr("叫醒檢查看不到它的狀態"), error)
+    return facts
+
+
+def wake_scan():
+    due = call("GET", "/api/wake_check")
+    if not due["due"]:
+        return []
+    done = call("POST", "/api/wake_check", facts=wake_facts(due["sessions"], due["look"], call("GET", "/api/overview")["agents"], due["teams"], due["passive"]))
+    for row in done:
+        log(row["session"], tr("叫醒檢查"), row["result"], row["why"])
+    return done
+
+
+def wake_loop():
+    while True:
+        time.sleep(WAKE_EVERY)
+        try:
+            wake_scan()
+        except Exception as error:
+            log(tr("叫醒檢查出錯"), error)
+
+
 SPAWN_EVERY = 5      # 幾秒看一次有沒有准了、等代開的開成員申請
 
 
@@ -2624,6 +2798,7 @@ def main():
     threading.Thread(target=context_loop, daemon=True).start()
     threading.Thread(target=spawn_loop, daemon=True).start()
     threading.Thread(target=worktree_loop, daemon=True).start()
+    threading.Thread(target=wake_loop, daemon=True).start()
     from rooms import fire, slack
     slack_members = slack.members()
     fire_members = fire.members()

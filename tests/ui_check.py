@@ -4735,6 +4735,45 @@ def _():
         check_blank_tap(mobile)
 
 
+@section("叫醒檢查設定", 16)
+def _():
+    call("POST", "/api/desk", session="m"); sync()
+    box = ".mobilePanel [data-wake]"
+    for mobile in (False, True):
+        device(mobile)
+        name, press = ("手機", tap) if mobile else ("電腦", lambda sel: (click(*center(sel)), settle()))
+        press("#mobileSettings" if mobile else "#deskSettings")
+        until(f"document.querySelector('{box} [data-wakesave]')")
+        see = lambda: (js(f"document.querySelector('{box} [data-wakesave]').scrollIntoView({{block: 'end'}})"), settle())
+        see()
+        check(name + "：設定有叫醒檢查，五項和次數都在", js(f"document.querySelectorAll('{box} [data-wakeset]').length") == 4
+              and visible(f"{box} [data-wakestalled=on]") and "24" in js(f"document.querySelector('{box} [data-wakeday]').textContent"))
+        check(name + "：沒填過就空著，寫預設 20、停擺檢查是開的", js(f"(() => {{ const n = document.querySelector('{box} [data-wakeset=every]'); return n.value === '' && n.placeholder.includes('20'); }})()")
+              and js(f"document.querySelector('{box} [data-wakestalled=on]').getAttribute('aria-pressed')") == "true")
+        check(name + "：每一欄都在畫面寬度內", js(f"[...document.querySelectorAll('{box} input, {box} button')].every(n => {{ const r = n.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }})"))
+        shot(name + "叫醒檢查設定")
+        js(f"document.querySelector('{box} [data-wakeset=every]').value = '3'"); press(f"{box} [data-wakesave]")
+        until(f"document.querySelector('{box} [data-wakemsg]').textContent.startsWith('沒存成')")
+        check(name + "：填太小的數字會說沒存成，核心沒改", call("GET", "/api/settings/wake-check")["stored"] == {})
+        js(f"document.querySelector('{box} [data-wakeset=every]').value = '45'"); press(f"{box} [data-wakestalled=off]")
+        check(name + "：關掉停擺檢查，那三欄收起來", not visible(f"{box} [data-wakeset=quiet]") and visible(f"{box} [data-wakeset=every]"))
+        see(); press(f"{box} [data-wakesave]")
+        until(f"document.querySelector('{box} [data-wakemsg]')?.textContent === '已儲存'")
+        check(name + "：儲存後核心有這份設定", call("GET", "/api/settings/wake-check")["stored"] == {"every": 45, "stalled": False})
+        check(name + "：儲存後畫面照存的顯示", js(f"document.querySelector('{box} [data-wakeset=every]').value") == "45")
+        who = f"{box} [data-wakeresident]"
+        js(f"document.querySelector('{who}').scrollIntoView({{block: 'end'}})"); settle()
+        shot(name + "常駐是誰的"); press(f"{who} button:last-of-type")
+        until(f"document.querySelector('{who} button:last-of-type').getAttribute('aria-pressed') === 'true'")
+        check(name + "：常駐可以改成廠商的，核心記得", [r["set"] for r in call("GET", "/api/settings/wake-check")["residents"]] == [True])
+        call("POST", "/api/settings/resident-vendor", session=js(f"document.querySelector('{who}').dataset.wakeresident"), vendor=None)
+        call("POST", "/api/settings/wake-check", settings=None)
+        if mobile:
+            back()
+        else:
+            click(*center(".mobilePanel h3 button")); settle()
+
+
 @section("電腦設定與返回", 10)
 def _():
     call("POST", "/api/desk", session="m"); sync()

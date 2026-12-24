@@ -1736,6 +1736,7 @@ function mobileHelp() {
     ["settings", "設定", [
       "「語言 Language」切換中文、English，所有裝置一起換。",
       "「成員上下文」設定怎麼算、用到幾 % 提醒換人。",
+      "「常駐的叫醒檢查」設定常駐多久看一次各房有沒有新動靜或停擺的事。",
       "「長按職位鈕拿起時震動」預設關，只存在這支手機，iPhone 不支援。",
       "「地圖房名固定大小」預設關，房名跟著地圖縮放；開了之後，地圖縮小房名也看得清楚。",
       "要更新畫面：在頁面最上面往下拉，或按「設定」裡的「重新載入」。出現「有新版本」就點它。",
@@ -6229,6 +6230,7 @@ function openSettings() {
   clipboardSettings(box);
   languageSettings(box);
   contextSettings(box);
+  wakeSettings(box);
   const layoutNote = el("small", { text: layoutHelp });
   const layouts = [["compact", "集中"], ["spread", "分散"]].map(([key, text]) =>
     el("button", { text, "data-member-layout": key, on: { click: () => setMemberLayout(key, layoutNote) } }));
@@ -6358,6 +6360,48 @@ function contextSettings(box) {
     el("div", { class: "line" },
       el("span", {}, document.createTextNode("用到幾 % 提醒負責人換人"), el("small", { text: "留空＝預設 70（或轉送程式環境變數）" })), warn),
     el("div", { class: "line" }, el("span", {}, msg), save));
+}
+// 常駐的叫醒檢查：存在核心，每套核心各自一份
+function wakeSettings(box) {
+  const place = el("div", { "data-wake": 1 });
+  box.append(place);
+  api("GET", "/api/settings/wake-check").then(draw).catch(() => {});      // 舊版核心沒有這個設定：不顯示
+  function draw(got, note = "") {
+    const { stored, defaults, day, residents = [] } = got;
+    let stalled = stored.stalled ?? defaults.stalled;
+    const num = (key, title, help, min, max) => {
+      const input = el("input", { type: "number", inputmode: "numeric", min, max, "data-wakeset": key,
+        placeholder: "預設 {0}".replace("{0}", defaults[key]), value: stored[key] ?? "" });
+      return { key, input, line: el("div", { class: "line" }, el("span", {}, document.createTextNode(title), el("small", { text: help })), input) };
+    };
+    const every = num("every", "幾分鐘檢查一次", "有新動靜或停擺的事才叫醒常駐，檢查本身不叫模型。填 0 關掉。廠商平台上的常駐預設 60", "0", "1440");
+    const rest = [num("quiet", "停幾分鐘算沒人在做", "看負責的對話最後一次有動靜到現在多久", "5", "1440"),
+      num("silent", "在跑但幾分鐘沒輸出也算停擺", "程序還在，但一直沒有任何輸出", "5", "1440"),
+      num("again", "同一件事幾小時內不再叫", "叫過一次之後，那件事沒有變化就先不提；之後間隔逐次加倍，最多 48 小時", "1", "168")];
+    const sync = () => { onoff.forEach((b, i) => b.setAttribute("aria-pressed", String(stalled === !!i))); rest.forEach(r => { r.line.style.display = stalled ? "" : "none"; }); };
+    const onoff = ["關", "開"].map((text, i) => el("button", { text, "data-wakestalled": i ? "on" : "off", on: { click: () => { stalled = !!i; sync(); } } }));
+    const msg = el("small", { "data-wakemsg": 1, text: note });
+    const save = el("button", { text: "儲存", "data-wakesave": 1, on: { click: async () => {
+      const settings = { stalled: stalled === true ? null : false };
+      for (const { key, input } of [every, ...rest]) settings[key] = input.value === "" ? null : Number(input.value);
+      try { draw(await api("POST", "/api/settings/wake-check", { settings }), "已儲存"); }
+      catch (err) { msg.textContent = "沒存成：" + err.message; }
+    } } });
+    place.replaceChildren(el("h4", { text: "常駐的叫醒檢查", style: "margin:14px 0 4px" }),
+      el("small", { "data-wakeday": 1, text: "過去 24 小時檢查 {0} 次，叫醒 {1} 次".replace("{0}", day.checks).replace("{1}", day.woke) }),
+      every.line,
+      el("div", { class: "line" }, el("span", {}, document.createTextNode("看有沒有停擺的事"),
+        el("small", { text: "還沒做完、現在沒人在做的事：進行中和擱置的 Objective、看板上沒結案的卡、打了「同意」的列" })), ...onoff),
+      ...rest.map(r => r.line), el("div", { class: "line" }, el("span", {}, msg), save),
+      ...residents.map(r => el("div", { class: "line", "data-wakeresident": r.session },
+        el("span", {}, document.createTextNode("{0} 是誰的".replace("{0}", r.name)),
+          el("small", { text: "廠商平台上的看不到私訊內容，只看得到誰、幾則。自動：用 Slack 或網址叫醒的算廠商；現在當成{0}".replace("{0}", r.vendor ? "廠商的" : "你自己的") })),
+        ...[["自動", null], ["自己的", false], ["廠商", true]].map(([text, vendor]) => el("button", { text, "aria-pressed": String((r.set ?? null) === vendor), on: { click: async () => {
+          try { draw(await api("POST", "/api/settings/resident-vendor", { session: r.session, vendor })); }
+          catch (err) { msg.textContent = "沒存成：" + err.message; }
+        } } })))));
+    sync();
+  }
 }
 function drawTools() {
   if (mobileLayout() && (!document.body.classList.contains("showTools") || S.dragging)) return;
