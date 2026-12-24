@@ -1,1 +1,1 @@
-"""Opt-in local friends test harness. No listeners are installed by rooms.server."""
+"""Optional owner-only mailbox. No test adapters or listeners on import."""

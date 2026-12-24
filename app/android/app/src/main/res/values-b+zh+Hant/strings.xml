@@ -73,4 +73,6 @@
     <string name="too_long">太長了：一次最多 64 KB，長的請用附檔。</string>
     <string name="not_connected">請先打開 App 連上核心。</string>
     <string name="not_sent">沒有傳到電腦。檢查連線，以及電腦上的房間工具和本機小幫手有沒有在執行。</string>
+    <string name="friend_choose">選擇接收朋友邀請的核心</string>
+    <string name="friend_connect">請先在 App 連上一套核心，再開啟邀請。</string>
 </resources>

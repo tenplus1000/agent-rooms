@@ -746,6 +746,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
     justify-content: center; font-size: clamp(12px, 3.2vw, 15px); white-space: nowrap; overflow: hidden; }
   #top #help { display: none; }
   #mobileMenu { grid-area: 1 / 1; }
+  #mobileMenu.unread::after { content:""; margin-left:3px; width:6px; height:6px; border-radius:50%; background:var(--bad); }
   #fit { grid-area: 1 / 2; }
   #hiddenRooms { grid-area: 1 / 3; }
   #outfix .tchip { grid-area: 1 / 4; border-radius: 6px; }
@@ -3183,6 +3184,7 @@ function closeWin(roomId) {
 const ICONS = {
   find: [["circle", { cx: 10.5, cy: 10.5, r: 6 }], ["path", { d: "M15 15l5 5" }]],
   board: [["rect", { x: 3, y: 4, width: 18, height: 12, rx: 1.5 }], ["path", { d: "M7 9h7M7 12h4M9 20l2-4M15 20l-2-4" }]],
+  mail: [["path", { d: "M3 5h18v14H3z M3 6l9 7 9-7" }]],
   person: [["circle", { cx: 12, cy: 8, r: 3.6 }], ["path", { d: "M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" }]],
   copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M5.5 15A1.5 1.5 0 0 1 4 13.5v-8A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5" }]],
   folder: [["path", { d: "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" }]],
@@ -5719,6 +5721,10 @@ function drawQuota() {
     box.append(card);
   }
   box.append(calCard());
+  $("mobileMenu").classList.toggle("unread", !!S.ov.friend_unread);
+  if (S.ov.friends) box.append(el("button", { class: "mebtn", id: "friendsCard", on: { click: () => openFriends() } },
+    el("span", { class: "me-l" }, icon("mail"), el("b", { text: "朋友" })),
+    S.ov.friend_unread ? el("span", { class: "me-n", style: "color:var(--accent)", text: `${S.ov.friend_unread} 封未讀` }) : null));
   const app = appCard();
   if (app) box.append(app);
   const pc = pcCard();
@@ -7252,20 +7258,41 @@ const appPages = /*__PAGES__*/[];
 const pageTitle = () => appPages.length === 1 ? appPages[0].name : "獨立頁面";
 const resident = () => globals().find(g => g.kind === "resident");
 let appPage = null;
+const friendsHTML = /*__FRIENDS__*/"";
+let initialInvite = takeInvite();
+function takeInvite() {
+  if (!location.hash.startsWith("#invite=")) return "";
+  const token = location.hash;
+  history.replaceState(history.state, "", location.pathname + location.search);
+  return /^#invite=[A-Za-z0-9_-]{1,4000}={0,2}$/.test(token) ? token : "";
+}
+addEventListener("hashchange", () => {
+  const invitation = takeInvite();
+  if (invitation && S.ov) openFriends(invitation);
+  else if (invitation) initialInvite = invitation;
+});
+async function openFriends(invitation = "") {
+  mobileDrawer(false);
+  if (!S.ov?.friends) return toast("這套核心尚未設定朋友中繼");
+  if (!store.get("key", "") && !await askKey(false)) return;
+  closeLayer("appPage");
+  showAppPage({ invitation });
+}
 function pageUpdate() {
+  if (appPage.mailbox) return;
   // 只傳畫面用得到的狀態，不交出鑰匙、總覽或通用的 HTTP 代理。
   const g = resident();
   appPage.port?.postMessage({ type: "update", resident: g ? { name: g.name, unread: dmUnread(agentBy(g.sid)) } : null });
 }
-function showAppPage() {
-  if (appPage || !appPages.length) return;
+function showAppPage(mailbox = null) {
+  if (appPage || (!mailbox && !appPages.length)) return;
   $("input").blur();
   const back = () => closeLayer("appPage");
   const title = el("b", { text: pageTitle() });
   const panel = el("section", { id: "appPage", class: "layer", role: "dialog", "aria-label": pageTitle() },
     el("header", {}, el("button", { text: "←", "aria-label": "回地圖", on: { click: back } }), title));
   panel.addEventListener("touchmove", moveFlip, { passive: false });
-  const current = appPage = { panel };
+  const current = appPage = { panel, mailbox };
   document.body.append(panel);
   pushLayer(() => {
     current.port?.close(); panel.remove(); appPage = null; dmPresence();
@@ -7278,6 +7305,24 @@ function showAppPage() {
       if (current !== appPage) return;
       const { port1, port2 } = new MessageChannel();
       current.port = port1;
+      if (mailbox) {
+        // Only this built-in iframe receives a mailbox port. No cookie, bearer,
+        // arbitrary endpoint, resident identity or room API is exposed to it.
+        port1.onmessage = async ({ data: { id, action, data } }) => {
+          if (current !== appPage) return;
+          try {
+            let result;
+            if (action === "copy" && typeof data === "string" && data.startsWith("agentrooms://friends/#invite="))
+              result = await copyText(data, true);
+            else if (action === "mail")
+              result = await api(data ? "POST" : "GET", "/api/friends", data || {}, { redirect: "error", cache: "no-store" });
+            else return;
+            if (current === appPage) port1.postMessage({ id, result });
+          } catch (e) { if (current === appPage) port1.postMessage({ id, error: e.message }); }
+        };
+        frame.contentWindow.postMessage({ type: "friends", invitation: mailbox.invitation }, "*", [port2]);
+        return;
+      }
       port1.onmessage = ({ data }) => {
         if (current !== appPage) return;
         if (data?.type === "back") return back();
@@ -7295,7 +7340,10 @@ function showAppPage() {
     frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
     panel.append(frame);
   }
-  if (appPages.length === 1) load(appPages[0]);
+  if (mailbox) {
+    panel.setAttribute("aria-label", "朋友");
+    load({ name: "朋友", icon: "✉", html: friendsHTML });
+  } else if (appPages.length === 1) load(appPages[0]);
   else {
     const list = el("nav");
     for (const item of appPages) list.append(el("button", { text: item.icon + " " + item.name,
@@ -7460,6 +7508,10 @@ if (pwa.secure) {
 }
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
 async function openPushedRoom(roomId) {
+  if (roomId === "friends" || /^friends#invite=[A-Za-z0-9_-]{1,4000}={0,2}$/.test(roomId)) {
+    if (!S.ov) await refresh();
+    return openFriends(roomId.slice(7));
+  }
   closeLayer("appPage");
   if (apk) { closeLayer(apk.settingsLayer); mobileDrawer(false); }
   if (!S.ov || (apk && !roomOf(roomId))) await refresh();
@@ -7469,9 +7521,10 @@ async function openPushedRoom(roomId) {
 }
 function openRoomFromUrl() {
   const q = new URLSearchParams(location.search), room = q.get("room");
-  if (!room) return;
+  if (!room && !initialInvite) return;
   q.delete("room");
   history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash);
+  if (initialInvite) { const saved = initialInvite; initialInvite = ""; return openFriends(saved); }
   return openPushedRoom(room);
 }
 // 這台裝置的訂閱：開了通知的瀏覽器每次打開都跟核心對一次（核心換了金鑰、資料搬家、瀏覽器換了訂閱都會自己補上）
@@ -7672,13 +7725,14 @@ function refresh() {
 async function refreshOverview() {
   try {
     const firstLoad = !S.ov;
+    const unreadBefore = S.ov?.friend_unread, hadFriends = S.ov?.friends;
     const calBefore = JSON.stringify((S.ov && S.ov.calendar) || null);
     const told = Object.entries(dmGone).filter(([, g]) => g.told);
     S.ov = await api("GET", "/api/overview");
     // 核心收到「關了」之後才問的總覽可以信：還說開著，就是別台裝置正開著
     for (const [s, g] of told) if (dmGone[s] === g) { delete dmGone[s]; if (agentBy(s)?.dm?.open) S.dirty = true; }
     checkLanguage();
-    if (JSON.stringify(S.ov.calendar) !== calBefore) drawQuota();
+    if (JSON.stringify(S.ov.calendar) !== calBefore || unreadBefore !== S.ov.friend_unread || hadFriends !== S.ov.friends) drawQuota();
     // 心跳與判官建議會讓總覽改版，但不影響畫布。線上、下線等狀態仍在比對範圍內。
     const key = S.ov === paintedOverview ? paintedKey : JSON.stringify({
       ...S.ov, handoff: 0, agents: agents().map(({ seen, shelve_hint, ...a }) => a)

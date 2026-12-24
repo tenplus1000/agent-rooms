@@ -1,0 +1,21 @@
+# Linux only. Run in a private deployment directory alongside relay.py,
+# owner.key (0600) and state/ (0700). No public ports or Caddy.
+name: rooms-friends-relay
+services:
+  relay:
+    image: python:3.12-slim
+    restart: unless-stopped
+    # relay.py binds 127.0.0.1, reachable by the host's Tailscale Serve.
+    network_mode: host
+    command: ["python", "-IB", "/app/relay.py"]
+    environment:
+      FRIENDS_PORT: "18786"
+      FRIENDS_OWNER_FILE: /run/secrets/owner
+      FRIENDS_DB: /state/relay.db
+    volumes:
+      - ./relay.py:/app/relay.py:ro
+      - ./state:/state
+      - ./owner.key:/run/secrets/owner:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

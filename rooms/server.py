@@ -83,7 +83,11 @@ def web_index(lang):
             print(f"Skipping invalid page: {directory.name}", file=sys.stderr)
     # 即使頁面內有 </script>，也不能結束外層的 script。
     bundle = json.dumps(pages).replace("<", r"\u003c").encode()
-    return i18n.page(INDEX_HTML, lang).replace(b"/*__PAGES__*/[]", bundle, 1)
+    source = Path(__file__).parent / "friends"
+    html = (source / "page.html").read_text(encoding="utf-8").replace(
+        "<!--client-->", (source / "client.html").read_text(encoding="utf-8"))
+    mailbox = json.dumps(html).replace("<", r"\u003c").encode()
+    return i18n.page(INDEX_HTML, lang).replace(b'/*__FRIENDS__*/""', mailbox, 1).replace(b"/*__PAGES__*/[]", bundle, 1)
 
 
 def web_build(lang="zh"):
@@ -138,7 +142,7 @@ def make_handler(core, remote=False):
             if self.close_connection:
                 self.send_header("Connection", "close")
             # 傳到手機的文字連瀏覽器的快取檔都不能留
-            private = self.path.startswith("/api/handoff")
+            private = self.path.startswith(("/api/handoff", "/api/friends"))
             self.send_header("Cache-Control", "no-store" if private else "private, no-cache" if conditional else "no-cache")
             self._core_headers()
             if status != 304:
@@ -334,6 +338,16 @@ def make_handler(core, remote=False):
             url = urlparse(self.path)
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
             try:
+                if url.path == "/api/friends":
+                    if method == "POST":
+                        lengths = self.headers.get_all("Content-Length") or []
+                        if (len(lengths) != 1 or self.headers.get("Transfer-Encoding") or
+                                not re.fullmatch("[0-9]{1,5}", lengths[0]) or not 0 < int(lengths[0]) <= 32768):
+                            self.close_connection = True
+                            raise RoomError("Invalid request size", 413)
+                    if self.headers.get("X-Rooms-Signature") or method not in ("GET", "POST"):
+                        self.close_connection = True
+                        raise RoomError("Owner bearer required", 403)
                 raw = re.fullmatch(r"/api/rooms/([^/]+)/upload_raw", url.path)
                 if method == "POST" and raw:
                     return self._send(200, {"ok": True, "result": self._stream_upload(url.path, raw.group(1), query)})
@@ -348,6 +362,8 @@ def make_handler(core, remote=False):
                     path, kind = core.file_for(actor, unquote(url.path[len("/api/files/"):]))
                     return self._send_file(path, kind)
                 body = self._body() if method in ("POST", "PUT") else {}
+                if not isinstance(body, dict):
+                    raise RoomError("Invalid request")
                 args = {**query, **body}
                 actor = args.get("as", "")
                 if remote and url.path.startswith("/api/"):
@@ -532,8 +548,20 @@ def make_handler(core, remote=False):
                 return core.hosts(actor)
             if method == "GET" and path == "/api/quote":
                 return core.verify_quote(actor, a.get("session", ""), a.get("at", ""), a.get("text", ""))
+            if path == "/api/friends":
+                if core.identity_for_key(self._bearer_token()) != USER:
+                    raise RoomError("Owner bearer required", 403 if self._bearer_token() else 401)
+                if not core.friends:
+                    raise RoomError(tr("這套核心尚未設定朋友中繼"), 404)
+                from rooms.friends.service import request
+                return request(core.friends, method, a)
             if method == "GET" and path == "/api/overview":
-                return core.overview(actor)
+                view = core.overview(actor)
+                if core.friends:
+                    view["friends"] = True
+                    if core.identity_for_key(self._bearer_token()) == USER:
+                        view["friend_unread"] = core.friends.unread
+                return view
             if method == "POST" and path == "/api/register":
                 return core.register(a["session"], a.get("kind", ""), a.get("name", ""), a.get("spawned_by"),
                                      a.get("platform", ""), a.get("auto_name") in (True, "1", "true", 1))
@@ -767,6 +795,12 @@ def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
     remote_port = 0 if auto else int(remote_port or 0)
     core = Core(data_dir)
     judge.on_key_refused = core.judge_key_refused
+    if (core.data / "friends" / "config.json").is_file():
+        try:
+            from rooms.friends.service import start
+            start(core)
+        except Exception:
+            print("Friends disabled: check local configuration, relay binding and libraries", file=sys.stderr, flush=True)
     if auto or remote_port:
         remote = ThreadingHTTPServer((host, remote_port), make_handler(core, remote=True))
         remote.daemon_threads = True

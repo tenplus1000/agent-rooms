@@ -1,4 +1,7 @@
 {
+"{0} 封未讀": "{0} unread",
+"朋友": "Friends",
+"這套核心尚未設定朋友中繼": "No friends relay is configured on this core",
 "開啟獨立頁面": "Open app pages",
 "獨立頁面": "App pages",
 "常駐已更換，請重新開啟。": "The resident has changed. Please reopen the page.",

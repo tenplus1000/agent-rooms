@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -98,6 +99,24 @@ class FakeSocket:
 
 
 class AdapterTests(unittest.TestCase):
+    def test_lost_friend_turn_only_recovers_with_matching_terminal_evidence(self):
+        params = {"threadId": "fake", "turnId": "", "promptHash": hashlib.sha256(b"unique").hexdigest()}
+        turn = {"id": "one", "status": "completed", "items": [
+            {"type": "userMessage", "content": [{"type": "text", "text": "unique"}]}]}
+        daemon = FakeDaemon()
+        call = daemon.call
+        daemon.call = lambda method, p: {"data": [turn]} if method == "thread/turns/list" else call(method, p)
+        with patch.object(bridge, "connect", return_value=daemon):
+            def ended(**overrides):
+                return bridge.execute(dict(method="friend/ended", params=dict(params, **overrides)))
+            self.assertEqual(ended(), {"ended": True})
+            self.assertFalse(ended(promptHash="0"*64)["ended"])
+            self.assertFalse(ended(turnId="another")["ended"])
+            self.assertTrue(ended(turnId="one")["ended"])
+            turn["status"] = "inProgress"
+            self.assertFalse(ended()["ended"])
+            self.assertFalse(ended(turnId="one")["ended"])
+
     def execute(self, daemon, req):
         with patch.object(bridge, 'WS', return_value=daemon):
             return bridge.execute(req)
@@ -109,6 +128,19 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(state['activeTurnId'], 'turn-1')
         self.assertNotIn('thread/resume', [c[0] for c in daemon.calls])
         self.assertTrue(daemon.closed)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux peer credentials")
+    def test_friend_start_rechecks_the_connected_daemon(self):
+        daemon = FakeDaemon()
+        daemon.sock, other = socket.socketpair()
+        self.addCleanup(daemon.sock.close)
+        self.addCleanup(other.close)
+        with self.assertRaisesRegex(bridge.BridgeError, "not ready"):
+            self.execute(daemon, request("turn/start", friendPeer=[os.getpid(), "old"]))
+        self.assertEqual([c[0] for c in daemon.calls], ["initialize", "initialized"])
+        start = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+        self.execute(daemon, request("turn/start", friendPeer=[os.getpid(), start]))
+        self.assertNotIn("friendPeer", daemon.calls[-1][1])
 
     def test_start_inherits_settings(self):
         daemon = FakeDaemon()

@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 
-/** Only our immutable notification intent can change the selected core. The launcher is exported. */
+/** Only an internal notification or an explicit choice in FriendInvite can change the core. The launcher is exported. */
 public final class OpenAlert extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);

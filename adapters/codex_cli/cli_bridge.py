@@ -258,11 +258,41 @@ def start_thread(params):
             'sandbox': got.get('sandbox'), 'approvalPolicy': got.get('approvalPolicy')}
 
 
+def friend_ended(params):
+    """Recover a lost terminal event without exporting any conversation history."""
+    if (set(params) != {"threadId", "turnId", "promptHash"} or not isinstance(params["turnId"], str)
+            or not re.fullmatch("[0-9a-f]{64}", params["promptHash"])):
+        raise BridgeError("Invalid turn lookup")
+    ws = connect()
+    try:
+        thread = params["threadId"]
+        if state(ws, thread)["threadRuntimeStatus"]["type"] != "idle":
+            return {"ended": False}
+        recent = ws.call("thread/turns/list", {"threadId": thread, "limit": 8, "sortDirection": "desc"})
+        for turn in recent["data"]:
+            if not turn.get("id") or turn.get("status") not in ("completed", "interrupted", "failed"):
+                continue
+            if params["turnId"]:
+                if turn["id"] == params["turnId"]:
+                    return {"ended": True}
+                continue
+            # A lost start response has no turn ID. Require the entire unique
+            # input as the first user message. Never infer identity from time.
+            user = next((i for i in turn.get("items", []) if i.get("type") == "userMessage"), {})
+            content = user.get("content", [])
+            if len(content) == 1 and content[0].get("type") == "text":
+                if hashlib.sha256(content[0]["text"].encode()).hexdigest() == params["promptHash"]:
+                    return {"ended": True}
+        return {"ended": False}
+    finally:
+        ws.close()
+
+
 def execute(request):
     if not isinstance(request, dict):
         raise BridgeError('Request must be a JSON object')
     method = request.get('method')
-    if method not in ('thread/state', 'turn/start', 'turn/steer', 'thread/start', 'model/list'):
+    if method not in ('friend/ended', 'thread/state', 'turn/start', 'turn/steer', 'thread/start', 'model/list'):
         raise BridgeError('Unsupported bridge method')
     params = request.get('params', {})
     if not isinstance(params, dict):
@@ -278,11 +308,13 @@ def execute(request):
     thread_id = params.get('threadId')
     if not isinstance(thread_id, str) or not thread_id.strip():
         raise BridgeError('threadId required')
+    if method == 'friend/ended':
+        return friend_ended(params)
     allowed = {'threadId'}
     if method != 'thread/state':
         allowed |= {'input', 'clientUserMessageId'}
     if method == 'turn/start':
-        allowed |= {'sandbox', 'model', 'effort'}       # 房間開的成員：每一輪照開成員時指定的模型與推理強度
+        allowed |= {'sandbox', 'model', 'effort', 'friendPeer'}       # 房間開的成員：每一輪照開成員時指定的模型與推理強度
     for key in ('model', 'effort'):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()):
             raise BridgeError(f'{key} must be a non-empty string')
@@ -304,6 +336,13 @@ def execute(request):
         inputs = [{'type': 'text', 'text': i['text'], 'text_elements': []} for i in inputs]
     ws = connect()
     try:
+        if 'friendPeer' in params:
+            # Check this exact connection before sending any external text. The
+            # daemon can restart between the idle probe and turn/start.
+            pid, _, _ = struct.unpack("3i", ws.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            if params["friendPeer"] != [pid, start]:
+                raise BridgeError("Thread is not ready; no message sent.")
         current = state(ws, thread_id)
         if method == 'thread/state':
             return current

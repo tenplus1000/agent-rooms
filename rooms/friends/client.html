@@ -1,0 +1,25 @@
+<script>
+// Only the parent knows the owner's bearer. The mailbox has no general HTTP port.
+addEventListener('message',e=>{
+ if(e.source!==parent||!e.ports[0]||e.data?.type!=='friends')return
+ const port=e.ports[0],waiting=new Map()
+ let next=0
+ function request(action,data){
+  const id=++next
+  return new Promise((resolve,reject)=>{
+   waiting.set(id,{resolve,reject})
+   port.postMessage({id,action,data})
+  })
+ }
+ port.onmessage=({data})=>{
+  const job=waiting.get(data.id)
+  if(!job)return
+  waiting.delete(data.id)
+  if(data.error)job.reject(Error(data.error));else job.resolve(data.result)
+ }
+ call=data=>request('mail',data)
+ copy=text=>request('copy',text)
+ invited=e.data.invitation||''
+ refresh()
+},{once:true})
+</script>

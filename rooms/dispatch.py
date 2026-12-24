@@ -699,6 +699,10 @@ class Worker(threading.Thread):
         self.user_seen = max(self.user_seen, seen)
 
     def deliver(self, room_id, events):
+        from rooms.friends import turn as friend_turn
+        if friend_turn.guarded(self.session):
+            self.hold(1)
+            return
         where = locate(self.session)
         if where is None:
             self.fail("not_found", tr("找不到這個 Codex 對話的紀錄（不是 Codex，或還沒開始過）"), events)
@@ -786,6 +790,9 @@ class Worker(threading.Thread):
         if kind == "cli" and method == "turn/start":
             chosen = codex_member(self.session)       # 開成員時指定的模型／推理強度，每一輪都帶上
             params.update({k: v for k, v in chosen.items() if v and k in ("model", "effort")})
+        if friend_turn.guarded(self.session):
+            self.hold(1)
+            return
         result, error = adapter(kind, sock, {"method": method, "params": params})
         if error and "No message sent" in error:
             log(self.session, tr("狀態剛好變了，重試"), error)
@@ -1465,6 +1472,10 @@ class ClaudeWorker(Worker):
                 got = call("GET", "/api/listen", session=self.session, wait=30, triggers_only=1,
                            consume=0, heartbeat=0)
                 if not got["events"] or self.stop:
+                    continue
+                from rooms.friends import turn as friend_turn
+                if friend_turn.guarded(self.session):
+                    self.hold(1)
                     continue
                 seq, at = reopened(self.session)
                 if at > opened:                     # 使用者按「對話」剛開過視窗：等它起來，不再開一個
@@ -2592,6 +2603,9 @@ def main():
     i18n.follow(BASE)
     workers = {}
     start_local_helper()
+    if directory := os.environ.get("ROOMS_FRIENDS_DIR"):
+        from rooms.friends import presence
+        threading.Thread(target=presence.loop, args=(directory, sys.modules[__name__]), daemon=True).start()
     threading.Thread(target=window_loop, daemon=True).start()
     threading.Thread(target=records_loop, daemon=True).start()
     threading.Thread(target=hint_loop, daemon=True).start()

@@ -19,6 +19,20 @@
         <service android:name=".NotificationService" android:exported="false"
             android:foregroundServiceType="remoteMessaging"/>
 
+        <activity android:name=".FriendInvite" android:exported="true" android:excludeFromRecents="true"
+            android:label="@string/friend_choose" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="agentrooms" android:host="friends" android:path="/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".OpenAlert" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <activity android:name=".ConnectActivity" android:exported="false"

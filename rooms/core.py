@@ -147,6 +147,7 @@ class Core:
         self._dm_relays = None  # {session: "slack"／"fire"}：本機轉送程式替誰收訊息、叫醒誰（見 set_windows）；None 是還沒回報過
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
         self._downloads = {}    # 附件的下載票，同樣只在記憶體（見 download_ticket）
+        self.friends = None
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
         from rooms import fcm, handoff, notifications
         self.notifications = notifications.Notifications(self.data / "notifications.log")
@@ -2156,6 +2157,9 @@ class Core:
         if actor == USER and via == "page":
             self.user_here(room["dm"])            # 等於在它的視窗裡講話：它那間房的暫停解除、次數歸零
         self._commit()
+        if actor == USER and via == "page" and self.friends:
+            from rooms.friends import turn
+            turn.owner_message(self.data / "friends" / "turns", room["dm"])
         if actor != USER:
             if push:                               # 一次貼好幾則時只通知一次
                 self._push_user("dm", room["room_id"], actor, push if isinstance(push, str) else text)
@@ -2373,6 +2377,17 @@ class Core:
             pusher.notify(USER, message, topic=f"{room_id}{kind}")
         if self._fcm:
             self._fcm.notify(message, self.state.get("keys", {}))
+
+    def friend_notification(self):
+        # No excerpt, peer identity or invitation in any notification channel.
+        with self.cond:
+            message = dict(kind="friends", room="friends", title=tr("朋友"), body=tr("有新的朋友來信"),
+                           tag="friends", url="./?room=friends")
+            self.notifications.publish(message)
+            if pusher := self._pusher():
+                pusher.notify(USER, message, topic="friends")
+            if self._fcm:
+                self._fcm.notify(message, self.state.get("keys", {}))
 
     def _push_post(self, room_id, actor, mentions, held, just_paused, only_self=False, text=""):
         """使用者自己講的不推；@使用者和對話框回話同一則只推一次（@ 優先）。"""

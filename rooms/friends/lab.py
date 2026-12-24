@@ -16,6 +16,14 @@ from . import relay
 from .inbox import Assistant, Inbox
 
 
+def lab_page():
+    html = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
+    parts = Path(__file__).with_name("lab.html").read_text(encoding="utf-8").split("<!--split-->")
+    for label, part in zip(("login", "controls", "client"), parts, strict=True):
+        html = html.replace("<!--" + label + "-->", part)
+    return html.encode()
+
+
 def handler(box):
     # Reuse the normal remote-entry authentication, never the local self-reported identity.
     class Lab(make_handler(box.core, remote=True)):
@@ -23,7 +31,7 @@ def handler(box):
             if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
                 return self.send_error(403)
             if method == "GET" and self.path == "/friends":
-                return self._send(200, Path(__file__).with_name("page.html").read_bytes(), "text/html; charset=utf-8")
+                return self._send(200, lab_page(), "text/html; charset=utf-8")
             if self.path != "/api/friends" or method not in ("GET", "POST"):
                 return self.send_error(404)
             if method == "POST":

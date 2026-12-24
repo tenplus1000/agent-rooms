@@ -6,4 +6,49 @@ HERE=$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys;prin
 if [ -f "$HERE/../local.env" ]; then
     set -a; . "$HERE/../local.env"; set +a
 fi
-PYTHONPATH="$HERE/.." exec python3 -P -m rooms.cli "$@"
+export PYTHONPATH="$HERE/.."
+if [ "$1" = hook ] && [ -n "$ROOMS_FRIENDS_DIR" ]; then
+    # Keep stdin available for an independent check if Python fails to start or dies.
+    deny_friend_tool() {
+        echo "Friend turn guard: hook failed" >&2
+        # Claude treats exit 2 as a block. Codex needs an explicit decision.
+        if [ -z "$CODEX_HOME" ] && [ -n "$CLAUDE_CODE_ENTRYPOINT" ]; then exit 2; fi
+        echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Cannot verify friend turn permissions"}}'
+        exit 0
+    }
+    payload=$(cat) || deny_friend_tool
+    case "$payload" in
+        *'"PreToolUse"'*)
+            # A dying Python may leave partial JSON. Never concatenate it with
+            # the fallback denial. Recheck a silent exit independently as well.
+            result=$(printf '%s' "$payload" | python3 -P -m rooms.cli "$@")
+            status=$?
+            if [ "$status" = 0 ] && [ -n "$result" ]; then
+                printf '%s\n' "$result"
+                exit 0
+            fi
+            ;;
+        *)
+            printf '%s' "$payload" | python3 -P -m rooms.cli "$@"
+            exit $?
+            ;;
+    esac
+    # Only a definite ENOENT in a readable guard directory allows an unguarded call.
+    if printf '%s' "$payload" | /usr/bin/perl -MJSON::PP -MErrno=ENOENT -e '
+        my $data = decode_json(do {local $/; <STDIN>});
+        exit 3 unless ($data->{hook_event_name} // "") eq "PreToolUse";
+        my $sid = $data->{session_id};
+        exit 1 unless defined $sid && $sid =~ /\A[a-zA-Z0-9_-]{1,100}\z/;
+        my $root = $ENV{ROOMS_FRIENDS_DIR};
+        exit 1 unless -d $root && -x _;
+        exit 1 if lstat "$root/$sid.guard";
+        exit($! == ENOENT ? 0 : 1);
+    '; then
+        exit 0
+    else
+        # Stop/SessionStart use exit 2 to wake Claude.
+        [ "$?" = 3 ] && exit "$status"
+    fi
+    deny_friend_tool
+fi
+exec python3 -P -m rooms.cli "$@"

@@ -1,4 +1,8 @@
 {
+"朋友": "Friends",
+"有新的朋友來信": "New mail from a friend",
+"朋友來信禁止使用任何工具": "All tools are disabled for a friend message",
+"這套核心尚未設定朋友中繼": "No friends relay is configured on this core",
 "核心未設定 Firebase": "Firebase is not configured on this core",
 "裝置或推播代碼不正確": "Invalid device or push token",
 "主對話的工具被拿掉": "the main conversation lost a tool",

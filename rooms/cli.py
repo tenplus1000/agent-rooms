@@ -20,6 +20,7 @@ import urllib.request
 
 from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
 from rooms import i18n, perms
+from rooms.friends import turn as friend_turn
 from rooms.i18n import tr
 
 SPAWN_WARN = int(os.environ.get("ROOMS_SPAWN_WARN", "2") or 2)   # 同帳號已經有幾個在跑就提醒（不擋）
@@ -520,7 +521,7 @@ def record_turn(payload, event_name, session):
 
 
 def hook():
-    """hook 不能擋住使用者：任何錯誤都不輸出、exit 0。"""
+    """一般對話出錯不打擾使用者。朋友輪無法確認權限時交給啟動器拒絕。"""
     global _hook_deadline
     _hook_deadline = time.monotonic() + HOOK_BUDGET
     started = time.time()
@@ -528,8 +529,19 @@ def hook():
         payload = json.loads(sys.stdin.read() or "{}")
         session = payload.get("session_id", "")
         event_name = payload.get("hook_event_name", "UserPromptSubmit")
+        if event_name == "PreToolUse" and friend_turn.local() and not friend_turn.valid(session):
+            raise SystemExit(2)
         if session and event_name == "PreToolUse":
             return pre_tool(payload, session)   # 背景跑的那一輪也要把關：職位的限制不看是誰開的視窗
+        owner = (event_name == "UserPromptSubmit" and not os.environ.get("ROOMS_DISPATCHED")
+                 and not payload.get("agent_id") and typed_in_window(payload))
+        if session and friend_turn.intercept(session, event_name, payload, owner=owner):
+            if (event_name == "Stop" and friend_turn.ended(friend_turn.local(), session)
+                    and not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+                    and not os.environ.get("ROOMS_DISPATCHED") and not payload.get("agent_id")):
+                _hook_deadline = None
+                return rewake(session)
+            return
         # 轉送程式自己跑的那一輪：這一批已經帶在 prompt 裡；做事中途有人找他（例如主持叫停）照樣插話
         if not session or (os.environ.get("ROOMS_DISPATCHED") and event_name != "PostToolUse"):
             return                # 轉送程式自己跑的那一輪（背景 Claude 成員）：訊息已經帶在 prompt 裡
@@ -614,6 +626,12 @@ def hook():
                                                  "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
         _ack_shown(session, got)
     except Exception as error:
+        if os.environ.get("ROOMS_FRIENDS_DIR"):
+            # Let the launcher recheck the local guard independently if this check fails.
+            sid = locals().get("session")
+            if not friend_turn.valid(sid) or friend_turn.guarded(sid):
+                print("Cannot verify friend turn permissions", file=sys.stderr)
+                raise SystemExit(2)
         if _hook_deadline is None:              # 等房間的那條（Stop／SessionStart）出事：記下來，不然等待者默默消失
             wait_log(locals().get("session") or "?", "crash", repr(error)[:300])
         return
@@ -728,6 +746,13 @@ def pre_tool(payload, session):
     每個對話的每個工具呼叫都會經過這裡：先在本機判這個呼叫有沒有可能被擋，沒可能就不問核心，一般對話不多等。
     核心連不上時放行：hook 不能卡住所有對話，那時房間指令本身也用不了。"""
     tool, given = payload.get("tool_name", ""), payload.get("tool_input") or {}
+    if friend_turn.guarded(session):
+        # Never query the core or inherit a maintainer's privileges on an isolated turn.
+        why = perms.tool_verdict(tool, given, {"tools": False}, session)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": why}}, ensure_ascii=False), flush=True)
+        return
+    friend_turn.observe(session)
     if not perms.tool_verdict(tool, given, {"edit": False}, session):
         return
     got = _quick("GET", "/api/perms", {"session": session}) or {}
@@ -1048,10 +1073,18 @@ def rewake(session, first=None):
     while mine():
         if owner and not proc_alive(owner):
             gone()
+        watching = friend_turn.local() and friend_turn.eligible(friend_turn.local(), session, "claude")
+        if watching and owner and window_info(owner[0], session).get("status") == "idle" and mine():
+            if friend_turn.claude_wake(session, sys.stderr, owner):
+                mark_woke(session)
+                sys.exit(2)
+        if friend_turn.guarded(session):
+            time.sleep(1)
+            continue
         try:
             # 先不推進游標：等確定自己還是最新的等待者才 ack，舊的等待者不會把訊息吃掉
             # 一次只等 15 秒：每一輪都要回來看視窗還在不在，關了才不會一直顯示線上
-            got = call("GET", "/api/listen", session=session, wait=15, triggers_only="1", consume="0")
+            got = call("GET", "/api/listen", session=session, wait=1 if watching else 15, triggers_only="1", consume="0")
         except (CoreDown, SystemExit):
             time.sleep(20)                  # 核心沒開，或這個對話還沒進過房間
             continue

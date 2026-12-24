@@ -53,6 +53,8 @@ SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
 
 def tool_verdict(tool, tool_input, perms, session=""):
     """回 None＝放行；回字串＝擋下的原因（改檔類）。perms 是職位權限（None＝不受限）。"""
+    if perms and perms.get("tools") is False:
+        return tr("朋友來信禁止使用任何工具")
     if not perms or perms.get("edit"):
         return None
     if tool in EDIT_TOOLS:

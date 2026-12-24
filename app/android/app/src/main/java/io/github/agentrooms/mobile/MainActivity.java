@@ -197,7 +197,7 @@ public final class MainActivity extends BridgeActivity {
     private String requestedRoom(Intent intent) {
         String room = intent.getStringExtra("room");
         return core != null && core.id().equals(intent.getStringExtra("core")) &&
-            room != null && room.matches("[RD][0-9]+") ? room : null;
+            room != null && room.matches("[RD][0-9]+|friends(?:#invite=[A-Za-z0-9_-]{1,4000}={0,2})?") ? room : null;
     }
 
     @Override protected void onNewIntent(Intent intent) {

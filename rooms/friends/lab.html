@@ -1,0 +1,31 @@
+<div id="login"><label for="key">這套核心的測試鑰匙</label><input id="key" type="password" autocomplete="off">
+<p class="sub spaced">只接受測試程式印出的使用者鑰匙。關閉頁面即登出。</p><button id="enter" class="primary spaced">開啟朋友</button></div>
+<!--split-->
+<details><summary>模擬助手忙閒</summary><div id="simulation"></div>
+<button class="spaced" id="dm">模擬主人傳私訊</button></details>
+<!--split-->
+<script>
+invited=location.hash.startsWith('#invite=')?location.href:''
+if(invited)history.replaceState(null,'',location.pathname)
+let key=''
+call=async data=>{
+ const r=await fetch('/api/friends',{method:data?'POST':'GET',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,redirect:'error',cache:'no-store'})
+ const body=await r.json()
+ if(!body.ok)throw Error(body.error)
+ $('login').hidden=true;$('key').value=''
+ return body.result
+}
+$('enter').onclick=()=>{key=$('key').value.trim();refresh()}
+$('key').onkeydown=e=>{if(e.key==='Enter')$('enter').click()}
+$('dm').onclick=()=>act('lab-dm')
+simulation=()=>{
+ $('simulation').replaceChildren()
+ for(const [id,a] of Object.entries(state.agents)){
+  const sel=el('select','');sel.id='status-'+id
+  for(const [v,t] of [['idle','開著・閒置'],['busy','忙碌'],['closed','沒開']])sel.add(new Option(t,v))
+  sel.value=a.status;sel.onchange=()=>act('lab-status',{agent:id,status:sel.value})
+  $('simulation').append(el('small',a.name),sel)
+ }
+}
+copy=async text=>{try{await navigator.clipboard.writeText(text);return true}catch{return false}}
+</script>

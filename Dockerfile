@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends libsodium23 && rm -rf /var/lib/apt/lists/*
 # Remote authentication, Web Push and optional FCM HTTP v1.
 RUN pip install --no-cache-dir "cryptography~=51.0" "google-auth[requests]>=2.40,<3"
 COPY rooms/ ./rooms/

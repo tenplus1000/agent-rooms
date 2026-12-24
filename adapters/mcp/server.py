@@ -310,6 +310,9 @@ def invoke(name, arguments, meta=None):
     validate(name, arguments)
     params = dict(arguments)
     session = caller(name, params, meta)
+    from rooms.friends import turn
+    if turn.guarded(session):
+        raise ToolError(tr("朋友來信禁止使用任何工具"))
     actor = {'as': session}
     if name in ADMIN or name == 'room_quota':
         return admin(name, params, session)

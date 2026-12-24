@@ -78,4 +78,6 @@
     <string name="too_long">Too long. Send up to 64 KB, or attach a file instead.</string>
     <string name="not_connected">Open Agent Rooms and connect to a core first.</string>
     <string name="not_sent">Not sent. Check the connection, and that Agent Rooms and its local helper are running on the computer.</string>
+    <string name="friend_choose">Open friend invitation with…</string>
+    <string name="friend_connect">Connect a core first, then open the invitation again.</string>
 </resources>

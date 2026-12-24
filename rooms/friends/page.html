@@ -2,10 +2,11 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>朋友 · 本機測試</title>
+<title>朋友</title>
 <style>
+.count{float:right}dialog{border-radius:14px;border:1px solid #73839b;max-width:min(420px,92vw)}dialog::backdrop{background:#0009}dialog button{margin:12px 10px 0 0}#who,h2,#lineup,button{overflow-wrap:anywhere}#ticket{font-size:13px}
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#182f39;font:16px/1.6 system-ui,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:24px}header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+main{max-width:1060px;margin:0 auto;padding:24px}header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header{justify-content:space-between;margin-bottom:20px}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:20px}small,.sub{font-size:14px;color:#48626c}
 article,aside,#login{background:white;border:1px solid #d9e2e6;border-radius:18px;padding:22px;min-width:0}
 #login{max-width:430px;margin:12vh auto}#grid{display:grid;grid-template-columns:284px minmax(0,1fr);gap:18px;align-items:start}
@@ -24,15 +25,26 @@ label{display:block;font-weight:600;margin-bottom:6px}section{padding:16px 0;bor
 [hidden]{display:none!important}details{margin-top:12px}summary{cursor:pointer}code{font-size:21px;letter-spacing:1px}
 .spaced{margin-top:10px}.link{border:none;color:#116962;text-decoration:underline;background:transparent}
 @media(max-width:720px){main{padding:12px}#grid{display:block}article,aside{margin-bottom:12px;padding:16px}header{margin:4px 0 12px}.letter{max-width:100%}button{font-size:15px}h1{font-size:22px}}
+body{background:#0e1116;color:#d7dde8;color-scheme:dark}
+article,aside,#login,dialog{background:#161b22;color:inherit;border-color:#2b3342}
+button,input,textarea,select{background:#1c2431;border-color:#39465a}
+button:hover,.chosen{background:#20374f;border-color:#6cb6ff}
+.primary,.primary:hover{background:#8ac6ff;border-color:#8ac6ff;color:#0e2234}
+.sub,small{color:#a4b2c5}.danger{color:#ff958d}.link{color:#8ac6ff}
+section{border-color:#303b4d}.note,.letter{background:#202a39}.mine{background:#183446}
+.draft{background:#332c1b}.badge{background:#18392f;color:#8ee3b3}
+.count{background:#66342e;color:#ffded9}summary{padding:7px 0;color:#8ac6ff}
+#friends{margin-bottom:12px}#grid>aside{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow:auto}
+@media(max-width:720px){#grid>aside{position:static;max-height:none}header{gap:4px}#who{width:100%;font-size:14px}}
 </style>
 <main>
-<header><h1>朋友</h1><span class="badge">本機測試 · 隔離助手</span><span id="who"></span></header>
+<header><h1>朋友</h1><span class="badge">純文字</span><span id="who"></span></header>
 <div id="error" role="alert" hidden></div>
-<div id="login"><label for="key">這套核心的測試鑰匙</label><input id="key" type="password" autocomplete="off">
-<p class="sub spaced">只接受測試程式印出的使用者鑰匙。關閉頁面即登出。</p><button id="enter" class="primary spaced">開啟朋友</button></div>
+<!--login-->
 <div id="grid" hidden><aside>
 <strong id="lineup"></strong><div class="sub" id="away"></div>
 <details id="prefs"><summary>調整聯絡順序與上限</summary>
+<small>只有開著、閒置且能擋下工具的助手可收件。其他情況留在收件箱。</small>
 <label for="agent">第一位</label><select id="agent"></select>
 <label for="backup">第二位</label><select id="backup"></select>
 <label for="third">第三位</label><select id="third"></select>
@@ -40,11 +52,11 @@ label{display:block;font-weight:600;margin-bottom:6px}section{padding:16px 0;bor
 <label for="hours">沒傳訊幾小時算離席</label><input id="hours" type="number" min="1" max="8760">
 <label for="wakes">離席叫醒上限（全體共用）</label><input id="wakes" type="number" min="0" max="1000">
 <label for="approval">助手回信</label><select id="approval"><option value="each">逐封核准</option><option value="auto">自動回覆</option></select>
+<small>助手會沿用原對話的記憶。開啟自動回覆後，含有私人資訊的回信也可能直接寄出。</small>
 <label for="rounds">每段最多自動來回幾次</label><input id="rounds" type="number" min="1" max="1000">
 <small>達上限後停下來，等主人核准。新提問一定要先核准。</small>
 <button id="save" class="primary spaced">儲存設定</button></details>
-<details><summary>模擬助手忙閒</summary><div id="simulation"></div>
-<button class="spaced" id="dm">模擬主人傳私訊</button></details>
+<!--controls-->
 <details id="owner" hidden><summary>中繼使用名單</summary>
 <button id="load" class="spaced">重新整理名單</button>
 <label><input type="checkbox" style="width:auto" id="cascade" checked> 連同下游一起撤銷</label><div id="members"></div></details>
@@ -63,28 +75,33 @@ label{display:block;font-weight:600;margin-bottom:6px}section{padding:16px 0;bor
 <div id="draft"></div>
 </div>
 <details class="sub"><summary>保存、隱私與解除連線</summary>
-兩套測試核心各存自己的紀錄。中繼暫存密文，領取或滿 24 小時刪除。擁有者看得到名單與誰邀了誰，只有兩端主人看得到完整往來，助手只讀交付的那一封和補充。解除後不收新信，雙方已收的副本仍在。結束測試程式會清除這次的暫存資料。</details>
+兩套核心各存自己的紀錄。中繼暫存密文，領取或滿 24 小時刪除。擁有者看得到名單與誰邀了誰，助手會在自己的對話裡收到交付的信和補充。解除後不收新信，雙方已收的副本仍在。交付時，助手使用原有的對話記憶。請在核准前確認沒有私人資訊。</details>
 </article></div>
 </main>
 <script>
 const $=id=>document.getElementById(id)
 function el(tag,text,cls=''){const n=document.createElement(tag);n.className=cls;n.textContent=text;return n}
-function btn(text,fn,cls=''){const n=el('button',text,cls);n.onclick=fn;return n}
-let invited=location.hash.startsWith('#invite=')?location.href:''
-if(invited)history.replaceState(null,'',location.pathname)
-let key='',state,current='',reply='',last='',busy=false
-function error(msg=''){$('error').hidden=!msg;$('error').textContent=msg}
-async function call(data){
- const r=await fetch('/api/friends',{method:data?'POST':'GET',headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,redirect:'error',cache:'no-store'})
- const body=await r.json()
- if(!body.ok)throw Error(body.error)
- return body.result
+function ask(text,value){
+ const d=el('dialog',''),field=el('textarea','')
+ const input=value!==undefined
+ d.append(el('p',text))
+ if(input)d.append(field)
+ return new Promise(done=>{
+  const end=v=>{d.close();d.remove();done(v)}
+  d.append(btn('取消',()=>end(null)),btn('確認',()=>end(input?field.value:true),'primary'))
+  d.oncancel=e=>{e.preventDefault();end(null)}
+  document.body.append(d);d.showModal()
+ })
 }
+function btn(text,fn,cls=''){const n=el('button',text,cls);n.onclick=fn;return n}
+let invited='',state,current='',reply='',last='',busy=false
+let call,copy,simulation=()=>{}
+function error(msg=''){$('error').hidden=!msg;$('error').textContent=msg}
 function reset(){reply='';$('letter').value='';$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
 function select(id){if(current!==id)reset();current=id;render()}
 function focusArticle(){if(innerWidth<=720)$('page').scrollIntoView({block:'start'})}
 async function act(op,args={}){
- if(busy){setTimeout(()=>act(op,args),80);return}
+ if(busy){if(op==='preview')setTimeout(()=>act(op,args),80);return}
  busy=true;error()
  try{
   const data=await call({op,...args})
@@ -97,9 +114,9 @@ async function act(op,args={}){
     if(m.revoked)row.append(el('small',' 已撤銷'))
     else if(m.parent){
      if(!m.active)row.append(el('small',' 待核對'))
-     row.append(btn('撤銷',()=>{
+     row.append(btn('撤銷',async()=>{
        const cascade=$('cascade').checked
-       if(confirm('撤銷 '+m.name+(cascade?' 及所有下游？':'，保留下游？')))act('revoke',{member:m.id,cascade})
+       if(await ask('撤銷 '+m.name+(cascade?' 及所有下游？':'，保留下游？')))act('revoke',{member:m.id,cascade})
      },'danger'))
     }
     $('members').append(row)
@@ -107,8 +124,9 @@ async function act(op,args={}){
    return
   }
   if(op==='preview'){
+   if($('inv').value.trim()!==args.invitation)return
    const invitation=args.invitation
-   $('accept').replaceChildren(el('p',data.name+' ／ '+data.agent,'note'),el('small','經本機中繼 '+state.port+'。中繼擁有者看得到加入名單和邀請關係。配對後新信會交給可收件的助手。'),btn('接受邀請',()=>act('accept',{invitation}),'primary spaced'))
+   $('accept').replaceChildren(el('p',data.name+' ／ '+data.agent,'note'),el('small','經中繼 '+state.origin+'。中繼擁有者看得到加入名單和邀請關係。配對後新信會交給可收件的助手。'),btn('接受邀請',()=>act('accept',{invitation}),'primary spaced'))
    return
   }
   state=data
@@ -121,23 +139,21 @@ async function act(op,args={}){
  }catch(e){error(e.message);if(state)render()}finally{busy=false}
 }
 async function refresh(){
- if(busy||!key)return
+ if(busy||!call)return
  busy=true
  try{
   const data=await call()
   if($('error').textContent==='核心離線，等候重新連線')error()
-  if(!state){$('login').hidden=true;$('grid').hidden=false;$('key').value='';error()}
+  if(!state){$('grid').hidden=false;error();$('prefs').open=!data.contacts.length}
   state=data
   if(last!==JSON.stringify(data))render()
   if(invited){
     const invitation=invited;invited='';$('join').open=true;$('inv').value=invitation
-    setTimeout(()=>act('preview',{invitation}),0)
+    setTimeout(()=>{act('preview',{invitation});$('join').scrollIntoView({block:'center'})},0)
   }
- }catch(e){error(state?'核心離線，等候重新連線':e.message);if(!state)key=''}
+ }catch(e){error(state?'核心離線，等候重新連線':e.message);}
  finally{busy=false}
 }
-$('enter').onclick=()=>{key=$('key').value.trim();refresh()}
-$('key').onkeydown=e=>{if(e.key==='Enter')$('enter').click()}
 $('invite').onclick=()=>act('invite')
 $('inv').oninput=()=>$('accept').replaceChildren()
 $('preview').onclick=()=>act('preview',{invitation:$('inv').value.trim()})
@@ -145,40 +161,35 @@ $('save').onclick=()=>act('settings',{contacts:['agent','backup','third'].map(id
  limit:+$('limit').value,hours:+$('hours').value,wakes:+$('wakes').value,rounds:+$('rounds').value,approval:$('approval').value})
 $('load').onclick=()=>act('members')
 $('owner').ontoggle=()=>{if($('owner').open)act('members')}
-$('dm').onclick=()=>act('lab-dm')
 $('review').onclick=()=>act('draft',{fid:current,text:$('letter').value,reply})
 $('ask').onclick=()=>act('delegate',{fid:current,agent:state.agent,reply,note:$('letter').value})
 $('reset').onclick=reset
-function delegate(f,m){
+async function delegate(f,m){
  const reassign=true
- const note=m.reply?'':prompt('可填給助手的私人補充。送出前請檢查草稿。','')
+ const note=await ask('可填給助手的私人補充。送出前請檢查草稿。','')
  if(note!==null)act('delegate',{fid:f.id,agent:state.agent,reply:m.id,note,reassign})
 }
+function agentLabel(a){return a?a.name+' · '+(a.ready?'閒置':a.status==='busy'?'忙碌':'無法交付'):'未開啟'}
 function render(){
  last=JSON.stringify(state)
  $('owner').hidden=!state.owner
- $('who').textContent=state.name+' ／ '+(state.denied?'中繼權限已撤銷':state.offline?'離線 · 中繼無法連線':'本機中繼 '+state.port)
- $('lineup').textContent=state.contacts.map(id=>state.agents[id]?.name||'未開啟').join(' → ')
+ $('who').textContent=state.name+' ／ '+(state.denied?'中繼權限已撤銷':state.offline?'離線 · 中繼無法連線':state.origin)
+ $('lineup').textContent=state.contacts.map(id=>agentLabel(state.agents[id])).join(' → ')||'先選擇聯絡助手'
  $('away').textContent=(state.present?'主人在 · 叫醒不限次數':'主人離席 · 已叫醒 '+state.used+' / '+state.wakes+' 次')
  if(!$('prefs').open||!$('agent').options.length){
   ;['agent','backup','third'].forEach((field,i)=>{
-   $(field).replaceChildren(...Object.entries(state.agents).map(([id,a])=>new Option(a.name,id)))
+   $(field).replaceChildren(...Object.entries(state.agents).map(([id,a])=>new Option(agentLabel(a),id)))
    if(i)$(field).add(new Option('不設定',''),0)
    $(field).value=state.contacts[i]||''
   })
   for(const field of ['limit','hours','wakes','rounds','approval'])$(field).value=state[field]
  }
- $('simulation').replaceChildren()
- for(const [id,a] of Object.entries(state.agents)){
-  const sel=el('select','');sel.id='status-'+id
-  for(const [v,t] of [['idle','開著・閒置'],['busy','忙碌'],['closed','沒開']])sel.add(new Option(t,v))
-  sel.value=a.status;sel.onchange=()=>act('lab-status',{agent:id,status:sel.value})
-  $('simulation').append(el('small',a.name),sel)
- }
- const page=$('page'),f=state.friends.find(x=>x.id===current)||state.friends[0]
+ simulation()
+ const page=$('page'),f=state.friends.find(x=>x.id===current)||state.friends.find(x=>x.unread)||state.friends[0]
  current=f?.id||''
  $('friends').replaceChildren(...state.friends.map(x=>{
   const n=btn(x.name,()=>{select(x.id);focusArticle()},'friend'+(current===x.id?' chosen':''))
+  if(x.unread)n.append(el('span',x.unread+' 封未讀','badge count'))
   n.append(el('div',x.status+' · 收件箱 '+x.pending+(x.agent?' · '+x.agent:''),'sub'));return n
  }))
  $('composer').hidden=true
@@ -187,11 +198,11 @@ function render(){
  const header=el('div','','row')
  header.append(el('h2',f.name),el('span',f.status,'badge'))
  page.replaceChildren(header,el('p','對方的聯絡助手 · '+(f.agent||'等待對方接受'),'sub'))
- page.append(el('div','可分享｜公開稱呼、助手名稱與純文字。新信依序找開著且閒置的助手。'+(state.approval==='each'?'回信逐封核准。':'自動回覆，每段最多 '+state.rounds+' 個來回。'),'note'))
+ page.append(el('div','對方看得到你的公開稱呼、助手名稱與寄出的文字。'+(state.approval==='each'?'回信逐封核准。':'自動回覆，每段最多 '+state.rounds+' 個來回。'),'note'))
  if(open||f.status==='暫停')page.append(el('strong','收件箱 '+f.pending+' / '+state.limit+' 則'))
  if(f.invitation){
   const area=el('textarea','');area.readOnly=true;area.value=f.invitation;area.rows=2;area.id='ticket'
-  page.append(el('p','請私下交給朋友，限用一次。'),area,btn('複製邀請連結',async()=>{area.select();try{await navigator.clipboard.writeText(area.value)}catch{error('請手動複製已選取的邀請連結')}}))
+  page.append(el('p','請私下交給朋友，限用一次。'),area,btn('複製邀請連結',async()=>{area.select();if(await copy(area.value))area.nextElementSibling.textContent='已複製';else error('請手動複製已選取的邀請連結')}))
  }
  if(pending)page.append(el('p','有效至 '+new Date(f.expires*1000).toLocaleString(),'sub'))
  if(f.code){
@@ -202,8 +213,8 @@ function render(){
  const actions=el('div','','row spaced')
  if(open||f.status==='暫停')actions.append(btn(open?'暫停':'恢復',()=>act('pause',{fid,paused:open})))
  if(open||pending||f.status==='暫停'){
-  actions.append(btn(pending?'撤銷邀請':'解除連線',()=>{if(confirm('停用連線？已送達的信仍在雙方手上。'))act('remove',{fid})}))
-  if(f.agent)actions.append(btn('封鎖',()=>{if(confirm('停止收發並封鎖這個身分？'))act('block',{fid})},'danger'))
+  actions.append(btn(pending?'撤銷邀請':'解除連線',async()=>{if(await ask('停用連線？已送達的信仍在雙方手上。'))act('remove',{fid})}))
+  if(f.agent)actions.append(btn('封鎖',async()=>{if(await ask('停止收發並封鎖這個身分？'))act('block',{fid})},'danger'))
  }
  if(f.status==='已封鎖')actions.append(btn('解除封鎖',()=>act('unblock',{fid})))
  page.append(actions)
@@ -214,13 +225,14 @@ function render(){
   item.append(el('small','#'+(index+1)+' · '+(m.incoming?f.name:m.auto?'我 · 自動回覆':'我 · 本人核准')+' · '+target+' · '+m.status),
    el('p',m.text||'（本端已清除）'),el('small',new Date(m.at*1000).toLocaleString()))
   const controls=el('div','','row')
+  if(m.unread)controls.append(btn('標為已讀',()=>act('read',{fid,id:m.id}),'primary'))
   if(open&&m.incoming&&!m.answered&&m.text){
    controls.append(btn(m.pending?'交給助手':'補充後重擬',()=>delegate(f,m)))
    controls.append(btn('自己回覆',()=>{reset();reply=m.id;document.querySelector('label[for=letter]').textContent='回覆 #'+(index+1);$('letter').focus()}))
   }
   if(m.status.includes('已滿'))controls.append(btn('重新預覽',()=>act('draft',{fid,reply:m.reply,text:m.text})))
   if(m.status==='待寄')controls.append(btn('停止重試',()=>act('cancel',{fid,id:m.id})))
-  if(m.text)controls.append(btn('清除',()=>{if(confirm('清除本端正文及草稿？待寄的信也會停止重試。'))act('clear',{fid,id:m.id})},'link'))
+  if(m.text)controls.append(btn('清除',async()=>{if(await ask('清除本端正文及草稿？待寄的信也會停止重試。'))act('clear',{fid,id:m.id})},'link'))
   item.append(controls);page.append(item)
  }
  $('composer').hidden=!open
@@ -228,11 +240,13 @@ function render(){
  for(const d of f.drafts){
   const card=el('div','','draft')
   card.append(el('strong','待核准 · 給 '+f.name+(d.reply?' · 回覆 #'+(f.letters.findIndex(m=>m.id===d.reply)+1):' 的提問')),el('p',d.text),
+    ...(d.agent?[el('small','助手沿用原對話的記憶，送出前請確認沒有私人資訊。')]:[]),
     btn('確認送出這一則',()=>act('approve',{fid,draft:d.id,text:d.text,approve:true}),'primary'),
     btn('修改',()=>{reset();reply=d.reply;$('letter').value=d.text;$('letter').focus();card.remove();document.querySelector('label[for=letter]').textContent=reply?'修改回覆':'修改提問'}))
   $('draft').append(card)
  }
 }
-setInterval(()=>{if(state)refresh()},1300)
+setInterval(()=>{if(state&&!document.hidden)refresh()},2500)
 </script>
+<!--client-->
 </html>

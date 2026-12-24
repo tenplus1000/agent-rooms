@@ -238,7 +238,7 @@ final class Alerts {
         String id = data.get("device");
         if (!enabled(context, id)) return false;
         String room = data.get("room");
-        if (room == null || !room.matches("[RD][0-9]+")) return false;
+        if (room == null || !room.matches("[RD][0-9]+|friends")) return false;
         try {
             CoreStore.NotificationSource source = CoreStore.notificationSource(new CoreStore(context).all(), id);
             if (source == null) return false;
