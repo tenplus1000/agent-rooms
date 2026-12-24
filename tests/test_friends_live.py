@@ -1,5 +1,6 @@
 """Production paths with disposable cores, fixture hooks and fake CLI RPC only."""
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from contextlib import redirect_stdout
 import ctypes.util
 import hashlib
@@ -73,6 +74,14 @@ class Enrolment(unittest.TestCase):
                     self.assertFalse(turn.eligible(home, "x", "claude"))
                     turn.contacts(home, {"x": "claude"})
                     self.assertIsNone(verify.current(home, "x", "claude"))
+                    stale = turn.read(home / "x.coverage")
+                    with patch.dict(verify.BUILDS, claude="unknown"), contextlib.redirect_stderr(io.StringIO()):
+                        verify.Renewal()(home, "x", "claude")
+                    self.assertEqual(turn.read(home / "x.coverage"), stale)
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        verify.Renewal()(home, "x", "claude")
+                    self.assertTrue(verify.current(home, "x", "claude"))
+                    self.assertFalse(turn.eligible(home, "x", "claude"))
 
 
 class Turns(unittest.TestCase):
@@ -313,6 +322,170 @@ class Turns(unittest.TestCase):
         self.assertTrue(turn.guarded("c"))
         self.assertTrue(turn.owner_message(self.root, "c"))
         self.assertFalse(turn.guarded("c"))
+
+
+class Renewals(unittest.TestCase):
+    """The dispatcher repeats the owner's enrolment after a restart, with every check intact."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, ROOMS_FRIENDS_DIR=str(self.root)))
+        self.enterContext(patch.object(procs, "LINUX", True))
+        fake_runtime(self)
+        self.dispatch = Mock()
+        install(self.root, self.dispatch)
+        self.dispatch.claude_idle.return_value = self.dispatch.hook_waiting.return_value = True
+        self.identify = self.enterContext(patch.object(verify, "identify", return_value=(os.getppid(), None)))
+        self.enterContext(patch.object(verify, "RETRY", 0))
+        self.renew = verify.Renewal()
+        self.start_core()
+
+    def start_core(self):
+        self.agent = turn.contacts(self.root, {"c": "claude"})["c"]
+
+    def report(self):
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            presence.report(self.root, self.dispatch, self.renew)
+        self.assertNotIn(str(self.root), log.getvalue())
+        return self.agent.status
+
+    def ready(self):
+        verify.issue(self.root, "c", self.root)
+        turn.observe("c")
+        self.assertEqual(self.report(), "idle")
+
+    def proof(self):
+        return turn.read(self.root / "c.coverage")
+
+    def test_core_restart_renews_and_the_next_ordinary_tool_call_confirms(self):
+        self.ready()
+        for _ in range(3):
+            self.start_core()
+            self.assertEqual(self.report(), "closed")
+            self.assertTrue(verify.current(self.root, "c", "claude"))
+            self.assertEqual(self.report(), "closed")          # The old hook report is not enough.
+            self.assertIsNone(self.agent.deliver("letter", ""))
+            Turns.tool(self, "c", "Read")
+            self.assertEqual(self.report(), "idle")
+
+    def test_dispatcher_restart_keeps_a_valid_proof(self):
+        self.ready()
+        before = self.proof()
+        self.renew = verify.Renewal()
+        self.assertEqual(self.report(), "idle")
+        self.assertEqual(self.proof(), before)
+
+    def test_replaced_window_is_identified_and_certified_again(self):
+        self.ready()
+        turn.write(self.root / "c.coverage", dict(self.proof(), start="old"))
+        self.assertEqual(self.report(), "closed")
+        self.assertEqual(self.proof()["start"], procs.start_time(os.getppid()))
+        turn.observe("c")
+        self.assertEqual(self.report(), "idle")
+
+    def test_never_enrolled_or_withdrawn_or_broken_proof_is_not_renewed(self):
+        self.assertEqual(self.report(), "closed")
+        self.assertFalse((self.root / "c.coverage").exists())
+        self.ready()
+        self.start_core()
+        for data in (b"", b"[]", b"{}", json.dumps(dict(self.proof(), nonce="")).encode(),
+                     json.dumps(dict(self.proof(), session="x")).encode(),
+                     json.dumps(dict(self.proof(), kind="codex")).encode()):
+            (self.root / "c.coverage").write_bytes(data)
+            self.report()
+            self.assertEqual((self.root / "c.coverage").read_bytes(), data)
+        (self.root / "c.coverage").unlink()
+        self.report()
+        self.assertFalse((self.root / "c.coverage").exists())
+
+    def test_ambiguous_window_or_unknown_binary_is_refused_until_resolved(self):
+        self.ready()
+        self.start_core()
+        before = self.proof()
+        self.identify.side_effect = ValueError()
+        self.assertEqual(self.report(), "closed")
+        self.identify.side_effect = None
+        with patch.object(verify, "process", side_effect=ValueError()):
+            self.report()
+        self.assertEqual(self.proof(), before)
+        self.report()
+        self.assertTrue(verify.current(self.root, "c", "claude"))
+
+    def test_changed_account_settings_need_the_owner_even_after_a_restart(self):
+        self.ready()
+        before = self.proof()
+        cfg = turn.read(self.root / "settings.json")
+        turn.write(self.root / "settings.json", dict(cfg, env={"CHANGED": "1"}))
+        self.start_core()
+        self.renew = verify.Renewal()
+        self.assertEqual(self.report(), "closed")
+        self.assertEqual(self.proof(), before)
+        verify.issue(self.root, "c", self.root)
+        turn.observe("c")
+        self.assertEqual(self.report(), "idle")
+
+    def test_changed_hook_code_needs_a_commit_and_a_restart(self):
+        self.ready()
+        old = self.proof()
+        # The enrolment predates the code now on disk.
+        old["config"][2] = "0" * 64
+        turn.write(self.root / "c.coverage", old)
+        live = old["config"][:1] + verify.settings(self.root, "claude")[1:4]
+        with patch.object(verify, "committed", return_value=live[1:]) as committed:
+            self.report()                                       # Committed, but nothing restarted.
+            self.assertEqual(self.proof(), old)
+            self.start_core()
+            committed.return_value = ["1" * 64] * 3              # Restarted with uncommitted edits.
+            self.report()
+            self.assertEqual(self.proof(), old)
+            committed.side_effect = subprocess.CalledProcessError(128, "git")
+            self.report()
+            self.assertEqual(self.proof(), old)
+            committed.side_effect = None
+            committed.return_value = live[1:]
+            self.report()
+            self.assertTrue(verify.current(self.root, "c", "claude"))
+            turn.write(self.root / "c.coverage", dict(old, epoch=self.agent.epoch))
+            self.renew = verify.Renewal()                       # Only the dispatcher restarted.
+            self.report()
+            self.assertTrue(verify.current(self.root, "c", "claude"))
+
+    def test_local_env_is_not_hook_code(self):
+        old = ["s", "a", "b", "c", "local"]
+        with patch.object(verify, "committed", return_value=["a", "b", "d"]):
+            self.assertTrue(verify.continuous(old, ["s", "a", "b", "d", "local"], True))
+            for new in (["s", "a", "b", "d", "other"], ["s", "a", "b", "d"], ["s", "a", "b", "d", "local", "x"]):
+                self.assertFalse(verify.continuous(old, new, True))
+
+    def test_transient_read_failure_keeps_the_confirmed_proof(self):
+        self.ready()
+        before = self.proof()
+        with patch.object(verify, "current", side_effect=ValueError()):
+            self.report()
+        self.assertEqual(self.proof(), before)
+        self.assertEqual(self.report(), "idle")
+
+    def test_active_friend_turn_stays_locked_through_renewal(self):
+        self.ready()
+        guard = dict(kind="claude", ticket="once", pid=os.getpid(), start=procs.start_time(os.getpid()), prompt="x")
+        turn.write(self.root / "c.guard", guard)
+        self.start_core()
+        self.report()
+        self.assertEqual(turn.read(self.root / "c.guard"), guard)
+        self.assertEqual(Turns.tool(self, "c", "Bash"), "deny")
+        self.assertFalse(turn.eligible(self.root, "c", "claude"))
+
+    def test_failures_are_retried_slowly_but_a_new_core_is_tried_at_once(self):
+        self.ready()
+        self.identify.side_effect = ValueError()
+        with patch.object(verify, "RETRY", 60):
+            self.identify.reset_mock()
+            self.start_core()
+            self.report()
+            self.report()
+            self.assertEqual(self.identify.call_count, 1)
+            self.start_core()
+            self.report()
+            self.assertEqual(self.identify.call_count, 2)
 
 
 def wait_request(root, sid):

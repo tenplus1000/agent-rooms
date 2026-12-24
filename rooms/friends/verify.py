@@ -1,6 +1,7 @@
 """Local enrolment for the Linux CLI builds exercised by friends_cli_check.
 
-Run explicitly as the owner. Neither the core, the relay nor a session hook
+The owner enrols each conversation once. After that the local dispatcher may
+renew it with the same checks. Neither the core, the relay nor a session hook
 can enrol a window. The private turns directory is the local trust boundary.
 """
 import argparse
@@ -10,6 +11,9 @@ from pathlib import Path
 import secrets
 import socket
 import struct
+import subprocess
+import sys
+import time
 import tomllib
 
 from rooms import procs
@@ -22,6 +26,8 @@ BUILDS = {
     "codex": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",  # 0.178.0
 }
 REPO = Path(__file__).resolve().parents[2]
+CODE = ("bin/room", "rooms/cli.py", "rooms/friends/turn.py")
+RETRY = 15  # Hashing a CLI binary every second would be wasteful.
 
 
 def require(condition):
@@ -73,7 +79,7 @@ def process(pid, kind, home, *, certify):
 def settings(home, kind):
     require(presence.hooked(home, kind) and presence.hooked(home, kind, "UserPromptSubmit"))
     files = [home / ("settings.json" if kind == "claude" else "hooks.json"),
-             REPO / "bin/room", REPO / "rooms/cli.py", REPO / "rooms/friends/turn.py"]
+             *(REPO / name for name in CODE)]
     if (REPO / "local.env").exists():
         files.append(REPO / "local.env")
     if kind == "codex":
@@ -102,7 +108,26 @@ def private(root):
     require(root.is_absolute() and info.st_uid == os.getuid() and not info.st_mode & 0o077)
 
 
-def issue(root, sid, home):
+def committed():
+    """Hashes of the hook code as committed, never a half-edited working file."""
+    return [hashlib.sha256(subprocess.run(["git", "-C", str(REPO), "show", "HEAD:./" + name], check=True,
+                                          capture_output=True, timeout=5).stdout).hexdigest() for name in CODE]
+
+
+def continuous(old, new, restarted):
+    """A renewal must not approve settings that the owner has not enrolled.
+
+    The account's hook settings, local.env and Codex config must be unchanged.
+    Our own hook code may change only through a commit followed by a restart.
+    """
+    if old == new:
+        return True
+    end = 1 + len(CODE)
+    return (restarted and len(old) == len(new) and old[:1] + old[end:] == new[:1] + new[end:]
+            and new[1:end] == committed())
+
+
+def issue(root, sid, home, previous=None, restarted=False):
     require(procs.LINUX and turn.valid(sid) and home.is_absolute())
     private(root)
     home = home.resolve(strict=True)
@@ -112,6 +137,11 @@ def issue(root, sid, home):
     pid, window = identify(sid, kind, home)
     proof = snapshot(home, kind, pid, window, certify=True)
     proof.update(session=sid, kind=kind, epoch=epoch, nonce=secrets.token_hex(16))
+    if previous is not None:
+        require(previous["session"] == sid and previous["kind"] == kind and previous["home"] == str(home)
+                and previous["nonce"] and continuous(previous["config"], proof["config"], restarted))
+        if dict(previous, nonce="") == dict(proof, nonce=""):
+            return  # A transient read failure. Keep the proof its hook already confirmed.
     # The next ordinary hook must still prove this particular instance is using
     # the configured command. An existing hook report cannot satisfy a reissue.
     turn.write(root / (sid + ".coverage"), proof)
@@ -128,6 +158,46 @@ def current(root, sid, kind):
     if all(proof[k] == value for k, value in live.items()):
         return proof
     return None
+
+
+class Renewal:
+    """Dispatcher only. Repeat enrolment for a conversation the owner enrolled before.
+
+    This replaces typing the command, not any check in issue(). The next
+    ordinary tool call must still confirm the new proof before mail is delivered.
+    """
+    def __init__(self):
+        self.seen, self.tried, self.said = set(), {}, {}
+
+    def __call__(self, root, sid, kind):
+        path = root / (sid + ".coverage")
+        if not path.exists():
+            return  # Never enrolled, or withdrawn by the owner.
+        try:
+            if current(root, sid, kind):
+                self.seen.add(sid)
+                return
+        except (ValueError, TypeError, KeyError, OSError, AttributeError):
+            pass
+        epoch = None
+        try:
+            epoch, _ = turn.read(root / "watch")
+            last, at = self.tried.get(sid, (None, 0))
+            if last == epoch and time.monotonic() - at < RETRY:
+                return
+            self.tried[sid] = epoch, time.monotonic()
+            previous = turn.read(path)
+            # Either the core or this dispatcher started since the last valid proof.
+            restarted = previous["epoch"] != epoch or sid not in self.seen
+            issue(root, sid, Path(previous["home"]), previous, restarted)
+            self.say(sid, epoch, "Friend enrolment renewed, waiting for the next tool call")
+        except Exception as error:  # Never stop reports for the other contacts.
+            self.say(sid, epoch, f"Friend enrolment not renewed ({type(error).__name__}), mail stays in the inbox")
+
+    def say(self, sid, epoch, text):
+        if self.said.get(sid) != (epoch, text):
+            self.said[sid] = epoch, text
+            print(text, sid[:8], file=sys.stderr, flush=True)
 
 
 def main():

@@ -3,7 +3,7 @@ from pathlib import Path
 import time
 import shlex
 
-from . import turn
+from . import turn, verify
 
 
 def hooked(home, kind, event="PreToolUse"):
@@ -126,9 +126,12 @@ def probe(root, dispatch, sid, kind):
     return status
 
 
-def report(root, dispatch):
+def report(root, dispatch, renew=None):
     epoch, sessions = turn.read(root / "watch")
     rows = {}
+    if renew:
+        for sid, kind in sessions.items():
+            renew(root, sid, kind)
     # Removing a contact must not strand an in-flight guard after a core restart.
     watched = dict(sessions)
     for guard in root.glob("*.guard"):
@@ -143,9 +146,10 @@ def report(root, dispatch):
 
 
 def loop(directory, dispatch):
+    renew = verify.Renewal()
     while True:
         try:
-            report(Path(directory), dispatch)
+            report(Path(directory), dispatch, renew)
         except (OSError, ValueError):
             pass
         time.sleep(1)
