@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Rooms</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <!-- App（PWA）：加到主畫面後用 App 樣式開；路徑都是相對的，換網址或 https 入口照樣找得到 -->
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0e1116">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Agent Rooms">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>
 :root {
   --bg: #0e1116; --panel: #161b22; --panel2: #1c2230; --line: #2b3342; --text: #d7dde8; --dim: #8a94a6;
@@ -6626,6 +6626,7 @@ const TOUR_TOPICS = [
     { sel: () => apk ? $("appCard") : document.querySelector('#appPanel [data-line=notify]'), where: "（用 https 或 localhost 打開，才能開通知）",
       demo: () => ({ panel: apk ? "drawer" : "app" }), title: "開通知",
       text: () => apk ? "按「App」打開「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。"
+        : isIOS() && !pushCapable() ? iosPushHint()
         : "就是這一行：按「開啟」、允許，再按「送一則測試」的「測試」。每台裝置各開各的。下面「對話框」那一段可以把某間房設成「會通知」。" },
     { title: "什麼時候會通知",
       text: "<p>有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時通知。預設只寫誰在哪間房找你；想在通知上看到訊息開頭，到「個人 → App」開「通知顯示訊息內容」（安卓 App 在「連線與通知」）。</p><p>常駐對話框是維修、常駐的專屬管道，和你設成「會通知」的房。主人在裡面 @ 別人的那則是在跟成員講話，不通知。</p><p>這台裝置正開著那個對話在看時，那個對話不跳；離開、切到背景、關螢幕就照常跳。電腦上看著，手機照樣會通知。</p>" },
@@ -7022,9 +7023,12 @@ function helpPanel() {
 
 // ── App（PWA）：加到主畫面與通知 ─────────────────────
 // 瀏覽器只在安全來源（https、localhost）才給 service worker、安裝和推播；http 照舊能用，只是不顯示這些選項。
-const pushCapable = () => pwa.secure && "PushManager" in window && "Notification" in window;
 const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const pushCapable = () => pwa.secure && (!isIOS() || standalone()) && "PushManager" in window && "Notification" in window;
+const iosPushHint = () => standalone() ? "目前無法使用推播，請確認系統已更新至 iOS 或 iPadOS 16.4 以上。"
+  : "需要 iOS 或 iPadOS 16.4 以上。加入主畫面後，從主畫面的圖示打開才能開啟通知。";
+const iosPushBlocked = () => "請到系統「設定」→「通知」，選擇主畫面上的網頁 App，開啟「允許通知」。";
 function deviceLabel() {
   const ua = navigator.userAgent;
   const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || isIOS() ? "iPad" : /Android/.test(ua) ? "Android"
@@ -7273,7 +7277,7 @@ async function pushSubscription() {
 }
 async function pushTurnOn(info) {
   if (Notification.permission !== "granted" && await Notification.requestPermission() !== "granted")
-    throw new Error("沒有允許通知：到瀏覽器的網站設定把通知打開");
+    throw new Error(isIOS() ? iosPushBlocked() : "沒有允許通知：到瀏覽器的網站設定把通知打開");
   const reg = pwa.reg || await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
   if (sub && !sameKey(sub.options.applicationServerKey, info.key)) { await sub.unsubscribe(); sub = null; }
@@ -7324,13 +7328,13 @@ async function appPanel() {
       const p = pwa.prompt; pwa.prompt = null; p.prompt();
       try { await p.userChoice; } finally { closeTop(); }
     } } }))));
-  else box.append(mark("install", line("加到主畫面", isIOS() ? "Safari 下方按「分享」→「加到主畫面」" : "瀏覽器選單裡的「安裝」或「加到主畫面」")));
+  else box.append(mark("install", line("加到主畫面", isIOS() ? "Safari 按「分享」→「加入主畫面」。若有「打開為網頁 App」，請保持開啟。" : "瀏覽器選單裡的「安裝」或「加到主畫面」")));
   // 通知
   const status = el("small", { text: "" });
   const notes = el("div", {});
   box.append(notes);
   if (!pushCapable()) {
-    notes.append(mark("notify", line("通知", isIOS() && !standalone() ? "iPhone 要先加到主畫面、從主畫面打開，才能開通知" : "這個瀏覽器不支援推播")));
+    notes.append(mark("notify", line("通知", isIOS() ? iosPushHint() : "這個瀏覽器不支援推播")));
     return;
   }
   let info;
@@ -7344,7 +7348,7 @@ async function appPanel() {
     const run = fn => async () => { status.textContent = "…"; try { await fn(); info = await api("GET", "/api/push"); status.textContent = ""; }
       catch (e) { status.textContent = e.message; } draw(); };
     const blocked = Notification.permission === "denied";
-    notes.append(mark("notify", line("通知", blocked ? "瀏覽器擋了這個網站的通知：到網站設定打開" :
+    notes.append(mark("notify", line("通知", blocked ? (isIOS() ? iosPushBlocked() : "瀏覽器擋了這個網站的通知：到網站設定打開") :
       "有人在常駐對話框回話、有人 @ 你、房間暫停時通知這台裝置",
       here ? el("button", { id: "pushOff", text: "關閉", on: { click: run(pushTurnOff) } })
         : el("button", { id: "pushOn", text: "開啟", disabled: blocked || null, on: { click: run(() => pushTurnOn(info)) } }))));
@@ -7837,7 +7841,7 @@ function fitInput() {
     const inset = document.documentElement.style.getPropertyValue("--mobile-keyboard-inset");
     if (inset !== lastInset) { lastInset = inset; drawTools(); }   // 輸入區被鍵盤推上去：右邊的工具小球跟著重排
   };
-  const dockResize = new ResizeObserver(() => { syncMobileDockOffset(); drawTools(); });
+  const dockResize = barObserver(() => { syncMobileDockOffset(); drawTools(); });
   dockResize.observe($("bar")); dockResize.observe($("attach"));
   addEventListener("resize", () => { onViewport(); syncMobileDockOffset(); fitInput(); });
   if (window.visualViewport) {
@@ -7856,14 +7860,19 @@ function fitInput() {
   };
   addEventListener("resize", () => { hint(); dmSync(); }); hint();
 }
+// 手機頂列、斷線提示和輸入列的高度都會改到同一層的 #stage。
+// 延到下一幀寫入，避免 WebKit 在同一輪略過地圖的 resize 通知。
+function barObserver(update) {
+  return new ResizeObserver(() => mobileLayout() ? requestAnimationFrame(update) : update());
+}
 // 上面那排換行變高時，畫面、工具和開著的視窗跟著往下讓
-new ResizeObserver(() => {
+barObserver(() => {
   const h = topH();
   document.documentElement.style.setProperty("--top-h", h + "px");
   drawTools(); placeRoombar();
 }).observe($("top"));
 // 斷線提示出現、消失或換行：量它的高度讓位，跟著頂列移動的工具和浮出來的按鈕重排
-new ResizeObserver(() => {
+barObserver(() => {
   document.documentElement.style.setProperty("--link-h", $("linkbar").offsetHeight + "px");
   drawTools(); placeRoombar(); scheduleFloatDodge();
 }).observe($("linkbar"));
