@@ -280,7 +280,7 @@ class Inbox:
 
     def _box(self, once=False):
         owner, writer = token(), token()
-        self.relay.call("create", owner, writer=writer, once=once, free=self.state["limit"])
+        self.relay.ask("create", owner, writer=writer, once=once, free=self.state["limit"])
         return owner, writer
 
     def _new(self, fid, expiry):
@@ -332,8 +332,11 @@ class Inbox:
     def view(self):
         friends = []
         for f in self.state["friends"].values():
-            status = (f["closed"] or ("暫停" if f["paused"] else "已開通" if active(f)
-                                      else "待核對" if f["peer"] else "邀請待接受"))
+            if f["closed"] == "已解除" and not f["peer"]:
+                continue  # Withdrawn before anyone accepted: there never was a friend here.
+            closed = "已斷開" if f["closed"] == "已解除" else f["closed"]
+            status = (closed or ("暫停" if f["paused"] else "已開通" if active(f)
+                                 else "待核對" if f["peer"] else "邀請待接受"))
             peer = f["peer"] or {}
             friends.append(dict(id=f["id"], name=peer.get("name", "新邀請"), agent=peer.get("agent", ""),
                                 unread=sum(bool(m.get("unread")) for m in f["letters"].values()),
@@ -386,9 +389,9 @@ class Inbox:
                         self._announce(f)
             return
         if op == "members":
-            return self.relay.call("list", token())
+            return self.relay.ask("list", token())
         if op == "revoke":
-            return {"revoked": self.relay.call("revoke", a["member"], cascade=a.get("cascade", True))}
+            return {"revoked": self.relay.ask("revoke", a["member"], cascade=a.get("cascade", True))}
         if op == "preview":
             inv = self._invitation(a["invitation"])
             return {k: inv["profile"][k] for k in ("name", "agent")}
@@ -398,13 +401,13 @@ class Inbox:
                 f = self._new(token(), now + DAY)
                 f["once"], writer = self._box(once=True)
                 f["ticket"] = token()
-                self.relay.call("ticket", f["ticket"])
+                self.relay.ask("ticket", f["ticket"])
                 msg = dict(v=1, kind="invite", id=f["id"], ticket=f["ticket"], expires=f["expires"], relay=self.relay.origin,
                            sender=f["self"]["verify"], profile=dict(f["self"], writer=writer))
                 f["invitation"] = self.invite_base + "#invite=" + wire.encode(wire.signed(f["keys"], msg))
             else:
                 msg = self._invitation(a["invitation"])
-                self.state["member"] = self.relay.call("join", msg["ticket"], name=self.name)
+                self.state["member"] = self.relay.ask("join", msg["ticket"], name=self.name)
                 self.denied = False
                 f = self._new(msg["id"], msg["expires"])
                 f["peer"] = msg["profile"]
@@ -433,7 +436,7 @@ class Inbox:
             # The acceptor must first receive the inviter's permanent write capability.
             require(f.get("routed"), "等對方核心收到接受通知")
             if f.get("ticket"):
-                self.relay.call("activate", f["ticket"])
+                self.relay.ask("activate", f["ticket"])
             self._send(f, "confirm", {"code": code(f)})
             f["confirmed"] = True
             if active(f):

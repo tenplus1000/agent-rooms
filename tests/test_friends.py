@@ -1,17 +1,19 @@
 """Offline friends MVP. Independent real Core instances and a loopback HTTP relay."""
+from contextlib import closing
 import ctypes.util
 import http.client
 import json
 from pathlib import Path
+import sqlite3
 import time
 import unittest
 from unittest.mock import patch
 
-from rooms.core import Core, USER
+from rooms.core import Core, RoomError, USER
 from rooms.friends import relay
 from tests.friends_tmp import temporary_store
 if ctypes.util.find_library("sodium"):
-    from rooms.friends import envelope as wire, lab
+    from rooms.friends import envelope as wire, lab, service
     from rooms.friends.inbox import Assistant, Inbox
 
 
@@ -114,6 +116,91 @@ class Friends(unittest.TestCase):
         pump(self.a, self.b)
         self.assertEqual(len(self.calls), 1)
 
+    def faulty(self, box, fail):
+        """Break the box's real connections: fail(op, nth call of that op) is None, "connect" or "answer"."""
+        real, seen = box.relay.connection, []
+
+        class Broken(real):
+            def connect(conn):
+                if fail(None, 0) == "connect":
+                    seen.append("connect")
+                    raise ConnectionRefusedError
+                super().connect()
+
+            def request(conn, method, url, body, headers):
+                op = json.loads(body)["op"]
+                seen.append(op)
+                conn.lost = fail(op, seen.count(op)) == "answer"
+                super().request(method, url, body, headers)
+
+            def getresponse(conn):
+                res = super().getresponse()
+                if conn.lost:
+                    res.read()
+                    raise TimeoutError
+                return res
+
+        box.relay.connection = Broken
+        self.addCleanup(setattr, box.relay, "connection", real)
+        return seen
+
+    def rows(self, table):
+        with closing(sqlite3.connect(self.queue.path)) as db:
+            return db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+
+    def test_action_survives_one_failed_connection(self):
+        left = [1]
+        seen = self.faulty(self.a, lambda op, n: "connect" if op is None and left and left.pop() else None)
+        boxes, tickets = self.rows("boxes"), self.rows("tickets")
+        self.a.request("invite")
+        self.assertEqual(seen, ["connect", "create", "create", "ticket"])
+        self.assertEqual((self.rows("boxes"), self.rows("tickets")), (boxes + 2, tickets + 1))
+
+    def test_every_lost_answer_in_pairing_is_applied_once(self):
+        # The relay handled the first call of each kind, but its answer never arrived.
+        lose = lambda op, n: "answer" if n == 1 and op in ("create", "ticket", "join", "activate", "list") else None
+        dave = Inbox(Core(self.root / "Dave"), "Dave", relay.Client(self.port, registration=relay.token()),
+                      {}, lambda: self.time)
+        dave.core.register("a", "test", "agent-a")
+        dave.request("settings", contacts=["a"])
+        boxes, tickets, members = self.rows("boxes"), self.rows("tickets"), self.rows("members")
+        seen = self.faulty(self.a, lose), self.faulty(dave, lose)
+        self.pair(self.a, dave)
+        self.assertEqual(len(self.a.request("members")), members + 1)
+        for calls, op in ((seen[0], "ticket"), (seen[0], "activate"), (seen[0], "list"), (seen[1], "join")):
+            self.assertEqual(calls.count(op), 2, op)
+        self.assertEqual((self.rows("boxes"), self.rows("tickets")), (boxes + 2, tickets + 1))
+
+    def test_revoke_with_lost_answer_is_not_repeated(self):
+        member = next(m["id"] for m in self.a.request("members") if m["name"] == "Bob")
+        seen = self.faulty(self.a, lambda op, n: "answer" if op == "revoke" else None)
+        with self.assertRaises(TimeoutError):
+            self.a.request("revoke", member=member)
+        self.assertEqual(seen, ["revoke"])
+
+    def test_two_failures_report_offline_and_background_sync_tries_once(self):
+        seen = self.faulty(self.a, lambda op, n: "connect")
+        before = json.dumps(self.a.state)
+        with self.assertRaisesRegex(RoomError, "中繼離線"):
+            service.request(self.a, "POST", {"op": "invite"})
+        self.assertEqual(seen, ["connect"] * 2)
+        self.assertEqual(json.dumps(self.a.state), before)
+        self.a.sync()
+        self.assertEqual(len(seen), 3)
+
+    def test_unaccepted_withdrawn_invite_is_hidden_and_old_friend_is_disconnected(self):
+        fid = self.a.request("invite")["friends"][-1]["id"]
+        self.a.request("remove", fid=fid)
+        self.assertEqual([f["id"] for f in self.a.request()["friends"]], [self.fid])
+        self.a.sync()  # Hidden, but its ticket and mailboxes are still cleaned up.
+        self.assertFalse(self.a.state["withdraw"] or self.a.state["cleanup"])
+        self.a.request("remove", fid=self.fid)
+        self.assertEqual(view(self.a, self.fid)["status"], "已斷開")
+        self.b.request("block", fid=self.fid)
+        self.assertEqual(view(self.b, self.fid)["status"], "已封鎖")
+        self.b.request("unblock", fid=self.fid)
+        self.assertEqual(view(self.b, self.fid)["status"], "已斷開")
+
     def test_wrong_code_expired_revoked_and_duplicate_invite(self):
         f = self.a.request("invite")["friends"][-1]
         data = dict(invitation=f["invitation"])
@@ -127,7 +214,7 @@ class Friends(unittest.TestCase):
             send(self.b, f["id"])
         self.a.request("remove", fid=f["id"])
         self.a.sync()
-        self.assertEqual(view(self.a, f["id"])["status"], "已解除")
+        self.assertEqual(view(self.a, f["id"])["status"], "已斷開")
         f = self.a.request("invite")["friends"][-1]
         self.time += relay.DAY
         with self.assertRaises(ValueError):

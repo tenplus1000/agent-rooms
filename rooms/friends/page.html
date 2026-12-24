@@ -197,7 +197,7 @@ function render(){
  const fid=f.id,open=f.status==='已開通',pending=['邀請待接受','待核對'].includes(f.status)
  const header=el('div','','row')
  header.append(el('h2',f.name),el('span',f.status,'badge'))
- page.replaceChildren(header,el('p','對方的聯絡助手 · '+(f.agent||'等待對方接受'),'sub'))
+ page.replaceChildren(header,el('p','對方的聯絡助手 · '+(f.agent||(pending?'等待對方接受':'沒有人接受')),'sub'))
  page.append(el('div','對方看得到你的公開稱呼、助手名稱與寄出的文字。'+(state.approval==='each'?'回信逐封核准。':'自動回覆，每段最多 '+state.rounds+' 個來回。'),'note'))
  if(open||f.status==='暫停')page.append(el('strong','收件箱 '+f.pending+' / '+state.limit+' 則'))
  if(f.invitation){

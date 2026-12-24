@@ -24,6 +24,18 @@ class Full(ValueError):
     """A permanent rejection, not a network outage."""
 
 
+class Unsent(ConnectionError):
+    """No connection was made, so the relay cannot have seen this request."""
+
+
+# Owner actions that leave the relay as after a single call when repeated: a read, a join
+# by the same member with the same ticket, and marking the same member active.
+REPEATABLE = {"list", "join", "activate"}
+# These refuse a second call. Their fresh key has not been shared with anyone yet, so
+# dropping whatever the first one may have left is safe and lets it run again.
+UNDO = {"create": "close", "ticket": "withdraw"}
+
+
 def token():
     return secrets.token_hex(32)
 
@@ -277,6 +289,10 @@ class Client:
         if self.registration:
             headers["Authorization"] = "Bearer " + self.registration
         with closing(self.connection(self.host, self.port, timeout=2)) as conn:
+            try:
+                conn.connect()
+            except OSError as exc:
+                raise Unsent("relay unreachable") from exc
             conn.request("POST", "/v1", json.dumps(dict(op=op, key=key, **args)), headers)
             res = conn.getresponse()
             if res.status == 403:
@@ -286,6 +302,22 @@ class Client:
             if res.status != 200:
                 raise ValueError("relay refused")
             return json.loads(res.read(400000))
+
+    def ask(self, op, key, **args):
+        """For an owner's action, which has no later tick to retry it. Never applies it twice.
+
+        A revoke whose answer was lost is not repeated: the second one would be denied
+        and read as if the owner had lost access."""
+        try:
+            return self.call(op, key, **args)
+        except (OSError, http.client.HTTPException) as exc:
+            sent = not isinstance(exc, Unsent)
+            if sent and op not in REPEATABLE and op not in UNDO:
+                raise
+        time.sleep(.3)
+        if sent and op in UNDO:
+            self.call(UNDO[op], key)
+        return self.call(op, key, **args)
 
 
 if __name__ == "__main__":
