@@ -2,7 +2,20 @@
 import http.client
 import threading
 from contextlib import closing
-from http.server import HTTPServer
+from http.server import HTTPServer, ThreadingHTTPServer
+
+
+class JoiningServer(ThreadingHTTPServer):
+    """server_close() 會等每一條連線處理完。標準的 ThreadingHTTPServer 不等：回應送出後還要寫檔的（通知長連線的紀錄），
+    會寫進正在刪的暫存資料夾。客戶端要先關掉，不然會等到連線逾時。"""
+    daemon_threads = False
+
+
+def close_feed(server, core):
+    """關掉有通知長連線的入口：它最多 10 秒才看一次連線還在不在，發一則叫醒它，再等它寫完最後一行紀錄。"""
+    server.shutdown()
+    core.notifications.publish({})
+    server.server_close()
 
 
 def request_bytes(handler, method, path, headers, body=None, *, timeout):

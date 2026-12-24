@@ -7726,7 +7726,8 @@ function flipSource(target) {
   if (!target.closest("#bar") || !document.body.classList.contains("mobileMap") || mobilePage ||
       S.layers.some(l => l.id !== "selection")) return;
   const input = $("input");
-  if (target.closest("#input") && (input.scrollHeight > input.clientHeight + 1 ||
+  // 空框不算可捲動的草稿：系統字級放大時，提示字就會比框高。
+  if (target.closest("#input") && ((input.value && input.scrollHeight > input.clientHeight + 1) ||
       input.selectionStart !== input.selectionEnd || !getSelection().isCollapsed)) return;
   return $("bar");
 }

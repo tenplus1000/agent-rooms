@@ -29,7 +29,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.core = Core(pathlib.Path(self.tmp.name))
-        self.addCleanup(self.stop_notebook_timer)
+        self.addCleanup(self.stop_notebook_timer, self.core)
         c = self.core
         for sid in ("maint", "resi", "m1", "m2", "loose"):
             c.register(sid, "claude", sid)
@@ -40,9 +40,9 @@ class Base(unittest.TestCase):
         c.move(USER, "m1", self.r1)
         c.move(USER, "m2", self.r2)
 
-    def stop_notebook_timer(self):
-        """取消記事本的計時器；已經開始跑的等它跑完：它發完那則還會寫 gates.json，這時候刪暫存資料夾會刪不掉。"""
-        timer = getattr(self.core, "_notebook_wait", None)
+    def stop_notebook_timer(self, core):
+        """取消這個核心的記事本計時器（同一個資料夾上每多開一個會計時的核心，都要各登記一次）；已經開始跑的等它跑完：它發完那則還會寫 gates.json，這時候刪暫存資料夾會刪不掉。"""
+        timer = getattr(core, "_notebook_wait", None)
         if timer:
             timer.cancel()
             timer.join(10)
@@ -557,8 +557,8 @@ class Notebook(Base):
             self.core.set_notebook(USER, "一二")          # 還在停頓期內又改：從這次重新算
             time.sleep(0.2)
             self.assertEqual(self.desk_posts("resi"), [])
-            deadline = time.time() + 3
-            while not self.desk_posts("resi") and time.time() < deadline:
+            deadline = time.monotonic() + 3               # 系統校時會往前跳幾秒，不能用 time.time() 算期限
+            while not self.desk_posts("resi") and time.monotonic() < deadline:
                 time.sleep(0.05)
         posts = self.desk_posts("resi")
         self.assertEqual(len(posts), 1)
@@ -587,8 +587,9 @@ class Notebook(Base):
             self.core.set_notebook(USER, "重啟前")
             self.core._notebook_wait.cancel()
             again = Core(pathlib.Path(self.tmp.name))
-            deadline = time.time() + 3
-            while time.time() < deadline and (again.state.get("notebook") or {}).get("pending"):
+            self.addCleanup(self.stop_notebook_timer, again)      # pending 一開始就改成 False，那則和存檔還在後面
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and (again.state.get("notebook") or {}).get("pending"):
                 time.sleep(0.05)
         self.assertFalse(again.state["notebook"]["pending"])
 

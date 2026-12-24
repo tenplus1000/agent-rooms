@@ -2673,6 +2673,18 @@ def check_app_pages():
     check("從送到上滑只開私訊", js("chatId") == dm and not visible(".targetList"))
     tap(".activeChat header button:last-child")
     check("左上箭頭回地圖", no_page())
+    # 字級放大：空框的提示字比框高，不能當成可捲動的草稿
+    js("$('input').style.fontSize = '20.8px'"); settle()
+    tall = js("!$('input').value && $('input').scrollHeight > $('input').clientHeight + 1")
+    gesture((*center("#input"), 0, -160))
+    until("!!chatId", 3)
+    check("字級放大時，從空的打字框上滑照樣開私訊", tall and js("chatId") == dm)
+    if js("!!chatId"):
+        tap(".activeChat header button:last-child")
+    js(r"$('input').value='aaa\n'.repeat(20); fitInput(); $('input').scrollTop=0")
+    gesture((*center("#input"), 0, -136))
+    check("字級放大時，長草稿照舊在框裡捲動、不翻頁", no_page() and js("$('input').scrollTop > 0"))
+    js("$('input').style.fontSize = ''; $('input').value = ''; fitInput()"); settle()
     call("POST", "/api/global", session="r", kind=""); sync()
     js("__pageChat.length = 0")
     gesture((*center("#input"), 0, -160))
@@ -4166,7 +4178,7 @@ def _():
         check_buttons(mobile)
 
 
-@section("獨立頁面", 23)
+@section("獨立頁面", 25)
 def _():
     device(True)
     check_app_pages()

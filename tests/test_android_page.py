@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from rooms import server
+from tests.http_case import JoiningServer, close_feed
 from rooms.core import Core
 
 REPO = Path(__file__).resolve().parent.parent
@@ -74,7 +75,7 @@ class Versions(unittest.TestCase):
     def test_every_answer_tells_the_core_version(self):
         with tempfile.TemporaryDirectory() as d:
             core = Core(Path(d))
-            httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(core, remote=True))
+            httpd = JoiningServer(("127.0.0.1", 0), server.make_handler(core, remote=True))
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             try:
                 key = core.issue_key(server.USER, server.USER, "phone")["key"]
@@ -90,8 +91,7 @@ class Versions(unittest.TestCase):
                         self.assertEqual(resp.headers["X-Rooms-Api"], str(server.API), path)
                         self.assertIn(resp.headers["X-Rooms-Lang"], ("zh", "en"), path)
             finally:
-                httpd.shutdown()
-                httpd.server_close()
+                close_feed(httpd, core)
 
 
 if __name__ == "__main__":

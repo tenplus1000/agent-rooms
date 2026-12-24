@@ -8,10 +8,10 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from tests.http_case import JoiningServer, close_feed
 from tests.platforms import covers, simulate
 
 from rooms import clipwatch, notifications
@@ -223,10 +223,9 @@ class CoreTest(unittest.TestCase):
         self.local, self.remote = self.serve(False), self.serve(True)
 
     def serve(self, remote):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core, remote=remote))
+        server = JoiningServer(("127.0.0.1", 0), make_handler(self.core, remote=remote))
         threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+        self.addCleanup(close_feed, server, self.core)
         return server.server_port
 
     def request(self, port, method, body=None, headers=None, who=USER):

@@ -6,12 +6,12 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 from rooms import notifications
 from rooms.core import Core, USER
 from rooms.server import make_handler
+from tests.http_case import JoiningServer, close_feed
 
 
 class NotificationsTest(unittest.TestCase):
@@ -25,11 +25,10 @@ class NotificationsTest(unittest.TestCase):
         self.core.register("agent", "claude", "Maple")
         self.member = self.core.issue_key(USER, "agent")["key"]
         self.room = self.core.create_room(USER, "Garden", owner="agent")["room_id"]
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core, remote=True))
+        server = JoiningServer(("127.0.0.1", 0), make_handler(self.core, remote=True))
         self.addr = server.server_address
         threading.Thread(target=server.serve_forever, args=(.01,), daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+        self.addCleanup(close_feed, server, self.core)
 
     def open(self, key, status=200, last_id=None, query=""):
         conn = http.client.HTTPConnection(*self.addr, timeout=3)

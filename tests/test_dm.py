@@ -267,7 +267,8 @@ class ViewingTest(DmBase):
             report("d1", "tablet", on=True, n=2)
         revision = self.core.wait_for_overview_change(-1, 0)
         self.core.wait_for_overview_change(revision, 3)
-        time.sleep(0.05)
+        with self.core.cond:                       # 過期是先通知、後寫紀錄，整段拿著鎖：拿得到鎖就是寫完了
+            pass
         text = (self.core.data / "dm_view_log.jsonl").read_text(encoding="utf-8")
         rows = [json.loads(line) for line in text.splitlines()]
         self.assertEqual([(r["op"], r["client"], r["sent_from"]) for r in rows],
