@@ -1005,6 +1005,89 @@ def check_at_order(mobile, room, other):
     key("Escape"); js(f"document.querySelector('{box}').value = ''; Object.keys(S.wins).forEach(closeWin)")
 
 
+def suggest_rows():
+    return js("""$('suggest').style.display !== 'block' ? [] : [...document.querySelectorAll('#suggest div')]
+        .map(d => d.className === 'atsep' ? '--' + d.textContent : d.firstChild.textContent)""") or []
+
+
+def check_target_follows():
+    """電腦：開視窗就換掉底下那欄的目標（訊息真的送到那間）、名單開著時換房會重排、專屬管道照一般房分組。"""
+    r3 = call("POST", "/api/rooms", name="專案丙")["room_id"]
+    call("POST", "/api/register", session="b1", kind="claude", name="乙一")
+    call("POST", "/api/move", session="b1", room_id=r2, **{"as": "b1"})
+    desk = call("POST", "/api/desk", session="m")["room_id"]
+    call("POST", "/api/register", session="d1", kind="claude", name="管道成員")
+    call("POST", "/api/move", session="d1", room_id=desk)
+    call("POST", f"/api/rooms/{r2}/post", text=f"乙房訊息，見 {r1} #1", **{"as": "b1"})
+    sync(); js("fitAll()"); settle(1)
+    roof = lambda r: f'#svg [data-room="{r}"] [data-roof]'
+
+    def press(sel):
+        click(*center(sel)); settle(1)
+
+    def clear():
+        js("Object.keys(S.wins).forEach(closeWin); setMulti([]); $('input').value = ''; hideSuggest()"); settle(.5)
+
+    def lands(text, room):
+        """在底下那欄真的打字送出，回傳是不是只出現在那一間。"""
+        press("#input"); type_text(text); settle(.3); key("Enter")
+        until("!$('input').value")
+        rooms_ = [r["room_id"] for r in call("GET", "/api/overview")["rooms"]]
+        return [r for r in rooms_ if any(e.get("text") == text for e in call("GET", f"/api/rooms/{r}/history"))] == [room]
+
+    def grouped(own, other):
+        rows = suggest_rows()
+        cut = rows.index("--其他房間") if "--其他房間" in rows else -1
+        return cut > 0 and all("@" + n in rows[1:cut] for n in own) and all("@" + n in rows[cut:] for n in other)
+
+    press(f'.bubble[data-bubble="{r2}"] .txt')
+    shot("開房後底部框的送到")
+    check("從泡泡開房：底部框的「送到」換成那間", "專案乙" in js("$('targetName').textContent"))
+    press(roof(r2))
+    check("從泡泡開房後再點地圖上那間：還是選著", js("S.sel") == r2)
+    press(roof(r2))
+    check("再點一次才取消選取", not js("S.sel"))
+    press(roof(r2))
+    check("從泡泡開房：底部框的訊息送到那間", lands("泡泡進來說的", r2))
+    press(f'.win[data-win="{r2}"] .msgref')
+    check("從訊息連結跳房：底部框的訊息送到那間", lands("連結進來說的", r1))
+    press(f'.win[data-win="{r1}"] header button:last-child')
+    press(f'.win[data-win="{r2}"] .wform textarea')
+    check("點回還開著的視窗：底部框的訊息送到那間", lands("點回來說的", r2))
+    press(roof(r3)); press(f'.win[data-win="{r2}"] .log')
+    key("Escape"); settle(.5)
+    check("點回還開著的視窗後，Esc 照樣關掉它", js("Object.keys(S.wins).length") == 0)
+    clear(); press(roof(r3)); js(f"openPushedRoom('{r1}')"); settle(1)
+    check("選著別間時從通知進房：底部框的訊息送到通知那間", lands("通知進來說的", r1))
+    js(f"openWin('{desk}')"); settle(1)
+    check("開專屬管道：底部框切到那個職位、訊息送到管道", js("S.mode") == "m" and lands("管道裡說的", desk))
+    press('#outside [data-global="m"]')
+    check("開專屬管道後點那顆職位鈕：還是選著", js("S.mode") == "m")
+    js("openDm(S.ov.agents.find(a => a.session === 'a2'))"); settle(1)
+    check("開私訊：底部框的目標不變", js("Object.values(S.wins).some(w => w.dm)") and js("S.mode") == "m" and not js("S.sel"))
+    clear(); call("POST", f"/api/rooms/{r3}/hide", hidden=1); sync()
+    js(f"openWin('{r3}')"); settle(1); sync()
+    check("隱藏的房開著視窗：重抓後底部框照樣送到那間", lands("隱藏的房說的", r3))
+    call("POST", f"/api/rooms/{r3}/hide", hidden=0); clear(); sync()
+
+    press("#input"); type_text("@"); settle(.4)
+    before = "--其他房間" in suggest_rows()
+    press(roof(r1))
+    shot("先打@再換房的名單")
+    check("先打 @ 再選房：名單照那間重排", not before and grouped(["主持甲", "工人A", "工人B"], ["乙一", "管道成員"]))
+    key("ArrowDown"); at_ = js("suggOn"); js("render()"); settle(.2)
+    check("目標沒變時重畫：名單選到哪一個照舊", at_ > 0 and js("suggOn") == at_)
+    press(roof(r2))
+    check("名單開著再換一間：又照新的那間重排", grouped(["乙一", "雲端甲"], ["主持甲", "管道成員"]))
+    press('#outside [data-global="m"]')
+    shot("專屬管道的名單")
+    check("專屬管道（底部框）：管道成員在最前、別房的在分隔行下", suggest_rows()[1:2] == ["@管道成員"] and grouped(["管道成員"], ["主持甲", "乙一"]))
+    clear(); js(f"openWin('{desk}')"); settle(1)
+    press(f'.win[data-win="{desk}"] .wform textarea'); type_text("@"); settle(.4)
+    check("專屬管道（視窗裡的框）：一樣分組", suggest_rows()[1:2] == ["@管道成員"] and grouped(["管道成員"], ["主持甲", "乙一"]))
+    js(f"""document.querySelector('.win[data-win="{desk}"] .wform textarea').value = ''"""); clear()
+
+
 def double_tap(x, y):
     """連點兩下（頁面認得的間隔是 380 毫秒），等頁面真的收到兩次放開才往下。"""
     js("window.__taps = 0; window.__tapped ||= addEventListener('pointerup', () => { window.__taps++; }, true) || true")
@@ -3938,6 +4021,12 @@ def _():
     for mobile in (False, True):
         device(mobile)
         check_at_order(mobile, r1, r2)
+
+
+@section("底部框跟著視窗", 17)
+def _():
+    device(False)
+    check_target_follows()
 
 
 @section("私訊（電腦）", 30, slow=True)

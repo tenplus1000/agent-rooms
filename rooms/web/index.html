@@ -1868,7 +1868,7 @@ function render() {
     if (!chatId) drawChats();
     if (!document.body.classList.contains("mobileMap")) {
       if (!chatId) drawOutside();
-      drawTools(); updateTarget(); placeRoombar(); drawDeskFloat(); return;
+      drawTools(); updateTarget(); placeRoombar(); drawDeskFloat(); syncSuggest(); return;
     }
   }
   const svg = $("svg"); svg.replaceChildren(defs());
@@ -1877,7 +1877,7 @@ function render() {
   rooms().map((r, i) => [r, roomPos(r, i)]).sort((a, b) => a[1][1] - b[1][1] || a[1][0] - b[1][0])
     .forEach(([r, pos]) => drawRoom(svg, overlay, r, pos));
   drawOutside(); drawTools();
-  updateTarget(); placeRoombar(); drawDeskFloat();
+  updateTarget(); placeRoombar(); drawDeskFloat(); syncSuggest();
 }
 // 地板投影內左右各兩席，避開前方正中的主持。第五席在後方兩條斜線之間。
 // 第三欄記錄哪一側靠近斜線，這邊的角標改放球旁邊。
@@ -2349,7 +2349,7 @@ function drawOutside() {
       if (mobileLayout()) {
         mobilePage = ""; S.multi.clear(); S.addRooms = false;
       }
-      S.mode = S.mode === key ? null : key;
+      S.mode = S.mode === key && !tookFollowed(key) ? null : key; followed = null;
       if (S.mode) S.sel = null;
       render();
       // 第一次用這個職位時，先建立專屬管道讓虛線房也能浮出。
@@ -3195,6 +3195,26 @@ async function fillNotes(roomId) {
       el("span", { class: "when", text: when(t.updated || t.opened) }),
       el("button", { text: "知道了", on: { click: () => close([t.id]) } })));
 }
+// 電腦：底下那欄跟著眼前的視窗走，開視窗（或點回已開著的）就選取那間；專屬管道切到那個職位。私訊只在自己的視窗裡說話，不動選取。
+// 回傳有沒有換。followed：這個選取是開視窗帶來的，使用者接著點那間（或那顆職位鈕）是要選它，不是取消；再點一次才取消
+let followed = null;
+function tookFollowed(key) { const was = followed === key; followed = null; return was; }
+function followWin(roomId) {
+  const r = mobileLayout() ? null : roomOf(roomId);
+  if (!r || r.dm) return false;
+  const mode = r.desk || null, sel = r.desk ? null : roomId;
+  if (S.mode === mode && S.sel === sel && !S.multi.size) return false;
+  S.multi.clear(); S.addRooms = false; S.mode = mode; S.sel = sel; followed = mode || sel;
+  render();
+  return true;
+}
+// 選取剛長出來的那一層不能壓在視窗上面，不然 Esc 關不掉眼前的視窗
+function raiseTarget(roomId) {
+  const w = S.wins[roomId];
+  if (!w || !followWin(roomId) || S.layers.at(-1)?.id !== "selection") return;
+  removeLayer(w.layer);
+  w.layer = pushLayer(() => closeWin(roomId));
+}
 async function openWin(roomId) {
   // 前景只留一扇：從已置頂的視窗點進別房（新開或已開）都要看得到。
   for (const w of Object.values(S.wins)) w.el.style.zIndex = "";
@@ -3208,11 +3228,13 @@ async function openWin(roomId) {
       w.layer = pushLayer(() => closeWin(roomId));
       syncChat();
     }
+    raiseTarget(roomId);
     return;
   }
   let r = roomOf(roomId);
   if (!r) { S.ov = await api("GET", "/api/overview"); r = roomOf(roomId); }
   if (!r) return toast("找不到這間房：" + roomId);
+  followWin(roomId);
   const n = Object.keys(S.wins).length;
   const log = el("div", { class: "log" }), notes = el("div", { class: "notes", style: "display:none" });
   const win = el("div", { class: "win", "data-win": roomId, style: `left:${Math.min(innerWidth - 480, 80 + n * 40)}px;top:${80 + n * 34}px` },
@@ -3226,6 +3248,7 @@ async function openWin(roomId) {
     notes, log, el("div", { class: "dmdo", tabindex: "0", hidden: "" }),
     el("div", { class: r.dm ? "dmbar" : "dmbar roomRuns", role: "status" }), winForm(roomId));
   document.body.append(win);
+  win.addEventListener("pointerdown", e => { if (!e.target.closest("header button")) raiseTarget(roomId); }, true);   // 輸入框會擋住冒泡，所以在捕獲階段接
   bindReplySwipe(log, roomId);
   dragWin(win, roomId);
   dropFiles(win, () => formFiles(win));
@@ -4134,7 +4157,7 @@ function dragWin(win, roomId) {
 }
 
 // ── 選房間、房間的操作 ───────────────────────────
-function selectRoom(id) { S.multi.clear(); S.sel = S.sel === id ? null : id; if (S.sel) S.mode = null; render(); }
+function selectRoom(id) { S.multi.clear(); S.sel = S.sel === id && !tookFollowed(id) ? null : id; followed = null; if (S.sel) S.mode = null; render(); }
 S.multi = new Set();                                   // Ctrl（或 Shift）＋左鍵、Ctrl＋拖框選的房間，拖其中一間就一起搬
 function toggleMulti(id) {
   if (!S.multi.size && S.sel) S.multi.add(S.sel);
@@ -4429,7 +4452,7 @@ async function newRoom() {
     mobilePage = ""; S.sel = room.room_id;
     await refresh(); fitMobileMap(); return;
   }
-  S.sel = room.room_id; refresh();
+  S.mode = null; S.sel = room.room_id; refresh();
 }
 // 整間房都沒人顧了：房裡的人全部下線，而且負責人（不是使用者的話）也下線或不在了。
 // 負責人暫時去別間房時不在 members 裡，但那間照樣是他的（例如去別間房送東西），不算沒人顧
@@ -6707,7 +6730,18 @@ async function send() {
   finally { sending.delete(draft); }
 }
 // @ 跳出名單：底下那欄和對話視窗的輸入框共用；sugIn 是正在打字的那個框。全形＠也算
-let sugg = [], suggOn = 0, sugIn = null;
+let sugg = [], suggOn = 0, sugIn = null, sugHere = null;
+// 正在打字的框會送到哪間：視窗裡的框就是那間；底下那欄看現在的目標。沒選房間（地圖上）回 null
+function suggestRoom() {
+  const winId = Object.keys(S.wins).find(id => S.wins[id].el.contains(sugIn));
+  const t = winId ? { kind: "room", room: winId } : targetInfo();
+  return (t.kind === "room" ? roomOf(t.room) : S.mode && S.ov.rooms.find(r => r.desk === S.mode)) || null;
+}
+// 名單開著時換了目標：照新的那間重排。目標沒變就不動，選到哪一個照舊
+function syncSuggest() {
+  if (!sugg.length || sugIn !== $("input") || suggestRoom()?.room_id === sugHere) return;
+  hideSuggest(); onInput();
+}
 function onInput(e) {
   sugIn = (e && e.target) || $("input");
   const v = sugIn.value, pos = sugIn.selectionStart;
@@ -6717,13 +6751,12 @@ function onInput(e) {
   // 全部的人。選了房間：@全部、本房成員（主持在前）、維修／常駐、分隔行、其他房的人；沒選房間（地圖上）照原本順序
   const roomIndex = new Map(S.ov.rooms.map(r => [r.room_id, r]));
   const roomName = id => roomIndex.get(id)?.name || id;
-  const winId = Object.keys(S.wins).find(id => S.wins[id].el.contains(sugIn));
-  if (S.wins[winId || chatId]?.dm) return hideSuggest();       // 私訊叫不到別人，不跳名單
-  const t0 = winId ? { kind: "room", room: winId } : targetInfo();
-  const here = t0.kind === "room" && !roomIndex.get(t0.room)?.desk ? roomIndex.get(t0.room) : null;
+  const here = suggestRoom();
+  if (here?.dm) return hideSuggest();                          // 私訊叫不到別人，不跳名單
+  sugHere = here?.room_id;
   const everyone = { name: "全部", hint: "這間房的每個人" };
   const glob = globals().map(g => ({ name: callOf(g), hint: g.kind === "maintainer" ? "維修" : "常駐" }));
-  const inRoom = agents().filter(a => a.room_id && !(S.ov.globals || {})[a.session] && !roomIndex.get(a.room_id)?.desk);
+  const inRoom = agents().filter(a => a.room_id && !(S.ov.globals || {})[a.session]);
   const compare = new Intl.Collator().compare;
   inRoom.sort((a, b) => (!!a.off - !!b.off) || compare(roomName(a.room_id), roomName(b.room_id)) || compare(a.name, b.name));
   const entry = a => ({ name: a.name, hint: roomName(a.room_id) + (a.off ? "・下線" : ""), dim: !!a.off });
@@ -8156,7 +8189,7 @@ function paintOverview(firstLoad) {
   }
   if (first) { store.set("seen", seenSeq); store.set("born", roomBorn); }
   for (const id of [...S.multi]) if (!rooms().find(r => r.room_id === id)) S.multi.delete(id);
-  if (S.sel && !rooms().find(r => r.room_id === S.sel)) S.sel = null;     // 選著的房被隱藏（或刪了）
+  if (S.sel && !rooms().find(r => r.room_id === S.sel) && !(S.wins[S.sel] && roomOf(S.sel))) S.sel = null;     // 選著的房被隱藏（或刪了）；隱藏的房開著視窗時照樣送到那間
   drawHiddenButton();      // 先更新按鈕寬度，讓第一列晶片接在正確位置
   render();
   if (S.hidFill) S.hidFill();
