@@ -1,4 +1,13 @@
 {
+"全域公告：{0}（到 {1}）": "Global announcement: {0} (until {1} Taipei time)",
+"全域公告：主持醒來才看到，不會叫醒任何人": "Global announcements appear when leads wake up. They never wake anyone up.",
+"開始時間（台北時間，預設立即）": "Start time in Taipei (default: now)",
+"到期時間（台北時間，例如 2026-12-25 16:00）": "End time in Taipei, e.g. 2026-12-25 16:00",
+"公告時間請填台北時間，例如 2026-12-25 16:00": "Enter a Taipei time, e.g. 2026-12-25 16:00",
+"沒有這則公告：{0}": "No such announcement: {0}",
+"只有使用者和全域角色能管理公告": "Only the user and global roles can manage announcements",
+"公告文字請填 1 到 500 字": "Enter an announcement of 1 to 500 characters",
+"到期時間必須晚於現在和開始時間": "Expiration must be in the future and after the start time",
 "朋友": "Friends",
 "有新的朋友來信": "New mail from a friend",
 "朋友來信禁止使用任何工具": "All tools are disabled for a friend message",

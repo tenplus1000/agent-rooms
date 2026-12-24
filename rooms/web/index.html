@@ -205,7 +205,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .row span:first-child { width: 22px; }
 .calform { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .calform input { width: 100%; box-sizing: border-box; }
-/* 個人面板：佔大部分畫面；上面兩個分頁（行程、待辦），待辦裡再分記事本、看板 */
+/* 個人面板：佔大部分畫面；上面三個分頁（行程、待辦、公告），待辦裡再分記事本、看板 */
 .dialog.mep { width: min(1280px, 96vw); height: min(880px, 90vh); display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 16px; }
 .mep .me-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .mep .me-head h3 { margin: 0; }
@@ -217,6 +217,20 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .mep .me-body, .mep .me-view, .mep .me-cal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .mep .me-sub { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 12px; margin-bottom: 8px; }
 .mep .me-sub .me-mode { margin-left: auto; font-size: 12px; }
+.mep .announcements { width: min(760px, 100%); margin: 0 auto; overflow: auto; padding: 8px 4px; }
+.announcements form { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 20px; }
+.announcements label { display: block; min-width: 0; }
+.announcements label > * { display: block; margin-top: 6px; }
+.announcements textarea { resize: vertical; min-height: 76px; }
+.announcements .until { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.announcements .until label { flex: 1 1 230px; }
+.announcements .until input { margin-bottom: 0; min-height: 38px; color-scheme: dark; }
+.announcements button { min-height: 38px; padding: 6px 14px; }
+.announcements button[type=submit] { background: var(--accent); color: var(--bg); font-weight: 600; }
+.announcements article { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding: 14px 0; }
+.announcements article > div { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.announcements small { display: block; color: var(--dim); }
+.announcements strong { color: var(--accent); margin-right: 8px; }
 .mep .me-saved { margin-left: auto; }
 .mep .me-saved.bad { color: var(--bad); }
 .mep textarea.notebook { flex: 1; min-height: 0; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line);
@@ -4741,7 +4755,7 @@ function calUpcoming() { return ((S.ov && S.ov.calendar) || []).filter(e => e.da
 function calCard() {
   const up = calUpcoming(), next = up[0], todo = (S.ov && S.ov.plan_open) || 0;
   const counts = [todo && `待辦 ${todo}`, up.length && `行程 ${up.length}`].filter(Boolean);
-  const tip = ["打開個人：行程與待辦", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
+  const tip = ["打開個人：行程、待辦與公告", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
   return el("button", { class: "mebtn", "data-mecard": "1", title: tip, on: { click: () => mePanel() } },
     el("span", { class: "me-l" }, icon("person"), el("b", { text: "個人" })),
     counts.length ? el("span", { class: "me-n", "data-mecount": "1", text: counts.join(" · ") }) : null);
@@ -4768,15 +4782,71 @@ function mePanel(tab = store.get("meTab", "cal")) {
     if (stop) stop();
     stop = null;
     store.set("meTab", which);
-    tabs.replaceChildren(...[["cal", "行程"], ["todo", "待辦"]].map(([k, t]) =>
+    tabs.replaceChildren(...[["cal", "行程"], ["todo", "待辦"], ["notice", "公告"]].map(([k, t]) =>
       el("button", { class: "me-tab" + (k === which ? " on" : ""), role: "tab", "aria-selected": String(k === which), "data-metab": k, text: t,
         on: { click: () => show(k) } })));
     body.replaceChildren();
-    stop = (which === "cal" ? calTab : todoTab)(body);
+    stop = ({ cal: calTab, todo: todoTab, notice: noticeTab })[which](body);
   }
-  show(tab === "todo" ? "todo" : "cal");
+  show(["todo", "notice"].includes(tab) ? tab : "cal");
   document.body.append(layer);
   pushLayer(() => { if (stop) stop(); layer.remove(); });
+}
+function noticeTab(host) {
+  const text = el("textarea", { required: true, maxlength: 500, rows: 3, placeholder: "寫給各房主持和全域角色的公告" });
+  const until = el("input", { type: "datetime-local", required: true });
+  const submit = el("button", { type: "submit", text: "新增公告" });
+  const list = el("div", { "aria-live": "polite", text: "讀取中…" });
+  const format = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", dateStyle: "short", timeStyle: "short" });
+  const stamp = iso => format.format(new Date(iso));
+  host.append(el("div", { class: "announcements" },
+    el("h3", { text: "全域公告" }),
+    el("p", { text: "各房主持和全域角色下次醒來時會看到有效公告。公告不會叫醒任何人，也不會貼到房間。" }),
+    el("form", { on: { submit: add } },
+      el("label", {}, "公告文字", text),
+      el("div", { class: "until" }, el("label", {}, "到期時間（台北時間）", until), submit)),
+    el("h3", { text: "公告清單" }), list));
+  let timer, closed = false;
+  function fill(items) {
+    if (closed) return;
+    clearTimeout(timer);
+    const now = Date.now();
+    let next = Infinity;
+    list.replaceChildren();
+    if (!items.length) list.textContent = "還沒有公告。";
+    for (const n of items) {
+      const start = Date.parse(n.start), end = Date.parse(n.until);
+      const state = now < start ? "尚未開始" : now < end ? "生效中" : "已到期";
+      if (now < end) next = Math.min(next, now < start ? start : end);
+      list.append(el("article", { "data-notice": n.id },
+        el("div", {}, el("small", {}, el("strong", { text: state }), n.id + " · " + n.by),
+          el("div", { text: n.text }), el("small", { text: stamp(n.start) + " – " + stamp(n.until) })),
+        el("button", { text: "刪除", on: { click: () => remove(n) } })));
+    }
+    if (next < Infinity) timer = setTimeout(() => fill(items), Math.min(next - now, 2147483647));
+  }
+  async function reload() {
+    try { fill(await api("GET", "/api/announcements")); }
+    catch (e) { list.textContent = "讀不到：" + e.message; }
+  }
+  async function add(event) {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try {
+      await api("POST", "/api/announcements", { text: text.value, until: until.value });
+      text.value = until.value = "";
+      await reload();
+    } catch (e) { toast("沒成功：" + e.message); }
+    finally { submit.disabled = false; }
+  }
+  async function remove(n) {
+    if (!await dialog({ title: "刪除這則公告？", text: n.text, ok: "刪除", danger: true })) return;
+    try { await api("POST", "/api/announcements/remove", { id: n.id }); await reload(); }
+    catch (e) { toast("沒成功：" + e.message); }
+  }
+  reload();
+  return () => { closed = true; clearTimeout(timer); };
 }
 function calTab(host) {
   const list = el("div", { class: "scroll", style: "max-height:none;flex:1;min-height:0" });

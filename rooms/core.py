@@ -24,6 +24,7 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from rooms import i18n, judge, perms
 from rooms.i18n import tr
@@ -99,6 +100,21 @@ class RoomError(Exception):
 
 def _now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _notice_time(value):
+    """命令列與 datetime-local 都是台北時間，存成帶時區的 UTC。"""
+    try:
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d", value):
+            raise ValueError
+        local = datetime.datetime.fromisoformat(value).replace(tzinfo=ZoneInfo("Asia/Taipei"))
+        return local.astimezone(datetime.timezone.utc).isoformat()
+    except (ValueError, OverflowError):
+        raise RoomError(tr("公告時間請填台北時間，例如 2026-12-25 16:00"), 400)
+
+
+def _notice_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 # 工具的分類：畫面右側照這三類排，加新工具時照該類的模板填（見 contrib/tool-templates.md）
@@ -3243,7 +3259,8 @@ class Core:
                         self._dm_given[room_id] = rows[-1]["seq"]
                     self._save_listen(consume, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": now, "events": rows}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": now, "events": rows,
+                            **self._notice_context(session)}
                 left = deadline - time.time()
                 if left <= 0:
                     # 只剩他自己的事件時推進游標，不然下次還會掃到它們
@@ -3654,6 +3671,56 @@ class Core:
             return dict(task)
 
     # ──使用者的總覽 ─────────────────────────────────────
+
+    # 公告只隨原本的脈絡送出。寫入用 _save，不發事件、不喚醒 listen，也不排到期計時器。
+    def _active_notices(self, actor):
+        notices = self.state.get("announcements")
+        if not notices or not actor or not (self._admin(actor) or any(
+                r.get("owner") == actor and not r.get("dm") for r in self.state["rooms"].values())):
+            return []
+        now = _notice_now()
+        return [dict(n) for n in notices if n["audience"] == "hosts" and n["start"] <= now < n["until"]]
+
+    def _notice_context(self, actor):
+        active = self._active_notices(actor)
+        return {"announcements": active} if active else {}
+
+    def notices(self, actor):
+        """管理者可以整理排程和已到期的公告，其他人只看自己這一刻會收到的。"""
+        with self.cond:
+            if not self._admin(actor):
+                return self._active_notices(actor)
+            return [dict(n) for n in self.state.get("announcements", ())]
+
+    def notice_add(self, actor, text, until, start=None):
+        with self.cond:
+            if not self._admin(actor):
+                raise RoomError(tr("只有使用者和全域角色能管理公告"), 403)
+            text = " ".join(text.split()) if isinstance(text, str) else ""
+            if not text or len(text) > 500:
+                raise RoomError(tr("公告文字請填 1 到 500 字"), 400)
+            now = _notice_now()
+            start = now if start is None else _notice_time(start)
+            until = _notice_time(until)
+            if until <= max(now, start):
+                raise RoomError(tr("到期時間必須晚於現在和開始時間"), 400)
+            self.state["announcement_seq"] = self.state.get("announcement_seq", 0) + 1
+            notice = {"id": f"N{self.state['announcement_seq']}", "text": text, "start": start, "until": until,
+                      "by": self.name_of(actor), "creator": actor, "audience": "hosts"}
+            self.state.setdefault("announcements", []).append(notice)
+            self._save()
+            return dict(notice)
+
+    def notice_remove(self, actor, notice_id):
+        with self.cond:
+            if not self._admin(actor):
+                raise RoomError(tr("只有使用者和全域角色能管理公告"), 403)
+            for n in self.state.get("announcements", ()):
+                if n["id"] == notice_id:
+                    self.state["announcements"].remove(n)
+                    self._save()
+                    return n
+            raise RoomError(tr("沒有這則公告：{0}", notice_id), 404)
 
     def calendar(self, actor=None):
         """使用者的行程，照日期時間排。使用者與全域角色看全部；一般成員只看標了自己房間的。"""
@@ -4398,7 +4465,7 @@ class Core:
                 view["neighbors"] = self.neighbors(rid)
                 rooms.append(view)
             return {"rooms": rooms, "agents": agents, "globals": self._shown_globals(), "role_titles": self.role_titles(),
-                    "role_perms": self.role_perms(),
+                    "role_perms": self.role_perms(), **self._notice_context(actor),
                     "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": {k: tr(v) for k, v in TOOL_KINDS.items()},
                     "handoff": self._handoffs.ids() if actor == USER else [],     # 只有代號，內容另外拿
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": owner_label()},

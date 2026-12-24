@@ -597,6 +597,12 @@ def make_handler(core, remote=False):
                 return core.role_perms()
             if method == "POST" and path == "/api/role_title":
                 return core.set_role_title(actor, a.get("kind", ""), a.get("title", ""))
+            if method == "GET" and path == "/api/announcements":
+                return core.notices(actor)
+            if method == "POST" and path == "/api/announcements":
+                return core.notice_add(actor, a.get("text"), a.get("until"), a.get("start"))
+            if method == "POST" and path == "/api/announcements/remove":
+                return core.notice_remove(actor, a.get("id"))
             if method == "GET" and path == "/api/calendar":
                 return core.calendar(actor)
             if method == "POST" and path == "/api/calendar":

@@ -5132,6 +5132,41 @@ def _():
     key("Escape"); settle(0.4)
 
 
+@section("全域公告", 10)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        width = 412 if mobile else 1400
+
+        def press(selector):
+            if mobile:
+                tap(selector)
+            else:
+                click(*center(selector))
+                settle()
+
+        if mobile:
+            tap("#mobileMenu")
+        press("[data-mecard]")
+        press("[data-metab=notice]")
+        check(f"{width} 個人可開公告", visible(".announcements form") and "還沒有公告" in js("document.querySelector('.announcements').innerText"))
+        js("""document.querySelector('.announcements textarea').value='本週開成員優先使用 claude，額度可自由使用。';
+              document.querySelector('.announcements input').value='2035-12-25T16:00'""")
+        press(".announcements button[type=submit]")
+        rows = call("GET", "/api/announcements")
+        check(f"{width} 新增公告，台北時間存 UTC", len(rows) == 1 and rows[0]["until"] == "2035-12-25T08:00:00+00:00")
+        line = js("document.querySelector('[data-notice]')?.innerText") or ""
+        check(f"{width} 清單有狀態、文字和台北到期時間", all(k in line for k in ("生效中", "優先使用 claude", "2035-12-25 16:00")))
+        check(f"{width} 公告欄未溢出", js("""[...document.querySelectorAll('.mep, .announcements, .announcements form, [data-notice]')]
+              .every(n => n.scrollWidth <= n.clientWidth + 1 && n.getBoundingClientRect().right <= innerWidth)"""))
+        shot(f"全域公告-{width}")
+        press("[data-notice] button")
+        js("[...document.querySelectorAll('.dialog button')].filter(b => b.textContent === '刪除').pop().click()")
+        settle()
+        check(f"{width} 確認刪除公告", not visible("[data-notice]") and call("GET", "/api/announcements") == [])
+        press(".me-close")
+
+
 @section("個人與看板", 101, slow=True)
 def _():
     helper()
@@ -5141,7 +5176,7 @@ def _():
     shot("左欄個人按鈕（沒有數字）")
     js("document.querySelector('[data-mecard]').click()"); settle(0.5)
     check("個人是大的面板", js("(() => { const b = document.querySelector('.dialog.mep').getBoundingClientRect(); return b.width > innerWidth * 0.8 && b.height > innerHeight * 0.75; })()"))
-    check("上面兩個分頁：行程、待辦", js("[...document.querySelectorAll('.mep [data-metab]')].map(b => b.textContent).join()") == "行程,待辦")
+    check("上面三個分頁：行程、待辦、公告", js("[...document.querySelectorAll('.mep [data-metab]')].map(b => b.textContent).join()") == "行程,待辦,公告")
     js("document.querySelector('.mep [data-metab=\"cal\"]').click()"); settle(0.3)
     js("""(() => { document.querySelector('[data-caldate]').value='2030-01-02'; document.querySelector('[data-caltime]').value='14:00';
         document.querySelector('[data-caltitle]').value='去課堂'; document.querySelector('[data-caladd]').click(); })()"""); settle(1)

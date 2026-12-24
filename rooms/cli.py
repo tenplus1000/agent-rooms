@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
 from rooms import i18n, perms
@@ -560,7 +561,7 @@ def hook():
                 return rewake(session)
             return rewake(session, lambda: answer_dm(payload, session, started))
         full = event_name == "UserPromptSubmit"
-        overview = _quick("GET", "/api/overview", {})
+        overview = _quick("GET", "/api/overview", {"as": session})
         if not full and overview and any(a["session"] == session and a.get("wait_turn") for a in overview.get("agents", [])):
             return                # 設了「做事中先不打擾」：做事途中不插話，留給這一輪結束後的等待者（或背景的下一輪）送
         if not full and not os.environ.get("ROOMS_DISPATCHED") and user_turn(session):
@@ -577,7 +578,8 @@ def hook():
         rooms = _quick("GET", "/api/rooms", {"as": session}) or []
         room = next((r for r in rooms if any(m["session"] == session for m in r["members"])), None)
         me = room and next(m for m in room["members"] if m["session"] == session)
-        if not me and not any(a["session"] == session and a.get("dm") for a in (overview or {}).get("agents", [])):
+        notices = notice_lines(overview) if full else []
+        if not me and not notices and not any(a["session"] == session and a.get("dm") for a in (overview or {}).get("agents", [])):
             return
         # 房間叫醒那一輪也會觸發 UserPromptSubmit（task-notification），那不是使用者開口
         head = str(payload.get("prompt", ""))[:200]
@@ -594,7 +596,8 @@ def hook():
         names = room_names(overview, room)
         lines = [line_for(e, names, session, here=room and room["room_id"], codex=bool(me) and me["kind"] == "codex")
                  for e in (got or {}).get("events", [])]
-        if not me:                                # 沒進房的對話：只有使用者的私訊會找它，不附房間規則
+        if not me:                                # 沒進房不附規則。自己暫時離房、還有主持身分，也能收到公告。
+            lines = notices + lines
             if lines:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                                          "additionalContext": "\n".join(lines)}}, ensure_ascii=False), flush=True)
@@ -611,6 +614,7 @@ def hook():
         parts = [window_mark(session)] if full and typed_in_window(payload) else []
         if full:
             parts.append(tr(CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=owner_label()))
+            parts.extend(notices)
         if full and calendar_text(overview, room["room_id"]):
             parts.append(calendar_text(overview, room["room_id"]))
         if full and tools_text(overview, [room["room_id"]]):
@@ -853,7 +857,9 @@ def global_hook(session, event_name, full, overview, mark=""):
                           tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) +
                           tr("。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。"))
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
-    # 重要的排前面：規則 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
+    # 重要的排前面：規則 → 公告 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
+    if full:
+        parts.extend(notice_lines(overview))
     if lines:
         parts.append(calls_text(lines, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts) - 1500))
     if full:
@@ -869,6 +875,16 @@ def global_hook(session, event_name, full, overview, mark=""):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                              "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
     _ack_shown(session, got)
+
+
+def notice_time(iso, fmt="%Y-%m-%d %H:%M"):
+    return datetime.datetime.fromisoformat(iso).astimezone(ZoneInfo("Asia/Taipei")).strftime(fmt)
+
+
+def notice_lines(context):
+    """核心按接收人的身分和當下時間篩過，只在本來就要送脈絡時附上。"""
+    return [tr("全域公告：{0}（到 {1}）", n["text"], notice_time(n["until"], "%m-%d %H:%M"))
+            for n in (context or {}).get("announcements", ())]
 
 
 def tools_text(overview, room_ids):
@@ -1118,7 +1134,7 @@ def rewake(session, first=None):
         names = {r["room_id"]: r["name"] for r in (_quick("GET", "/api/rooms", {"as": session}) or [])}
         got = dict(got, events=dm_first(got["events"]))
         lines = [line_for(e, names, session, here=got["room_id"]) for e in got["events"]]
-        sys.stderr.write("\n".join(lines) + "\n")
+        sys.stderr.write("\n".join(notice_lines(got) + lines) + "\n")
         sys.stderr.flush()
         for room_id, seq in _last_seqs(got).items():
             try:
@@ -1719,6 +1735,14 @@ def main(argv=None):
     s.add_argument("--time", default=""); s.add_argument("--note", default="")
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#",
                    help=tr("跟哪間房有關（可以寫好幾次）：一般成員只在這些房看得到；不寫就是只有全域角色看得到"))
+    notices = _add("notice", parents=[bare], help=tr("全域公告：主持醒來才看到，不會叫醒任何人"))
+    actions = notices.add_subparsers(dest="action", required=True)
+    s = actions.add_parser("add", parents=[bare])
+    s.add_argument("text")
+    s.add_argument("--start", help=tr("開始時間（台北時間，預設立即）"))
+    s.add_argument("--until", required=True, help=tr("到期時間（台北時間，例如 2026-12-25 16:00）"))
+    actions.add_parser("list", parents=[bare])
+    actions.add_parser("rm", parents=[bare]).add_argument("id")
     plan_parser(_add, bare)
     s = sub.add_parser("title", help=tr("改房名（負責人或使用者）")); s.add_argument("room_id"); s.add_argument("name")
     s = sub.add_parser("join"); s.add_argument("room_id"); s.add_argument("--kind", default=""); s.add_argument("--name", default="")
@@ -1851,6 +1875,14 @@ def main(argv=None):
 
     if a.cmd == "lang":
         return print(call("POST", "/api/settings/language", actor, language=a.language))
+    if a.cmd == "notice":
+        if a.action == "add":
+            return show(call("POST", "/api/announcements", actor, text=a.text, start=a.start, until=a.until))
+        if a.action == "rm":
+            return show(call("POST", "/api/announcements/remove", actor, id=a.id))
+        for n in call("GET", "/api/announcements", actor):
+            print(f"{n['id']}  {notice_time(n['start'])} – {notice_time(n['until'])}  {n['by']}  {n['text']}")
+        return
     if a.cmd == "register":
         return show(call("POST", "/api/register", session=actor, kind=a.kind, name=a.name, platform=a.platform))
     if a.cmd == "rename":

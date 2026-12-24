@@ -436,11 +436,13 @@ def user_active(session, last_sent):
 
 def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
+    from rooms.cli import notice_lines
+    overview = call("GET", "/api/overview", **{"as": session})
+    notices = notice_lines(overview)
     if is_dm(events):
-        return render_dm(events)
+        return render_dm(events, notices)
     from rooms.cli import CODEX_RULES as RULES, codex_global_rules, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
-    overview = call("GET", "/api/overview")
     rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                          session=session, room_cmd=os.path.join(ROOT, "bin", "room"),
                          commit_line=commit_line(session, codex=True),
@@ -455,7 +457,8 @@ def render(room, session, events):
     names = room_names(overview, room)
     lines = [line_for(e, names, session, here=room["room_id"], codex=True) for e in events]
     # 開頭標 REOPEN_MARK：Codex 的 UserPromptSubmit hook 也會看到這一輪，標了才不會被記成使用者開口（原話查核靠那份紀錄）
-    return (tr(REOPEN_MARK) + rules + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
+    return (tr(REOPEN_MARK) + rules + "".join(f"\n\n{line}" for line in notices)
+            + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
             + tr("\n\n房間的新訊息：\n") + "\n".join(lines))
 
 
@@ -480,10 +483,10 @@ def is_dm(events):
     return bool(events) and bool(events[0].get("dm"))
 
 
-def render_dm(events):
-    """使用者的私訊：等於直接在它的視窗打字，不附房間規則和背景。開頭標 REOPEN_MARK：hook 看得出是房間送進去的。"""
+def render_dm(events, notices=()):
+    """使用者的私訊：只附主持的有效公告，不附房間規則。開頭標 REOPEN_MARK：hook 看得出是房間送進去的。"""
     from rooms.cli import line_for
-    return tr(REOPEN_MARK) + "\n".join(line_for(e, "") for e in events)
+    return tr(REOPEN_MARK) + "\n".join([*notices, *(line_for(e, "") for e in events)])
 
 
 def room_projects(room_id, session, codex=False):
@@ -2087,11 +2090,13 @@ class HeadlessClaudeWorker(Worker):
 
 def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
+    from rooms.cli import notice_lines
+    overview = call("GET", "/api/overview", **{"as": session})
+    notices = notice_lines(overview)
     if is_dm(events):
-        return render_dm(events)
+        return render_dm(events, notices)
     from rooms.cli import RULES, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
     me = next((m for m in room["members"] if m["session"] == session), {"name": session[:8]})
-    overview = call("GET", "/api/overview")
     rules = tr(RULES).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), room=room["name"], room_id=room["room_id"],
                          name=me["name"], owner=room["owner_name"], session=session,
                          room_cmd=os.path.join(ROOT, "bin", "room"), maintainer_line=maintainer_line(overview),
@@ -2101,6 +2106,7 @@ def render_claude(room, session, events):
     names = room_names(overview, room)
     lines = [line_for(e, names, session, here=room["room_id"]) for e in events]
     return (rules + tr("\n- 你在背景跑、沒有視窗：回話一律用上面的 say 指令，直接寫在這裡的文字沒有人看得到。")
+            + "".join(f"\n\n{line}" for line in notices)
             + (f"\n\n{tools}" if tools else "") + (f"\n\n{projects}" if projects else "")
             + tr("\n\n房間的新訊息：\n") + "\n".join(lines))
 
