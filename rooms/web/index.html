@@ -2719,7 +2719,14 @@ const VIEWER = DEVICE + "-" + Math.random().toString(36).slice(2), DM_BEAT = 100
 let dmOpen = {}, dmReports = 0;                // session -> 上次報的「看到第幾則」；這一頁報了幾次
 const dmInFront = () => document.visibilityState === "visible" && document.hasFocus();
 // 眼前是不是正開著這間房（或私訊）。跳通知之前，service worker 和安卓 App（MainActivity.viewing）都來問這一頁
-function viewingRoom(roomId) { return !appPage && !!S.wins[roomId] && dmInFront() && (!mobileLayout() || roomId === chatId); }
+function viewingRoom(roomId) {
+  const win = S.wins[roomId]?.el;
+  if (!win?.isConnected || appPage || !dmInFront()) return false;
+  if (!mobileLayout()) return true;
+  // 點通知能在面板底下換房。chatId 和返回順序都可能指向下面的對話，面板仍蓋在最上面。
+  return roomId === chatId && win.classList.contains("activeChat") &&
+    !document.querySelector(".layer, .pop, .typing-pop, #toolpane header");
+}
 function dmReport(session, seen, on) {         // keepalive：離開頁面的那一刻也送得出去
   return api("POST", "/api/dm/viewing", { session, client: VIEWER, on, seen, n: ++dmReports }, { keepalive: true });
 }

@@ -2925,14 +2925,21 @@ def check_copy_msg(room, dm_with):
     js(f"closeWin('{room}')"); settle()
 
 
-def check_apk(room):
-    """安卓 App 裡的頁面：假裝 App 的介面已經放好。網頁永遠是核心最新的，App 可能比較舊。"""
-    ws.cdp("Emulation.setDeviceMetricsOverride", width=412, height=860, deviceScaleFactor=1, mobile=True)
+def load_apk():
+    """412px 手機：在網頁載入前放好安卓 App 的介面。"""
+    device(True)
     fake = """window.roomsAndroid = { marker: "app", version: 1 }; window.__calls = [];
         window.Capacitor = { Plugins: { Rooms: new Proxy({}, { get: (_, name) => async args => { __calls.push(name); window.__args = args; } }) } };"""
     ws.cdp("Page.enable")             # 沒開的話，預先放的程式不會執行
     script = ws.cdp("Page.addScriptToEvaluateOnNewDocument", source=fake)["identifier"]
     ws.cdp("Page.reload"); wait_load(); settle()
+    ws.cdp("Page.removeScriptToEvaluateOnNewDocument", identifier=script)
+    ws.cdp("Page.disable")
+
+
+def check_apk(room):
+    """網頁永遠是核心最新的，App 可能比較舊。"""
+    load_apk()
     row = "[...document.querySelectorAll('.layer .line')].some(l => l.textContent.includes('連線與通知'))"
     js("openSettings(); 0"); until(row)
     check("App：設定裡有「連線與通知」", js(row) and js("!!appCard()"))
@@ -2953,8 +2960,6 @@ def check_apk(room):
         Date.now = () => now() + 6 * 60e3; document.dispatchEvent(new Event("visibilitychange")); })(); 0""")
     until(bar)
     check("App：核心換了網頁，回到 App 時提示有新版本", js(bar))
-    ws.cdp("Page.removeScriptToEvaluateOnNewDocument", identifier=script)
-    ws.cdp("Page.disable")
 
 
 def check_name_tap(mobile, room):
@@ -3599,6 +3604,51 @@ def _():
 @section("正在看不通知（手機）", 21, slow=True)
 def _():
     check_viewing(True)
+
+
+@section("安卓通知判斷", 13)
+def _():
+    """跟 MainActivity.viewing 一樣直接問正在看的網頁。面板和對話的開啟順序不一定等於實際遮蓋順序。"""
+    dm, resident = (call("POST", "/api/dm", session=s)["room_id"] for s in ("m", "r"))
+    load_apk()
+    if not js("document.body.classList.contains('mobileMap')"):
+        tap("#fit")
+
+    rooms = [r1, r2, dm, resident]
+
+    def viewing(expected=None):
+        front = js("document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.win')?.dataset.win")
+        return front == expected and js(f"{json.dumps(rooms)}.map(viewingRoom)") == [rid == expected for rid in rooms]
+
+    check("App：地圖不擋通知", js("!!apk && mobileLayout() && dmInFront()") and viewing())
+    js("openToolPane({id:'test', name:'測試工具', url:'about:blank'})")
+    js(f"openPushedRoom('{dm}')")
+    check("App：工具頁蓋住維修私訊，通知照跳", visible("#toolpane") and js(f"chatId === '{dm}'") and viewing())
+    tap("#toolpane header button:last-child")
+    check("App：只擋眼前的維修私訊", visible(".activeChat") and viewing(dm))
+    js(f"openPushedRoom('{r1}')")
+    check("App：切房後底下的私訊照跳", viewing(r1))
+    tap(".activeChat [data-act=board]"); until("!!document.querySelector('.layer .dialog')")
+    check("App：白板蓋住房間，通知照跳", visible(".layer .dialog") and viewing())
+    back()
+    check("App：返回房間又只擋這間", viewing(r1))
+    tap(".activeChat [data-act=manage]")
+    check("App：管理面板蓋住房間，通知照跳", visible(".mobilePanel") and viewing())
+    js(f"openPushedRoom('{r2}')")
+    check("App：點通知切房仍被面板蓋住，通知照跳", visible(".mobilePanel") and js(f"chatId === '{r2}'") and viewing())
+    js(f"closeWin('{r2}'); closeTop()"); settle()
+    tap(".activeChat header > button:last-child")
+    check("App：關房後回到私訊，只擋私訊", viewing(dm))
+    js("appPages.push({name:'測試頁'}); showAppPage()"); settle()
+    check("App：獨立頁面蓋住私訊，通知照跳", visible("#appPage") and viewing())
+    js("closeTop(); appPages.pop()"); settle()
+    tap(".activeChat header > button:last-child")
+    check("App：關私訊回地圖，通知都照跳", not visible(".win") and viewing())
+    gesture((*center("#input"), 0, -160))
+    until("!!S.wins[chatId]?.fromPage")
+    check("App：上滑進常駐私訊，只擋常駐私訊", viewing(resident))
+    gesture((*center(".activeChat header .t"), 0, 130))
+    check("App：下滑回地圖，常駐私訊也照跳", not visible(".win") and viewing())
 
 
 @section("@ 名單", 10)
