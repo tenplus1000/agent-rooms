@@ -1808,9 +1808,9 @@ function render() {
   drawOutside(); drawTools();
   updateTarget(); placeRoombar(); drawDeskFloat();
 }
-// 等角投影後的座位（陰影中心附近）。兩側各有一個窄三角形，下面兩塊空間各放兩人，右前方留給主持。
+// 地板投影內左右各兩席，避開前方正中的主持。第五席在後方兩條斜線之間。
 // 第三欄記錄哪一側靠近斜線，這邊的角標改放球旁邊。
-const memberSpots = [[54, 173, "left"], [206, 173, "right"], [102, 194], [32, 124, "right"], [228, 124, "left"]];
+const memberSpots = [[54, 173, "left"], [206, 173, "right"], [102, 169, "right"], [158, 169, "left"], [D * COS, 121.5, "both"]];
 const floorSize = memberSpots.length, memberFloors = new Map();
 const floorMembers = r => r.members.filter(m => m.session !== r.owner && !m.off);
 function rememberFloor(r, index) {
@@ -1893,7 +1893,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   g.append(el("polygon", { points: pts([[0,0,0],[0,D,0],[0,D,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
   g.append(el("polygon", { points: pts([[0,0,0],[W,0,0],[W,0,H],[0,0,H]]), fill: "var(--cube)", stroke: line, "stroke-opacity": .35, "stroke-dasharray": dash }));
   // 負責人的位置（地板前方）
-  const sx = 158, sy = 188;
+  const [sx, sy] = iso(W * 0.78, D * 0.78, 0);
   const seated = r.members.some(m => m.session === r.owner);
   g.append(el("ellipse", { cx: sx, cy: sy, rx: 24, ry: 13, fill: seated ? "rgba(240,183,47,0.04)" : "rgba(240,183,47,0.08)",
     stroke: seated ? "none" : "var(--warn)", "stroke-dasharray": "3 3", "data-seat": look ? null : r.room_id }));   // 專屬管道的負責人跟著職位走：不收拖上來的點
@@ -1982,22 +1982,25 @@ function drawDot(g, m, [x, y, slope], room, isOwner) {
   if (ring) dot.append(el("circle", { class: state === "線上" ? "glow" : null, cx: x, cy: y - lift, r: r + 7, "pointer-events": "none", fill: `url(#glow-${ring.slice(1)})` }));
   dot.append(el("circle", { class: "orb", cx: x, cy: y - lift, r, fill: `url(#orb-${orb})`,
     opacity: state === "閒著" ? 0.72 : 1, stroke: ring || "rgba(255,255,255,0.15)", "stroke-width": ring ? 1.4 : 0.8 }));
-  dot.append(el("text", { x, y: y + (isOwner ? 23 : 13), class: "dot-label", "text-anchor": "middle", text: mapName(m.name) }));
-  const chat = agentBy(m.session);
-  const markY = side => y - lift + (slope === side ? 4 : -r);
-  if (dmTalking(chat)) {                       // 使用者正開著跟它的對話框：左側一個小泡泡，只表示在聊，不露內容
-    const bx = x - 22, by = markY("left") - 7;
+  const chat = agentBy(m.session), waiting = S.badges[m.session];
+  const talking = dmTalking(chat), unread = dmUnread(chat);
+  // 後排的兩個角標放在菱形最寬處。有角標才把名字移到下方窄處，提早省略，字級不變。
+  const back = slope === "both", marked = back && (talking || unread || waiting);
+  const labelY = back ? (marked ? 16.5 : 10) : (isOwner ? 22 : 13);
+  dot.append(el("text", { x, y: y + labelY, class: "dot-label", "text-anchor": "middle", text: mapName(m.name, marked ? 22 : 44) }));
+  const markY = side => back ? y + 3.5 : y - lift + (slope === side ? 4 : -r);
+  if (talking) {                               // 使用者正開著跟它的對話框：左側一個小泡泡，只表示在聊，不露內容
+    const bx = x - (back ? 26 : 22), by = markY("left") - 7;
     dot.append(el("g", { class: "dmark", "data-dm-mark": m.session, transform: `translate(${bx},${by})` },
       el("path", { d: "M3 0h9a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H8l-4 3.5V10H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3z",
         fill: "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.2 }),
       ...[4.2, 7.5, 10.8].map(cx => el("circle", { cx, cy: 5, r: 1, fill: "var(--accent)" }))));
-  } else if (dmUnread(chat)) {                 // 它回了、使用者還沒看：左側一個小紅點，看過才消
-    dot.append(el("circle", { class: "dmark", "data-dm-unread": m.session, cx: x - r - 3, cy: markY("left"), r: 5,
+  } else if (unread) {                         // 它回了、使用者還沒看：左側一個小紅點，看過才消
+    dot.append(el("circle", { class: "dmark", "data-dm-unread": m.session, cx: x - (back ? 19 : r + 3), cy: markY("left"), r: 5,
       fill: "var(--bad)", stroke: "var(--bg)", "stroke-width": 1.2 }));
   }
-  const waiting = S.badges[m.session];
   if (waiting) {                               // 有等使用者決定的建議：點上掛數字，點數字直接打開
-    const bx = x + 15, by = markY("right");
+    const bx = x + (back ? 19 : 15), by = markY("right");
     const b = el("g", { class: "abadge-dot" }, el("title", { text: `${waiting} 則建議等你決定` }),
       el("circle", { cx: bx, cy: by, r: 8, fill: "#e8833a" }),
       el("text", { x: bx, y: by + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#0b1220", text: String(waiting),

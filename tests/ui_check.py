@@ -3224,19 +3224,27 @@ def check_hold_drag(mobile):
     call("POST", "/api/shelve", session="hold-a", shelved=1); sync()
 
 
-def check_member_floors(device, press):
+def check_member_floors(device, press, desk):
+    device += "專屬管道" if desk else "一般房"
+    selector = '#deskFloat [data-desk-room]' if desk else f'#svg [data-room="{r1}"]'
     # 只換頁面上的假名單，不讓大量新對話影響後面的檢查。
     fixture = """(count => {
-      const r = S.ov.rooms.find(r => r.desk === 'm');
+      const {ov, selector, badges} = window.floorTest;
+      const {room, deskRoom} = document.querySelector(selector).dataset;
+      const r = ov.rooms.find(r => r.room_id === (room || deskRoom));
       const names = ['介面設計','專案排程','行動版面','資料整理','測試驗收','地圖定位','圖示設計','資料匯入測試超長名字','WWWWWW','編輯工作'];
       const members = Array.from({length:count}, (_, i) => ({session:'test'+i, name:names[i] || '成員'+(i+1), kind:i%3?'codex':'claude', online:!(i%2)}));
-      const people = [{session:r.owner, name:'維修組長', kind:'claude', online:true}, ...members,
+      const people = [{session:r.owner, name:'專案主持', kind:'claude', online:true}, ...members,
         ...[1,2,3].map(i => ({session:'off'+i,name:'備援'+i,off:true}))];
-      S.ov = {...S.ov, rooms:S.ov.rooms.map(a => a === r ? {...a, members:people} : a)};
+      // 滿層再加上左右角標，檢查名字、私訊泡泡和建議數字的空間。
+      const marked = count === 5 || count === 10;
+      const agents = marked ? ov.agents.concat(members.map(m => ({...m, room_id:r.room_id, dm:{open:true}}))) : ov.agents;
+      S.badges = marked ? Object.fromEntries(members.map(m => [m.session, 12])) : badges;
+      S.ov = {...ov, agents, rooms:ov.rooms.map(a => a === r ? {...a, members:people} : a)};
       render();
     })"""
     geometry = """(() => {
-      const g = document.querySelector("#deskFloat [data-desk-room]");
+      const g = document.querySelector(window.floorTest.selector), floor = g.querySelector('polygon');
       const edges = [...g.querySelectorAll("polygon")].flatMap(p => [...p.points].map((a, i) => [a, p.points[(i+1)%p.points.length]]));
       // 投影至水平、垂直與線段法向量，看矩形與線段是否至少隔開 2px（原尺寸）。
       const gap = (b, [p, q]) => {
@@ -3247,27 +3255,55 @@ def check_member_floors(device, press):
           b.y-Math.max(p.y,q.y), Math.min(p.y,q.y)-b.y-b.height,
           Math.abs(d)-(Math.abs(dy)*b.width+Math.abs(dx)*b.height)/(2*len));
       };
+      // 圓用球心到線段的最短距離扣掉半徑。外接矩形的角會比球面更靠近斜線。
+      const circleGap = (b, [p, q]) => {
+        const x = b.x+b.width/2-p.x, y = b.y+b.height/2-p.y, dx = q.x-p.x, dy = q.y-p.y;
+        const t = Math.max(0, Math.min(1, (x*dx+y*dy)/(dx*dx+dy*dy)));
+        return Math.hypot(x-t*dx, y-t*dy) - b.width/2;
+      };
       const items = [...g.querySelectorAll(".dot, .pile, .floors")];
       const pile = g.querySelector('.pile'), mid = g.querySelector('[data-roof]').getBBox();
       // 即使兩截中線之間有空隙，也不把下線堆放在中線的延長線上。
       const center = mid.x + mid.width/2;
+      // 把球、名字和角標都換回房間座標，計入各自的 SVG 變換。
+      const inverse = g.getScreenCTM().inverse();
       const bounds = n => {
-        const box = n.getBBox();
-        if (!n.transform.baseVal.numberOfItems) return box;
-        const t = n.transform.baseVal.getItem(0);
-        return {x:box.x+t.matrix.e, y:box.y+t.matrix.f, width:box.width, height:box.height};
+        const box = n.getBBox(), m = inverse.multiply(n.getScreenCTM());
+        return {x:box.x*m.a+m.e, y:box.y*m.d+m.f, width:box.width*m.a, height:box.height*m.d};
       };
       const errors = [];
-      if (!g.querySelector('[data-owner] .dot-label') || !pile?.querySelector('.pile-n') ||
-          gap(bounds(pile), [{x:center,y:0},{x:center,y:250}]) < 2) errors.push("主持或下線堆");
+      // 88f6389^1 的主持原本就在前方中線上，獨立鎖住座位、球心、金圈和名字的位置。
+      const [sx, sy] = iso(W*.78, D*.78, 0);
+      const at = (n, y) => {
+        if (!n) return false;
+        const b = bounds(n);
+        return Math.abs(b.x+b.width/2-sx) < .01 && Math.abs(b.y+b.height/2-y) < .01;
+      };
+      const owner = g.querySelector('[data-owner]'), label = owner?.querySelector('.dot-label');
+      if (!at(g.querySelector(':scope > ellipse'), sy) || !at(owner?.querySelector('.orb'), sy-12) ||
+          !at(owner?.querySelector('ellipse:last-of-type'), sy+1) || !label ||
+          Math.abs(label.x.baseVal[0].value-sx) > .01 || label.y.baseVal[0].value !== sy+22)
+        errors.push("主持位置與分層前不同");
+      if (g.querySelectorAll('.dot:not([data-owner])').length === 5 && S.badges.test0 &&
+          (g.querySelectorAll('.dmark').length < 5 || g.querySelectorAll('.abadge-dot').length < 5))
+        errors.push("缺少成員角標");
+      if (!pile?.querySelector('.pile-n') || gap(bounds(pile), [{x:center,y:0},{x:center,y:250}]) < 2)
+        errors.push("下線堆");
       const id = n => n.dataset.session || n.getAttribute("class");
       for (const [i, n] of items.entries()) {
         const b = bounds(n);
-        if (!n.matches('.floors')) {
-          for (const child of n.children) {
+        if (!n.matches('.floors, [data-owner]')) {
+          if (n.matches('.dot')) {
+            const orb = bounds(n.querySelector('.orb')), label = bounds(n.querySelector('.dot-label'));
+            if (orb.y + orb.height >= label.y) errors.push([id(n), "球和名字重疊"]);
+          }
+          for (const child of n.querySelectorAll(':scope > :not(.abadge-dot), .abadge-dot > *')) {
             if (child.matches('title, [fill^="url(#glow-"]')) continue;
-            const box = bounds(child), d = Math.min(...edges.map(e => gap(box,e)));
+            const box = bounds(child), distance = child.matches('circle') ? circleGap : gap;
+            const d = Math.min(...edges.map(e => distance(box,e)));
             if (d < 2) errors.push([id(n), child.tagName, d]);
+            if (n.matches('.dot') && !floor.isPointInFill(new DOMPoint(box.x+box.width/2, box.y+box.height/2)))
+              errors.push([id(n), child.tagName, "在地板外"]);
           }
         }
         for (const other of items.slice(i+1)) {
@@ -3279,48 +3315,58 @@ def check_member_floors(device, press):
       return errors;
     })()"""
     # 等本輪更新結束，暫停背景重抓總覽，避免 30 秒輪詢在點按之間覆蓋假名單。
-    js("""(async () => {
+    js("""(async selector => {
         await refreshing;
-        window.floorTest = {ov:S.ov, refreshOverview};
+        window.floorTest = {ov:S.ov, badges:S.badges, refreshOverview, selector};
         refreshOverview = async () => {};
-    })()""")
-    visible_ids = """[...document.querySelectorAll('#deskFloat .dot:not([data-owner])')].map(n => n.dataset.session)"""
+    })""" + f"({json.dumps(selector)})")
+    visible_ids = """[...document.querySelector(floorTest.selector).querySelectorAll('.dot:not([data-owner])')].map(n => n.dataset.session)"""
 
     def layout(count, start):
-        js(f"{fixture}({count})")
-        errors = js(geometry)
+        errors = js(f"{fixture}({count}); {geometry}")
         if errors:
             print(device, count, errors)
         return errors == [] and js(visible_ids) == [f"test{i}" for i in range(start, min(start + 5, count))]
 
-    for count in (1, 2, 3, 4, 5, 8):
-        check(f"{device}：{count} 人，球、名字、主持和下線堆離每條邊至少 2px 且互不重疊", layout(count, 0))
+    # 量實際顯示的大小，光比 SVG 的 r 會漏掉外層元素的縮放。
+    same_size = """(() => {
+        const g = document.querySelector(floorTest.selector), diameter = 16 * g.getScreenCTM().a;
+        const orbs = [...g.querySelectorAll('.dot:not([data-owner]) .orb')];
+        return orbs.length === 5 && orbs.every(n => {
+            const b = n.getBoundingClientRect();
+            return Math.abs(b.width-diameter) < .01 && Math.abs(b.height-diameter) < .01;
+        });
+    })()"""
+    for count in (0, 1, 2, 3, 4, 5, 8):
+        check(f"{device}：{count} 人，主持在原位，成員在地板內，成員和下線堆距房線至少 2px 且互不重疊", layout(count, 0))
         shot(f"{device}成員{count}人")
+    first_size = js(same_size)
     check(device + "：按中線留給搬房，點每顆球都選到本人", js("""(() => {
-        const g = document.querySelector('#deskFloat [data-desk-room]');
-        const hit = (x, y) => {
-            const p = new DOMPoint(x, y).matrixTransform(g.getScreenCTM());
+        const g = document.querySelector(window.floorTest.selector);
+        const hit = (x, y, ref = g) => {
+            const p = new DOMPoint(x, y).matrixTransform(ref.getScreenCTM());
             return mapTarget({target:document.elementFromPoint(p.x,p.y), clientX:p.x, clientY:p.y});
         };
         const picks = n => {
             const b = n.getBBox();
-            return hit(b.x+b.width/2, b.y+b.height/2);
+            return hit(b.x+b.width/2, b.y+b.height/2, n);
         };
         return hit(130,183).hasAttribute('data-edge') && picks(g.querySelector('.pile-n')).closest('.pile')
             && [...g.querySelectorAll('.dot')].every(dot => picks(dot.querySelector('.orb')).closest('.dot') === dot
                 && picks(dot.querySelector('.dot-label')).closest('.dot') === dot);
     })()"""))
-    press('#deskFloat [data-floor="next"]')
+    press(selector + ' [data-floor="next"]')
     second = []
     for count in range(6, 11):
         second.append(layout(count, 5))
         if count == 8:
             shot(device + "成員8人第2層")
-    check(device + "：第 2 層重畫後仍只顯示該層，1 到 5 人都不壓線", all(second))
-    press('#deskFloat [data-floor="prev"]')
+    check(device + "：第一、二層每席球半徑相同，都是原尺寸 8", first_size and js(same_size))
+    check(device + "：第 2 層重畫後只顯示該層，主持在原位，1 到 5 人都在地板內且不壓線", all(second))
+    press(selector + ' [data-floor="prev"]')
     check(device + "：返回第 1 層", js(visible_ids) == [f"test{i}" for i in range(5)])
     js(f"{fixture}(91)")
-    press('#deskFloat [data-floor="list"]')
+    press(selector + ' [data-floor="list"]')
     check(device + "：全員名單含主持和下線的人", js("document.querySelectorAll('.floor-list button').length") == 95)
     shot(device + "全員名單")
     js("""(() => { const q = document.querySelector('.mobilePanel input[type=search]');
@@ -3331,8 +3377,8 @@ def check_member_floors(device, press):
     key("Escape"); settle()
     js(f"{fixture}(2)")
     check(device + "：人數變少自動回到第 1 層且收起換層鈕", js(visible_ids) == ["test0", "test1"] and
-          js("!document.querySelector('#deskFloat .floors')"))
-    js("S.ov = window.floorTest.ov; refreshOverview = window.floorTest.refreshOverview; delete window.floorTest; render()")
+          js("!document.querySelector(floorTest.selector).querySelector('.floors')"))
+    js("S.ov = floorTest.ov; S.badges = floorTest.badges; refreshOverview = floorTest.refreshOverview; delete window.floorTest; render()")
 
 
 def check_desk(mobile):
@@ -3429,7 +3475,8 @@ def check_desk(mobile):
           all(abs((a[i]-v[key])*ratio + now[key] - b[i]) < 1 for a, b in zip(start, end) for i, key in enumerate(("x", "y"))))
     shot(device + "虛線房跟地圖一起縮放")
     js(f"S.view = {json.dumps(v)}; applyView()"); settle()
-    check_member_floors(device, press)
+    for desk in (False, True):
+        check_member_floors(device, press, desk)
     if "管理" in labels:
         press("#roomManage")
         check(device + "：管理可改專屬管道設定，不提供換主持", js("""(() => {
@@ -3862,7 +3909,7 @@ def _():
         check_hold_drag(mobile)
 
 
-@section("虛線房", 43)
+@section("虛線房", 75, slow=True)
 def _():
     call("POST", "/api/desk", session="m"); sync()
     for mobile in (False, True):
