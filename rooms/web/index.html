@@ -1668,7 +1668,7 @@ function mobileHelp() {
     ["rooms", "房間", [
       "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
       "點職位顯示選項和專屬管道，按「房間對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
-      "地圖上每層放五位成員，主持和下線的人另有固定位置。點屋頂箭頭換層，點層數開全員名單，搜尋名字就能選人。",
+      "在設定裡選「成員站位」。分散時每層放五位成員，點屋頂箭頭換層，點層數開全員名單。集中時所有成員排在地板中央。主持和下線的人另有固定位置。",
       "地圖上有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。",
       "頂列的職位鈕要按住 0.6 秒拿起來再拖，短按和滑過都不會帶走他。",
       "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
@@ -1838,6 +1838,7 @@ function mobileManage(id) {
 }
 
 function render() {
+  syncMemberLayoutButtons();
   if (S.dragging) { S.dirty = true; return; }               // 拖曳中不重畫，放開才畫（不然會彈回原位）
   if (S.tourHold) { S.tourLate = true; return; }            // 導覽中不重畫：標出來的元件不會被換掉，導覽完再畫
   S.dirty = false;
@@ -1862,6 +1863,26 @@ function render() {
 const memberSpots = [[54, 173, "left"], [206, 173, "right"], [102, 169, "right"], [158, 169, "left"], [D * COS, 121.5, "both"]];
 const floorSize = memberSpots.length, memberFloors = new Map();
 const floorMembers = r => r.members.filter(m => m.session !== r.owner && !m.off);
+let pendingLayout = null;
+const memberLayout = () => pendingLayout || S.ov?.settings?.member_layout || "spread";
+function drawMembers(g, r) {
+  const others = floorMembers(r);
+  if (memberLayout() === "compact") {
+    // 分層前的站位：先在地板中央排成方格，再投影。全員在同一層。
+    const cols = Math.max(1, Math.ceil(Math.sqrt(others.length))), rows = Math.ceil(others.length / cols);
+    others.forEach((m, k) => {
+      const cx = W * 0.14 + (W * 0.56) * ((k % cols) + 0.5) / cols;
+      const cy = D * 0.14 + (D * 0.56) * (Math.floor(k / cols) + 0.5) / rows;
+      drawDot(g, m, iso(cx, cy, 0), r);
+    });
+    return;
+  }
+  const count = Math.ceil(others.length / floorSize);
+  const index = Math.min(memberFloors.get(r.room_id) || 0, Math.max(0, count - 1));
+  rememberFloor(r, index);
+  if (count > 1) drawFloors(g, r, index, count);
+  others.slice(index * floorSize, (index + 1) * floorSize).forEach((m, k) => drawDot(g, m, memberSpots[k], r));
+}
 function rememberFloor(r, index) {
   if (index > 0) memberFloors.set(r.room_id, index);
   else memberFloors.delete(r.room_id);
@@ -1897,14 +1918,14 @@ function floorList(r) {
     for (const m of r.members) {
       if (!m.name.toLowerCase().includes(query)) continue;
       const [state, color] = stateOf(m);
-      const label = m.session === r.owner ? "★ " + OWNER() : m.off ? "" : `第 ${levels.get(m.session)} 層`;
+      const label = m.session === r.owner ? "★ " + OWNER() : m.off || memberLayout() === "compact" ? "" : `第 ${levels.get(m.session)} 層`;
       const [light, mid, dark] = ORB[m.platform ? "cloud" : m.kind] || ORB.other;
       const pick = () => {
         closeTop();
         const room = roomOf(r.room_id), member = room?.members.find(a => a.session === m.session);
         if (!member) return toast("找不到這個成員");
         const i = floorMembers(room).indexOf(member);
-        if (i >= 0) { rememberFloor(room, Math.floor(i / floorSize)); render(); }
+        if (i >= 0 && memberLayout() === "spread") { rememberFloor(room, Math.floor(i / floorSize)); render(); }
         dotMenu(member, room, innerWidth / 2 - 125, innerHeight / 2 - 120);
       };
       list.append(el("button", { on: { click: pick } },
@@ -1968,11 +1989,7 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   edges.addEventListener("pointerdown", grab);
   g.append(top, edges);
   // 成員的點
-  const others = floorMembers(r), count = Math.ceil(others.length / floorSize);
-  const index = Math.min(memberFloors.get(r.room_id) || 0, Math.max(0, count - 1));
-  rememberFloor(r, index);
-  if (count > 1) drawFloors(g, r, index, count);
-  others.slice(index * floorSize, (index + 1) * floorSize).forEach((m, k) => drawDot(g, m, memberSpots[k], r));
+  drawMembers(g, r);
   const gone = r.members.filter(m => m.session !== r.owner && m.off);
   // 下線的人：收在屋頂右側、換層鈕下方（點開看名單、叫回來），不佔地板
   if (gone.length) {
@@ -6013,10 +6030,41 @@ function openSettings() {
   clipboardSettings(box);
   languageSettings(box);
   contextSettings(box);
+  const layoutNote = el("small", { text: layoutHelp });
+  const layouts = [["compact", "集中"], ["spread", "分散"]].map(([key, text]) =>
+    el("button", { text, "data-member-layout": key, on: { click: () => setMemberLayout(key, layoutNote) } }));
+  box.append(el("div", { class: "line" },
+    el("span", {}, document.createTextNode("成員站位"), layoutNote), ...layouts));
+  syncMemberLayoutButtons();
   const names = ["關", "開"].map((text, i) => el("button", { text, "data-names": i ? "on" : "off", "aria-pressed": String(fixedNames === !!i),
     on: { click: () => { setFixedNames(!!i); names.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i))); } } }));
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("地圖房名固定大小"), el("small", { text: "開著時，地圖縮小房名也不會小到看不清楚；關著就跟房間一起縮放。只存在這台裝置" })), ...names));
+}
+const layoutHelp = "集中時全員同層，分散時每層五人。所有裝置共用";
+// 設定面板開著時，另一台裝置切換站位也要跟著更新。
+function syncMemberLayoutButtons() {
+  for (const b of document.querySelectorAll(".mobilePanel [data-member-layout]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.memberLayout === memberLayout()));
+    b.disabled = !!pendingLayout;
+  }
+}
+async function setMemberLayout(layout, note) {
+  if (pendingLayout || layout === memberLayout()) return;
+  note.textContent = layoutHelp;
+  pendingLayout = layout;
+  render();  // 先重畫，不等遠端核心往返
+  try {
+    const saved = await api("POST", "/api/settings/member-layout", { layout });
+    if (S.ov?.settings) S.ov.settings.member_layout = saved;
+    await refresh();
+  } catch (err) {
+    note.textContent = "沒存成：" + err.message;
+    if (!note.isConnected) toast(note.textContent);
+  } finally {
+    pendingLayout = null;
+    render();
+  }
 }
 // 通知：開關只有一個，在「個人 → App」（安卓 App 在原生的「連線與通知」）；這一行寫現在開著沒有，按了直接到那裡
 function notifySettings(box) {
@@ -6726,7 +6774,7 @@ const winBtn = act => () => document.querySelector(`${mobileLayout() ? ".win.act
 const TOUR_TOPICS = [
   { id: "view", name: "畫面與房間", steps: [
     { sel: tourRoom, where: "（開了房間才看得到）", title: "每間房是一個透明立方體",
-      text: "立方體裡的點是房裡的對話，點上的 ★ 是負責人的位置。點房間的頂面就選它，底下的輸入框會打進那一間。<p>地圖上每層放五位成員，主持和下線的人另有固定位置。點屋頂箭頭換層，點層數開全員名單，搜尋名字就能選人。</p>" },
+      text: "立方體裡的點是房裡的對話，點上的 ★ 是負責人的位置。點房間的頂面就選它，底下的輸入框會打進那一間。<p>在設定裡選「成員站位」。分散時每層放五位成員，點屋頂箭頭換層，點層數開全員名單。集中時所有成員排在地板中央。主持和下線的人另有固定位置。</p>" },
     { sel: "#stage", phone: { text: "兩指張開、合起縮放，單指拖動移動畫面。" }, title: "縮放與移動畫面",
       text: "滾輪以游標為中心縮放，拖空白處移動畫面。" },
     { sel: "#fit", phone: { sel: "#mobileFit" }, title: "⤢ 全部看得到",

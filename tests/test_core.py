@@ -147,6 +147,21 @@ class CoreTest(unittest.TestCase):
         got = self.core.context_alert("", "s-cx2", 72, 144000, 200000, "fixed", 70)
         self.assertIn("用到 72%（14.4 萬／20 萬，固定分母，提醒門檻 70%）", got["text"])
 
+    def test_member_layout_is_user_only_and_persists(self):
+        c = self.core
+        self.assertEqual(c.overview(USER)["settings"]["member_layout"], "spread")
+        with self.assertRaises(RoomError):
+            c.set_member_layout("s-claude", "compact")
+        for bad in (None, True, "other", []):
+            with self.assertRaises(RoomError):
+                c.set_member_layout(USER, bad)
+        self.assertEqual(c.member_layout(), "spread")
+        c.set_member_layout(USER, "compact")
+        reloaded = Core(self._tmp.name)
+        self.assertEqual(reloaded.overview(USER)["settings"]["member_layout"], "compact")
+        reloaded.set_member_layout(USER, "spread")
+        self.assertEqual(reloaded.member_layout(), "spread")
+
     def test_context_settings_are_user_only_and_validated(self):
         c = self.core
         self.assertEqual(c.context_settings(), {})

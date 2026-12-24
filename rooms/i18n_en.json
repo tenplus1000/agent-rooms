@@ -401,6 +401,8 @@
 "只有使用者、維修或本人能切「做事中先不打擾」": "Only the user, the maintainer or the member itself can switch \"don't interrupt while working\"",
 "只有使用者或維修能整理": "Only the user or the maintainer can tidy up",
 "只有使用者或全域角色能倒回游標": "Only the user or a global role can move the cursor back",
+"只有使用者能改成員站位": "Only the user can change the member layout",
+"成員站位只有集中和分散": "Member layout must be compact or spread",
 "只有使用者能改語言": "Only the user can change the language",
 "語言只有 {0}": "The language must be one of {0}",
 "只有使用者能改上下文的算法": "Only the user can change how context is measured",

@@ -4239,6 +4239,86 @@ def _():
         check_hold_drag(mobile)
 
 
+@section("成員站位", 14)
+def _():
+    # 同一套核心，兩種房都放主持、八位一般成員及一位下線成員。
+    desk = call("POST", "/api/desk", session="m")["room_id"]
+    call("POST", "/api/move", session="m", room_id=desk)
+    call("POST", f"/api/rooms/{r2}/hide", hidden=1)
+    for rid, count in ((r1, 7), (desk, 9)):
+        for i in range(count):
+            sid = f"seat-{rid}-{i}"
+            call("POST", "/api/register", session=sid, name=f"{rid}組{i+1}", kind="codex")
+            call("POST", "/api/move", session=sid, room_id=rid)
+            if i == count - 1:
+                call("POST", "/api/off", session=sid, on=1)
+    sync()
+    # fe469f8 的八人方格有三欄三列，兩軸的中心依序是 35、63、91。
+    positions = """(compact => {
+        const rooms = document.querySelectorAll('#svg [data-room], #deskFloat [data-desk-room]');
+        const at = (n, x, y) => n && Math.abs(n.cx.baseVal.value-x) < .01 && Math.abs(n.cy.baseVal.value-y) < .01;
+        return rooms.length === 2 && [...rooms].every(g => {
+            const dots = [...g.querySelectorAll('.dot:not([data-owner]) .orb')];
+            if (!at(g.querySelector('[data-owner] .orb'), 129.9, 205) || !g.querySelector('.pile')) return false;
+            if (!compact) return dots.length === 5 && at(dots[0], 54, 164) && !!g.querySelector('.floors');
+            return !g.querySelector('.floors') && dots.length === 8 && dots.every((n, i) => {
+                const [x,y] = iso(35+28*(i%3), 35+28*Math.floor(i/3), 0);
+                return at(n, x, y-9);
+            });
+        });
+    })"""
+
+    def matches(mode):
+        return js(positions + ("(true)" if mode == "compact" else "(false)"))
+
+    for mobile in (False, True):
+        name = "手機 412" if mobile else "電腦 1400"
+        device(mobile)
+        if mobile:
+            ws.cdp("Page.reload"); wait_load()   # 電腦存完集中，手機從核心讀回來
+        def press(selector):
+            if mobile:
+                tap(selector)
+            else:
+                click(*center(selector)); settle()
+        # 兩張截圖固定在同一個視角。
+        js("""(() => {
+            S.view = mobileLayout() ? {x:490,y:20,k:1} : {x:666,y:34,k:1.6};
+            applyView();
+            S.mode = 'm';
+            const id = S.ov.rooms.find(r => r.desk === 'm').room_id;
+            if (mobileLayout()) setFloatAt(id,32,142,1.2);
+            else setFloatAt(id,230,200,1.6);
+            render();
+        })()"""); settle()
+        initial = "compact" if mobile else "spread"
+        check(name + ("：重載讀回電腦存的集中站位" if mobile else "：預設分散，五人一層"), matches(initial))
+        for mode, title in (("spread", "分散"), ("compact", "集中")):
+            press("#mobileSettings" if mobile else "#deskSettings")
+            js("document.querySelector('[data-member-layout]').scrollIntoView({block:'center'})"); settle()
+            selector = f'[data-member-layout="{mode}"]'
+            if mode == "compact":
+                # 扣住這次儲存，確認地圖不等網路，失敗則回到原設定並在面板內提醒。
+                js("""window.layoutApi = api;
+                    api = (...args) => args[1] === '/api/settings/member-layout'
+                        ? new Promise((_, reject) => window.failLayout = reject) : layoutApi(...args)""")
+                press(selector)
+                check(name + "：儲存完成前已顯示集中站位", matches("compact"))
+                js("api = layoutApi; failLayout(new Error('測試拒絕')); delete window.failLayout; delete window.layoutApi")
+                settle()
+                check(name + "：儲存失敗還原分散並顯示錯誤", matches("spread") and
+                      js("document.querySelector('.mobilePanel').innerText.includes('沒存成：測試拒絕')"))
+            press(selector)
+            check(name + "：" + title + "存入核心，面板未關就重畫一般房與專屬管道",
+                  js(f"""document.querySelector('{selector}')?.getAttribute('aria-pressed') === 'true'""")
+                  and matches(mode) and call("GET", "/api/settings/member-layout") == mode)
+            if mode == "compact":
+                shot(name + " 設定成員站位")
+            press(".mobilePanel h3 button")
+            check(name + "：" + title + "主持位置不變、下線堆保留、成員座標正確", matches(mode))
+            shot(name + " " + title + "站位")
+
+
 @section("虛線房", 75, slow=True)
 def _():
     call("POST", "/api/desk", session="m"); sync()

@@ -523,6 +523,10 @@ def make_handler(core, remote=False):
                 if method == "POST":
                     return core.set_context_settings(actor, a.get("settings"))
                 return core.context_settings()
+            if path == "/api/settings/member-layout":
+                if method == "POST":
+                    return core.set_member_layout(actor, a.get("layout"))
+                return core.member_layout()
             if path == "/api/settings/language":
                 if method == "POST":
                     return core.set_language(actor, a.get("language"))

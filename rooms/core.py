@@ -3359,6 +3359,20 @@ class Core:
             self._commit()
         return language
 
+    def member_layout(self):
+        return self.state["settings"].get("member_layout", "spread")
+
+    def set_member_layout(self, actor, layout):
+        if actor != USER:
+            raise RoomError(tr("只有使用者能改成員站位"), 403)
+        if layout not in ("compact", "spread"):
+            raise RoomError(tr("成員站位只有集中和分散"))
+        with self.cond:
+            if self.member_layout() != layout:
+                self.state["settings"]["member_layout"] = layout
+                self._commit()
+        return layout
+
     CONTEXT_MODES = ("auto", "fixed")
 
     def context_settings(self):
@@ -4469,6 +4483,7 @@ class Core:
                     "calendar": self.calendar(actor), "plan_open": self._plan_open(actor), "tools": [dict(t) for t in self.state.get("tools", {}).values()], "tool_kinds": {k: tr(v) for k, v in TOOL_KINDS.items()},
                     "handoff": self._handoffs.ids() if actor == USER else [],     # 只有代號，內容另外拿
                     "user": {"id": USER, "name": USER_NAME}, "labels": {"owner": owner_label()},
-                    "settings": {"context": self.context_settings(), "language": self.language(), "languages": dict(i18n.LANGS)},
+                    "settings": {"context": self.context_settings(), "member_layout": self.member_layout(),
+                                 "language": self.language(), "languages": dict(i18n.LANGS)},
                     "gate_enforce_ready": gate_enforce_ready()}
 
