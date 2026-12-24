@@ -986,9 +986,25 @@ def keeper_plan_text(plan, budget=PLAN_BUDGET):
     return _fit_lines(head, rows, max(budget, 300), tr("用 `room plan` 看全部"))
 
 
+def approved_mark(row):
+    """列上的同意：已同意，或同意之後文字被別人改過（黃色）。"""
+    ok = row.get("approved")
+    return "" if not ok else tr("[改之前同意]") if ok.get("state") == "stale" else tr("[已同意]")
+
+
+APPROVE_STATES = {"none": "沒有同意", "ok": "已同意", "stale": "改之前同意"}
+
+
+def approve_log_line(e):
+    """同意紀錄的一筆：何時、誰、從哪到哪、當時的文字、依據哪句原話。"""
+    said = tr("，依據「{0}」", e["quote"]["text"]) if e.get("quote") else tr("，復原") if e.get("undo") else ""
+    return tr("     同意紀錄 {0} {1}：{2} → {3}，當時文字「{4}」{5}", local_time(e["at"]), e["name"],
+              tr(APPROVE_STATES[e["from"]]), tr(APPROVE_STATES[e["to"]]), e["text"], said)
+
+
 def plan_row_line(n, row):
     extra = tr("・").join(x for x in (row.get("room"), row.get("task")) if x)
-    return (f"  {n}. [{tr(PLAN_LABEL.get(row.get('status'), row.get('status')))}] {row.get('text', '')}"
+    return (f"  {n}. [{tr(PLAN_LABEL.get(row.get('status'), row.get('status')))}]{approved_mark(row)} {row.get('text', '')}"
             + (tr("（{0}）", extra) if extra else "") + _deadline(row) + (f"— {row['note']}" if row.get("note") else ""))
 
 
@@ -1662,7 +1678,7 @@ def plan_parser(add, common):
 
     statuses = list(PLAN_LABEL)
     p = add("plan", parents=[common], help=tr("看板：一個專案一張卡。不帶參數列出你看得到的卡；add／set／row／rm 改卡（使用者、全域角色）；"
-            "一般成員在卡連到自己房間時能 row <卡號> add 新增列、row <卡號> set <列號> 改自己房或沒標房的列（文字、狀態、備註、任務、截止日），不能刪，每次都留紀錄；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）"))
+            "一般成員在卡連到自己房間時能 row <卡號> add 新增列、row <卡號> set <列號> 改自己房或沒標房的列（文字、狀態、備註、任務、截止日），不能刪，每次都留紀錄；主持和全域角色能 row <卡號> approve <列號…> --quote 代標同意；notebook 看記事本（全域角色）；keeper 指定看板管理者（使用者）"))
     g = sub_of(p, "plan_action")
     s = g.add_parser("add", help=tr("新增一張卡")); s.add_argument("title", help=tr("標題；- 是從 stdin 讀"))
     s.add_argument("--room", dest="rooms", action="append", default=[], metavar="R#", help=tr("相關的房（可以寫好幾次；不寫＝還沒有對應的房間）"))
@@ -1683,7 +1699,7 @@ def plan_parser(add, common):
     g.add_parser("notebook", help=tr("印記事本全文（只有全域角色）"))
     s = g.add_parser("keeper", help=tr("指定看板管理者（只有使用者）：記事本改了叫醒哪個全域角色"))
     s.add_argument("kind", choices=["maintainer", "resident"])
-    r = g.add_parser("row", help=tr("卡上的列：row <卡號> add \"內容\" | set <列號> | rm <列號>"))
+    r = g.add_parser("row", help=tr("卡上的列：row <卡號> add \"內容\" | set <列號> | rm <列號> | approve <列號…> | unapprove <列號…>"))
     r.add_argument("card_id")
     rg = sub_of(r, "row_action", required=True)
     for name in ("add", "set"):
@@ -1701,6 +1717,12 @@ def plan_parser(add, common):
         s.add_argument("--task", default=None, metavar="T#", help=tr("對應的任務"))
         s.add_argument("--note", default=None, help=tr("備註（卡住的原因、下一步……）；- 是從 stdin 讀"))
     s = rg.add_parser("rm"); s.add_argument("index", type=int)
+    for name, text in (("approve", tr("標「同意」：{0}點頭要做的列，可以一次寫好幾列。代標一定要附原話，查無會被拒絕", USER_NAME)),
+                       ("unapprove", tr("取消「同意」。代{0}取消也要附原話；自己標錯的可以直接取消", USER_NAME))):
+        s = rg.add_parser(name, help=text)
+        s.add_argument("index", type=int, nargs="+", help=tr("列號（從 1 起），可以寫好幾個"))
+        s.add_argument("--quote", default="", metavar=tr("原話"), help=tr("{0}的原話，逐字；- 是從 stdin 讀", USER_NAME))
+        s.add_argument("--said-at", default="", metavar=tr("時間"), help=tr("選填，那句大約什麼時候說的（前後 10 分鐘內）"))
 
 
 def plan_cmd(a, actor):
@@ -1730,6 +1752,9 @@ def plan_cmd(a, actor):
         return print(tr("刪掉了 {0}", a.card_id.upper()))
     if action == "row":
         base = f"/api/plan/{a.card_id.upper()}/rows"
+        if a.row_action in ("approve", "unapprove"):
+            quote = quotes_for(actor, [a.quote], [a.said_at])[0] if a.quote else None
+            return print_card(call("POST", f"/api/plan/{a.card_id.upper()}/{a.row_action}", actor, rows=a.index, quote=quote))
         if a.row_action == "rm":
             return print_card(call("POST", f"{base}/{a.index}/delete", actor))
         fields = {k: getattr(a, k) for k in ("status", "room", "task", "note", "deadline")
@@ -1756,6 +1781,10 @@ def print_card(card):
           "房間：{6}（{7} 列{8}）", card['id'], card['title'], tr(PLAN_LABEL.get(card['status'], card['status'])), _rank(card, lead=tr('・')), _after(card, tr('・')), _deadline(card), tr('、').join(card.get('rooms') or ()) or tr('還沒有'), len(card.get('rows') or ()), who))
     for n, row in enumerate(card.get("rows") or (), 1):
         print(plan_row_line(n, row))
+        if (row.get("approved") or {}).get("state") == "stale":
+            print(tr("     同意當時的文字：「{0}」", row["approved"]["old_text"]))
+        for e in row.get("approve_log") or ():
+            print(approve_log_line(e))
     if card.get("sent"):
         last = card["sent"][-1]
         print(tr("  最近一次從看板送出：{0} {1}", last['room'], local_time(last['at'])) + (tr("（第 {0} 列）", last['row']) if last.get("row") else ""))

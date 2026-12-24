@@ -21,7 +21,7 @@ EXPECTED = {
     'room_moves', 'room_calendar', 'room_calendar_add', 'room_calendar_remove', 'room_dnd', 'task_new', 'task_list', 'task_claim', 'task_submit',
     'task_close', 'task_park', 'task_revise', 'task_drop', 'task_amend',
     'room_plan', 'room_plan_add', 'room_plan_set', 'room_plan_rm', 'room_plan_row_add', 'room_plan_row_set',
-    'room_plan_row_rm', 'room_plan_notebook',
+    'room_plan_row_approve', 'room_plan_row_rm', 'room_plan_notebook',
     'room_spawn', 'room_merge', 'room_adopt', 'room_quota', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
     'room_role', 'room_resume', 'room_hops',
 }
@@ -237,6 +237,13 @@ def main():
         as_user('/api/global', session='mcp-a', kind='resident')
         as_user('/api/plan/notebook', text='記事本 MCP')
         assert client.tool('room_plan_notebook')['text'] == '記事本 MCP'
+        assert client.tool('room_plan_row_approve', fail=True, card_id=card['id'], rows=[1])          # 代勾沒附原話
+        assert '必須是整數陣列' in client.tool('room_plan_row_approve', fail=True, card_id=card['id'], rows=['1'], quote='這兩列都做')
+        assert '查不到' in client.tool('room_plan_row_approve', fail=True, card_id=card['id'], rows=[1], quote='他沒有說過這一句話')
+        as_user(f'/api/rooms/{room_id}/post', text='我們房的跟別房的都做吧')
+        got = client.tool('room_plan_row_approve', card_id=card['id'], rows=[1, 2], quote='我們房的跟別房的都做吧')['rows']
+        assert [r['approved']['quote'] for r in got[:2]] == ['我們房的跟別房的都做吧'] * 2 and 'approved' not in got[2]
+        assert 'approved' not in client.tool('room_plan_row_approve', card_id=card['id'], rows=[2], off=True)['rows'][1]
         made = client.tool('room_plan_add', title='常駐開的卡', rooms=[room_id], status='doing')
         assert made['status'] == 'doing' and made['rooms'] == [room_id]
         assert client.tool('room_plan_set', card_id=made['id'], rooms=[])['rooms'] == []

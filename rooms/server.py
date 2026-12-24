@@ -481,6 +481,13 @@ def make_handler(core, remote=False):
                                        sent_from=self._sent_from())
             if path == "/api/plan/keeper" and method == "POST":
                 return core.set_plan_keeper(actor, a.get("kind", ""))
+            m = re.fullmatch(r"/api/plan/(P\d+)/approve/undo", path)
+            if m and method == "POST":
+                return core.plan_approve_undo(actor, m[1], a.get("row"), a.get("seen"))
+            m = re.fullmatch(r"/api/plan/(P\d+)/(approve|unapprove)", path)
+            if m and method == "POST":
+                quote = self._quotes([a["quote"]])[0] if a.get("quote") else None
+                return core.plan_approve(actor, m[1], a.get("rows"), quote, m[2] == "approve", a.get("seen"))
             m = re.fullmatch(r"/api/plan/(P\d+)(?:/(delete|rows)(?:/(\d+)(?:/(delete))?)?)?", path)
             if m and method == "POST":
                 card, sub, row, row_sub = m.groups()

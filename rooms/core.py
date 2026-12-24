@@ -143,6 +143,7 @@ PLAN_GLOBAL = "_"
 PLAN_GLOBAL_NAME = "全域"
 _OLD_PRIORITY = {"high": 0, "mid": 1, "low": 2}          # 舊版高中低：轉成排名時用來決定先後
 PLAN_SENT_KEEP = 20          # 卡上留最近幾筆「已送出」
+PLAN_APPROVE_KEEP = 50      # 每一列的同意紀錄留最近幾筆
 PLAN_LOG_KEEP = 200          # 看板編輯紀錄：每張卡留最近幾筆
 PLAN_TITLE_MAX, PLAN_TEXT_MAX, PLAN_NOTE_MAX = 200, 1000, 1000
 NOTEBOOK_MAX = 200_000
@@ -4115,6 +4116,11 @@ class Core:
                      if self._plan_visible(actor, c)]
             now = datetime.datetime.now()
             for c in cards:
+                for r in c["rows"]:
+                    if r.get("approved"):
+                        r["approved_name"] = self.name_of(r["approved"]["by"])     # 名字只給畫面顯示，不存
+                        if r["approved"].get("changed_by"):
+                            r["approved_changed_name"] = self.name_of(r["approved"]["changed_by"])
                 for item in (c, *c["rows"]):
                     if item.get("deadline"):
                         item["deadline_days"] = self._plan_due_days(item, now)
@@ -4311,10 +4317,116 @@ class Core:
                 if extra:
                     raise RoomError(tr("成員能改這一列的文字、狀態、備註、任務和截止日（text、status、note、task、deadline），房間由使用者或全域角色改"), 403)
             card["rows"][i] = self._plan_row(data, actor, row)
+            self._plan_text_changed(actor, row["text"], card["rows"][i])
             if any(card["rows"][i].get(k) != row.get(k) for k in PLAN_ROW_FIELDS):
                 self._plan_log(actor, card, "set", i, row, card["rows"][i])
             if row.get("status") != "done" and card["rows"][i].get("status") == "done":
                 self._plan_auto_ready(card)      # 某一列剛結案：要是每一列都結案了，卡就可以結案
+            self._plan_touch(actor, card)
+            self._commit()
+            return dict(card)
+
+    # ── 同意：使用者點頭要做的列（docs/resident-wake.md 第 2 節）─────────
+    # 存在 row["approved"] = {"by": 誰勾的, "at": 時間, "quote": 使用者原話, "state": "ok"}；沒同意就沒有這個欄位。
+    # 使用者以外的人改了那一列的文字：state 變 "stale"（畫面上黃色），另存 changed_by、changed_at、old_text（同意當時的文字）。
+    # 每次變動記在 row["approve_log"]。加列、改列的入口都不收這兩個欄位（_plan_row 只認自己的欄位），只有 _plan_mark 寫得到。
+
+    def _plan_mark(self, actor, row, new, **more):
+        """把一列的同意換成 new（None＝沒同意），記一筆：誰、何時、從哪到哪、當時的文字。before 只留在最後一筆，給「復原」用。"""
+        state = lambda a: a.get("state", "ok") if a else "none"
+        old = row.pop("approved", None)
+        if new:
+            row["approved"] = new
+        log = [{k: v for k, v in e.items() if k != "before"} for e in row.get("approve_log") or ()]
+        log.append({"by": actor, "name": self.name_of(actor), "at": _now(), "from": state(old), "to": state(new),
+                    "text": row["text"], "before": old, **more})
+        row["approve_log"] = log[-PLAN_APPROVE_KEEP:]
+
+    def _plan_text_changed(self, actor, old_text, row):
+        """文字被使用者以外的人改了：同意變黃。改回同意當時的文字就變回綠；使用者自己改字不動。"""
+        ok, text = row.get("approved"), row["text"]
+        if not ok or text == old_text:
+            return
+        if text == ok.get("old_text"):
+            self._plan_mark(actor, row, {**{k: ok[k] for k in ("by", "at", "quote")}, "state": "ok"})
+        elif actor != USER:
+            new = {"old_text": old_text, **ok, "state": "stale", "changed_by": actor, "changed_at": _now()}
+            if ok.get("state") == "stale":
+                row["approved"] = new             # 本來就是黃的：只換成最後改的人，原本的文字不動
+            else:
+                self._plan_mark(actor, row, new)
+
+    @staticmethod
+    def _plan_said_after(mark, row):
+        """這句原話是不是在這一列最近一次變黃之後說的：改字之前的話，不能拿來同意改過的內容。"""
+        changed = [e["at"] for e in row.get("approve_log") or () if e["to"] == "stale"]
+        if not changed:
+            return True
+        try:
+            said = datetime.datetime.fromisoformat(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", mark["at"].replace("Z", "+00:00")))
+            return said >= datetime.datetime.fromisoformat(changed[-1])
+        except (KeyError, ValueError, TypeError):         # 看不出是什麼時候說的：不當成新的同意
+            return False
+
+    def _plan_may_approve(self, actor, card, rows):
+        """使用者、全域角色都可以；主持限自己負責的房連到的卡，而且不能動標了別房的列。"""
+        if self._admin(actor):
+            return
+        if not any(self.state["rooms"].get(r, {}).get("owner") == actor for r in card["rooms"]):
+            raise RoomError(tr("只有使用者、全域角色，或這張卡連到的房的主持能標同意"), 403)
+        for i in rows:
+            self._plan_member_may_edit(actor, card, card["rows"][i])
+
+    def plan_approve(self, actor, card_id, rows, quote=None, on=True, seen=None):
+        """勾（on）或取消一列或多列的同意，一次全部成立或全部不動。
+        使用者本人直接勾、直接取消。其他人代勾要附使用者的原話，查無就拒絕；每一列都記同一句。
+        代為取消也要原話，只有自己勾錯的可以直接收回。quote：一句，或 {"text", "at", "hs"}（同發言附的原話）。
+        已經同意的列再勾一次不會蓋掉原本的依據；變黃的再勾就是同意新內容，代勾的原話要是改字之後說的。seen：畫面上看到的各列文字，跟現在對不上就擋（列號會因為刪列而移動）。"""
+        if not isinstance(rows, list) or not rows:
+            raise RoomError(tr("要寫哪幾列（列號從 1 起）"))
+        with self.cond:
+            card = self._plan_card(card_id)
+            at = sorted({self._plan_row_at(card, n) for n in rows})
+            self._plan_may_approve(actor, card, at)
+            texts = [card["rows"][i]["text"] for i in at]
+            if seen is not None and seen != texts:
+                raise RoomError(tr("這幾列剛剛改過，重新看過再勾"), 409)
+            own = not on and all((card["rows"][i].get("approved") or {}).get("by", actor) == actor for i in at)
+        mark = {}
+        if actor != USER and not own:
+            if not quote:
+                raise RoomError(tr("代{0}標同意或取消，要附{0}的原話（--quote，逐字）", USER_NAME), 400)
+            mark = self.mark_quotes([quote])[0]
+            if not mark["found"]:
+                raise RoomError(tr("查不到{0}說過這句，沒有動任何一列：{1}", USER_NAME, mark["text"][:200]), 403)
+        with self.cond:
+            card = self._plan_card(card_id)
+            if any(i >= len(card["rows"]) for i in at) or [card["rows"][i]["text"] for i in at] != texts:
+                raise RoomError(tr("這幾列剛剛改過，重新看過再勾"), 409)
+            self._plan_may_approve(actor, card, at)
+            changed = [r for r in (card["rows"][i] for i in at)
+                       if ((r.get("approved") or {}).get("state", "ok") == "stale" or not r.get("approved") if on else r.get("approved"))]
+            if on and mark and not all(self._plan_said_after(mark, r) for r in changed):
+                raise RoomError(tr("這幾列的文字在同意之後改過，這句是改之前說的，不能算同意新內容；沒有動任何一列"), 403)
+            for row in changed:
+                self._plan_mark(actor, row, {"by": actor, "at": _now(), "quote": mark.get("text", ""), "state": "ok"} if on else None,
+                                **({"quote": mark} if mark else {}))         # 原話在哪裡查到的，回頭對得到
+            if changed:
+                self._plan_touch(actor, card)
+                self._commit()
+            return dict(card)
+
+    def plan_approve_undo(self, actor, card_id, index, seen=None):
+        """復原：把使用者自己剛做的那一次勾或取消退回去（含退回黃色）。之後又有別的變動、文字改過，就不能復原。"""
+        if actor != USER:
+            raise RoomError(tr("只有使用者能復原同意"), 403)
+        with self.cond:
+            card = self._plan_card(card_id)
+            row = card["rows"][self._plan_row_at(card, index)]
+            last = (row.get("approve_log") or [{}])[-1]
+            if last.get("by") != USER or last.get("undo") or last["text"] != row["text"] or seen not in (None, row["text"]):
+                raise RoomError(tr("這一列之後又有變動，不能復原"), 409)
+            self._plan_mark(actor, row, last["before"], undo=True)
             self._plan_touch(actor, card)
             self._commit()
             return dict(card)

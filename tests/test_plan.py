@@ -877,6 +877,176 @@ class McpTools(unittest.TestCase):
         self.assertIn("PASS plan tools", got.stdout)
 
 
+class Approve(Base):
+    """看板的「同意」：使用者本人勾；主持、全域角色代勾要附他的原話，查無就拒絕（docs/resident-wake.md 第 2 節）。"""
+    WORDS = "第一列跟第三列都做，第二列先放著"
+
+    def setUp(self):
+        super().setUp()
+        self.core.set_owner(USER, self.r1, "m1")
+        self.p = self.card("專案", [self.r1, self.r2], [{"text": "一", "room": self.r1}, {"text": "二", "room": self.r2}, {"text": "三"}])["id"]
+
+    def rows(self):
+        return self.core.plan(USER)["cards"][0]["rows"]
+
+    def approved(self):
+        return [i for i, r in enumerate(self.rows(), 1) if "approved" in r]
+
+    def refused(self, status, call):
+        before = self.rows()
+        with self.assertRaises(RoomError) as got:
+            call()
+        self.assertEqual(got.exception.status, status, str(got.exception))
+        self.assertEqual(self.rows(), before)
+
+    def test_user_marks_and_removes_without_a_quote(self):
+        row = self.core.plan_approve(USER, self.p, [2])["rows"][1]
+        self.assertEqual(set(row["approved"]), {"by", "at", "quote", "state"})
+        self.assertEqual([row["approved"][k] for k in ("by", "quote", "state")], [USER, "", "ok"])
+        self.assertIsNotNone(datetime.datetime.fromisoformat(row["approved"]["at"]).tzinfo)
+        self.assertEqual(self.approved(), [2])
+        again = Core(pathlib.Path(self.tmp.name)).plan(USER)["cards"][0]["rows"]
+        self.assertIn("approved", again[1])                    # 重啟還在
+        self.assertNotIn("approved", self.core.plan_approve(USER, self.p, [2], on=False)["rows"][1])
+        self.assertEqual(self.approved(), [])
+
+    def test_lead_and_global_role_mark_several_rows_with_one_quote(self):
+        self.core.post(USER, self.r1, self.WORDS)
+        self.core.plan_approve("m1", self.p, [3, 1, 1], "第一列跟第三列都做")
+        self.assertEqual(self.approved(), [1, 3])
+        for n in (0, 2):
+            self.assertEqual({k: self.rows()[n]["approved"][k] for k in ("by", "quote")}, {"by": "m1", "quote": "第一列跟第三列都做"})
+        self.assertEqual([[(e["from"], e["to"], e["quote"]["place"]) for e in r.get("approve_log", ())] for r in self.rows()],
+                         [[("none", "ok", self.r1)], [], [("none", "ok", self.r1)]])
+        self.core.plan_approve("resi", self.p, [2], "第一列跟第三列都做")      # 常駐不用在房裡
+        self.assertEqual(self.approved(), [1, 2, 3])
+
+    def test_missing_or_unknown_quote_changes_nothing(self):
+        self.core.post("m1", self.r1, "使用者說全部都可以做")                   # 別人說的不算他的原話
+        for quote, status in ((None, 400), ("", 400), ("使用者說全部都可以做", 403), ("他從來沒講過這句", 403)):
+            for who in ("m1", "resi"):
+                self.refused(status, lambda: self.core.plan_approve(who, self.p, [1, 3], quote))
+
+    def test_only_leads_of_linked_rooms_and_not_other_rooms_rows(self):
+        self.core.post(USER, self.r1, self.WORDS)
+        self.core.register("m3", "claude", "m3")
+        self.core.move(USER, "m3", self.r1)
+        self.refused(403, lambda: self.core.plan_approve("m3", self.p, [1], self.WORDS))        # 同房的一般成員
+        self.refused(403, lambda: self.core.plan_approve("m1", self.p, [1, 2], self.WORDS))     # 有一列標別房：整批不動
+        self.refused(404, lambda: self.core.plan_approve(USER, self.p, [1, 9]))
+        self.refused(400, lambda: self.core.plan_approve(USER, self.p, []))
+
+    def test_removing_for_the_user_needs_a_quote_except_ones_own_mark(self):
+        self.core.post(USER, self.r1, self.WORDS)
+        self.core.plan_approve(USER, self.p, [1])
+        self.refused(400, lambda: self.core.plan_approve("m1", self.p, [1], on=False))
+        self.core.plan_approve("m1", self.p, [3], self.WORDS)
+        self.core.plan_approve("m1", self.p, [3], on=False)                    # 自己勾錯的
+        self.assertEqual(self.approved(), [1])
+        self.core.plan_approve("m1", self.p, [1], "第二列先放著", on=False)
+        self.assertEqual(self.approved(), [])
+
+    def test_marking_again_keeps_the_first_basis(self):
+        self.core.post(USER, self.r1, self.WORDS)
+        self.core.plan_approve(USER, self.p, [1])
+        self.core.plan_approve("m1", self.p, [1, 3], self.WORDS)
+        self.assertEqual([self.rows()[n]["approved"]["by"] for n in (0, 2)], [USER, "m1"])
+
+    def test_a_row_changed_since_it_was_seen_is_not_marked(self):
+        self.core.plan_row_remove(USER, self.p, 1)                             # 畫面上的第 1 列已經不是那一列
+        self.refused(409, lambda: self.core.plan_approve(USER, self.p, [1], seen=["一"]))
+        self.core.plan_approve(USER, self.p, [1], seen=["二"])
+        self.assertEqual(self.approved(), [1])
+
+    def test_other_edits_keep_it_and_cannot_forge_it(self):
+        fake = {"by": USER, "at": "2026-12-25T00:00:00+00:00", "quote": ""}
+        self.core.plan_row_set("m1", self.p, 1, {"note": "x", "approved": fake, "approve_log": [fake]})
+        self.core.plan_row_add("m1", self.p, {"text": "四", "approved": fake})
+        self.core.plan_add("resi", "另一張", rows=[{"text": "五", "approved": fake}])
+        self.assertFalse([r for c in self.core.plan(USER)["cards"] for r in c["rows"] if "approved" in r])
+        self.core.plan_approve(USER, self.p, [1])
+        self.core.plan_row_set("m1", self.p, 1, {"status": "doing"})
+        self.assertEqual(self.approved(), [1])
+
+    def test_text_changed_by_someone_else_turns_it_stale(self):
+        c = self.core
+        c.plan_approve(USER, self.p, [1, 3])
+        c.plan_row_set("m1", self.p, 1, {"status": "doing", "note": "x", "deadline": "2027-01-15", "text": "一"})
+        c.plan_row_set(USER, self.p, 1, {"text": "一（使用者改的）"})
+        self.assertEqual(self.rows()[0]["approved"]["state"], "ok")
+        c.plan_row_set("m1", self.p, 1, {"text": "換成別的事"})
+        c.plan_row_set("resi", self.p, 1, {"text": "又換一次"})
+        got = self.rows()[0]
+        self.assertEqual([got["approved"][k] for k in ("by", "state", "changed_by", "old_text")], [USER, "stale", "resi", "一（使用者改的）"])
+        self.assertTrue(got["approved"]["changed_at"])
+        self.assertEqual([(e["by"], e["from"], e["to"], e["text"]) for e in got["approve_log"]],
+                         [(USER, "none", "ok", "一"), ("m1", "ok", "stale", "換成別的事")])
+        c.plan_row_set("m1", self.p, 1, {"text": "一（使用者改的）"})            # 改回同意當時的文字
+        self.assertEqual(set(self.rows()[0]["approved"]), {"by", "at", "quote", "state"})
+        self.assertEqual(self.rows()[2]["approved"]["state"], "ok")               # 別列不受影響
+
+    def test_words_said_before_the_change_cannot_approve_the_new_text(self):
+        c = self.core
+        clock = lambda s: mock.patch.object(core_mod, "_now", lambda: f"2026-12-25T10:00:{s:02d}+08:00")
+        with clock(1):
+            c.post(USER, self.r1, self.WORDS)
+            c.plan_approve("m1", self.p, [1], self.WORDS)
+        with clock(5):
+            c.plan_row_set("m1", self.p, 1, {"text": "換成別的事"})
+        self.refused(403, lambda: c.plan_approve("m1", self.p, [1, 3], self.WORDS))
+        c.plan_approve("m1", self.p, [1], on=False)                                # 先收回再拿舊話勾，一樣不行
+        self.refused(403, lambda: c.plan_approve("m1", self.p, [1], self.WORDS))
+        with clock(9):
+            c.post(USER, self.r1, "好，新的內容也可以做")
+            c.plan_approve("m1", self.p, [1], "新的內容也可以做")
+        self.assertEqual(self.rows()[0]["approved"]["state"], "ok")
+
+    def test_undo_goes_back_one_step_including_to_stale(self):
+        c = self.core
+        c.plan_approve(USER, self.p, [1])
+        c.plan_approve_undo(USER, self.p, 1)
+        self.assertEqual(self.approved(), [])
+        self.refused(409, lambda: c.plan_approve_undo(USER, self.p, 1))            # 復原不能再復原
+        c.plan_approve(USER, self.p, [1])
+        c.plan_row_set("m1", self.p, 1, {"text": "換成別的事"})
+        self.refused(409, lambda: c.plan_approve_undo(USER, self.p, 1))            # 最後一次變動不是他做的
+        stale = self.rows()[0]["approved"]
+        for on in (True, False):
+            c.plan_approve(USER, self.p, [1], on=on)
+            self.refused(403, lambda: c.plan_approve_undo("m1", self.p, 1))
+            c.plan_approve_undo(USER, self.p, 1)
+            self.assertEqual(self.rows()[0]["approved"], stale)
+        c.plan_approve(USER, self.p, [1])
+        c.plan_row_set(USER, self.p, 1, {"text": "使用者再改"})
+        self.refused(409, lambda: c.plan_approve_undo(USER, self.p, 1))            # 文字已經不是當時那樣
+
+    def test_http_and_command_line(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(self.core))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.core.post(USER, self.r1, self.WORDS)
+
+        def room(*args, who="m1"):
+            out = io.StringIO()
+            with mock.patch.object(cli, "BASE", f"http://127.0.0.1:{srv.server_port}"), \
+                    mock.patch.object(cli, "hs_lookup", return_value=None), contextlib.redirect_stdout(out):
+                cli.main(["plan", "row", self.p, *args, *(["--user"] if who == USER else ["--session", who])])
+            return out.getvalue()
+        self.assertEqual(room("approve", "1", "3", "--quote", self.WORDS).count("[已同意]"), 2)
+        self.assertEqual(self.approved(), [1, 3])
+        for args in (("approve", "3"), ("approve", "3", "--quote", "他從來沒講過這句")):
+            with self.assertRaises(SystemExit):
+                room(*args)
+        self.assertNotIn("[已同意]", room("unapprove", "1", "3"))
+        room("approve", "2", who=USER)
+        self.assertEqual(self.approved(), [2])
+        out = room("set", "2", "--text", "換過的", who="resi")
+        self.assertIn("[改之前同意] 換過的", out)
+        self.assertIn("同意當時的文字：「二」", out)
+        self.assertIn("已同意 → 改之前同意，當時文字「換過的」", out)
+
+
 if __name__ == "__main__":
     unittest.main()
 

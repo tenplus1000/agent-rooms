@@ -504,7 +504,7 @@ Linux、WSL、macOS 的步驟相同。
   - 網頁上看板是一張畫布：卡片拖到哪就存在哪，點狀態開選單，沒有位置的新卡自動排在空的地方。切換鈕可以改成依狀態分欄，卡片拖到別欄就改狀態。看板上不改文字，要改回記事本寫。
 - **誰看得到什麼**：使用者和全域角色能讀寫整張看板。一般成員只讀得到相關房間含自己房間（所在的房，或自己負責的房）的卡，能改自己房或沒標房的列的文字、狀態、備註、任務與截止日。卡片連到的房的主持也能改卡片截止日，以及在 todo、doing、ready 之間切換。
 - **每一輪帶給 agent 的內容**：看板管理者每輪帶一段看板摘要（每張卡一行：編號、標題、狀態、房間、列數），放在找它的訊息之後、各房間現況之前；另一個全域角色不帶。一般成員（視窗的 hook，以及轉送程式替 Codex 和背景 Claude 成員組的 prompt）帶「這間房相關的專案」：標了這間房的每張卡，列出標題、狀態和標了這間房的列；沒有就不附。
-- 指令：`room plan` 列出你看得到的卡；`room plan add "<標題>" [--room R#]… [--status …]`；`room plan set P1 [--title …] [--status …] [--room R#]… [--no-room]`；`room plan row P1 add "<內容>" [--status …] [--room R#] [--task T#] [--note …]`；`room plan row P1 set <列號> [--text …] [--status …] [--room R#|--no-room] [--task T#|--no-task] [--note …]`；`room plan row P1 rm <列號>`；`room plan rm P1`。收文字的參數寫 `-` 就從標準輸入讀。Codex 成員用 MCP 工具 `room_plan`、`room_plan_add`、`room_plan_set`、`room_plan_rm`、`room_plan_row_add`、`room_plan_row_set`、`room_plan_row_rm`、`room_plan_notebook`。
+- 指令：`room plan` 列出你看得到的卡；`room plan add "<標題>" [--room R#]… [--status …]`；`room plan set P1 [--title …] [--status …] [--room R#]… [--no-room]`；`room plan row P1 add "<內容>" [--status …] [--room R#] [--task T#] [--note …]`；`room plan row P1 set <列號> [--text …] [--status …] [--room R#|--no-room] [--task T#|--no-task] [--note …]`；`room plan row P1 rm <列號>`；`room plan row P1 approve <列號…> --quote "<原話>"`、`unapprove`（標使用者同意要做的列：使用者直接標，全域角色和主持要附他的原話，查無會被拒絕）；`room plan rm P1`。收文字的參數寫 `-` 就從標準輸入讀。Codex 成員用 MCP 工具 `room_plan`、`room_plan_add`、`room_plan_set`、`room_plan_rm`、`room_plan_row_add`、`room_plan_row_set`、`room_plan_row_approve`、`room_plan_row_rm`、`room_plan_notebook`。
 
 ### 全域角色
 

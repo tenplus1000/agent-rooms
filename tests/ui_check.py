@@ -507,6 +507,75 @@ def check_deadlines(mobile):
     sync()
 
 
+def check_approve(mobile):
+    """看板列的「同意」：本人點一下就勾、再點取消；代勾的看得到誰勾的、依據哪句，取消前先問。"""
+    device = "手機" if mobile else "電腦"
+    press = tap if mobile else lambda sel: (click(*center(sel)), settle())
+    owner = call("GET", f"/api/rooms/{r1}")["owner"]
+    said = f"{device}版的第二列跟第三列都做"
+    call("POST", f"/api/rooms/{r1}/post", text=said)
+    cid = call("POST", "/api/plan", title="展覽企劃", rooms=[r1], status="doing", pos=dict(x=16, y=16))["id"]
+    for text, status, note in (("整理作品與展出紀錄", "doing", ""), ("聯絡策展人", "todo", "等對方回信"), ("確認場地", "todo", "")):
+        call("POST", f"/api/plan/{cid}/rows", text=text, room=r1, status=status, note=note)
+    rows = lambda: card_of(cid)["rows"]
+    chip = lambda n: f'[data-rowapprove="{cid}:{n}"]'
+    on = lambda n: js(f"""document.querySelector('{chip(n)}').getAttribute('aria-pressed')""") == "true"
+    js("store.set('todoLayer','board'); store.set('boardGroup','status'); store.set('boardMode'," +
+       ("'cols'" if mobile else "'canvas'") + "); store.set('boardZoom',1); mePanel('todo')")
+    until(f"""!!document.querySelector('{chip(3)}')""")
+    check(device + "：每一列都有同意的勾，一開始都沒勾", not any(on(n) for n in (1, 2, 3)))
+    press(chip(1)); until(f"""document.querySelector('{chip(1)}').classList.contains('on')""")
+    got = rows()[0].get("approved") or {}
+    check(device + "：本人點一下就勾，不用附原話", on(1) and not visible(".dialog:not(.mep)") and bool(got.get("at")) and got.get("quote") == "")
+    call("POST", f"/api/plan/{cid}/approve", rows=[2, 3], quote=said, **{"as": owner})
+    until(f"""document.querySelector('{chip(3)}').classList.contains('on')""", 8)
+    check(device + "：代勾的兩列都出現，滑過看得到依據", on(2) and on(3) and said in js(f"document.querySelector('{chip(2)}').title"))
+    check(device + "：同意的勾沒有超出卡片", js(f"""[...document.querySelectorAll('[data-card="{cid}"] .pyes')].every(b => {{
+        const r = b.getBoundingClientRect(), c = b.closest('.plan-card').getBoundingClientRect(); return r.width > 0 && r.left >= c.left && r.right <= c.right; }})"""))
+    shot(f"看板同意-{device}")
+    press(chip(1)); until(f"""!document.querySelector('{chip(1)}').classList.contains('on')""")
+    check(device + "：自己勾的再點一下就取消", "approved" not in rows()[0])
+    press(chip(2))
+    check(device + "：取消代勾的先看依據", said in (js("[...document.querySelectorAll('.dialog')].pop().innerText") or "") and "approved" in rows()[1])
+    shot(f"看板取消同意-{device}")
+    press(".dialog:not(.mep) .row button:last-child"); until(f"""!document.querySelector('{chip(2)}').classList.contains('on')""")
+    check(device + "：確認後只取消那一列", ["approved" in r for r in rows()] == [False, False, True])
+    # 改之前同意（黃）：比對小視窗的三顆鈕、底部的復原
+    box = "[...document.querySelectorAll('.dialog:not(.mep)')].pop()"
+    state = lambda: (rows()[2].get("approved") or {}).get("state")
+    shown = lambda cls: until(f"""document.querySelector('{chip(3)}').className === 'pyes{cls}'""", 8)
+    pick = lambda text: (js(f"[...{box}.querySelectorAll('button')].find(b => b.textContent === '{text}').setAttribute('data-uipick', '1')"),
+                         press("[data-uipick]"))
+    undo = f'[data-approveundo="{cid}:3"]'
+    call("POST", f"/api/plan/{cid}/rows/3", text="改借另一個場地", **{"as": owner}); shown(" stale")
+    check(device + "：別人改了文字就變黃", state() == "stale" and "改之前同意" in js(f"document.querySelector('{chip(3)}').textContent"))
+    shot(f"看板改之前同意-{device}")
+    press(chip(3))
+    said_box = js(f"{box}.innerText") or ""
+    check(device + "：點黃色跳小視窗：原本、現在、誰改的、三顆鈕", all(t in said_box for t in (
+        "原本：確認場地", "現在：改借另一個場地", call("GET", "/api/plan")["cards"][0]["rows"][2]["approved_changed_name"], "先不動", "取消同意", "同意新內容")) and state() == "stale")
+    check(device + "：小視窗的三顆鈕都在畫面內、同一排", js(f"""(() => {{ const b = [...{box}.querySelectorAll('.row button')].map(x => x.getBoundingClientRect());
+        return b.length === 3 && b.every(r => r.left >= 0 && r.right <= innerWidth && Math.abs(r.top - b[0].top) < 2); }})()"""))
+    shot(f"看板同意比對-{device}")
+    pick("先不動")
+    check(device + "：先不動就維持黃，沒有復原鈕", state() == "stale" and not visible(undo))
+    press(chip(3)); pick("同意新內容"); shown(" on")
+    check(device + "：同意新內容變綠，底部出現復原、按得到", state() == "ok" and js(f"""(() => {{ const r = document.querySelector('{undo}').getBoundingClientRect();
+        return r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).matches('{undo}'); }})()"""))
+    shot(f"看板同意復原-{device}")
+    press(undo); shown(" stale")
+    check(device + "：復原回到黃", state() == "stale" and not visible(undo))
+    press(chip(3)); pick("取消同意"); shown("")
+    check(device + "：黃色取消後可以復原回黃", state() is None and visible(undo))
+    press(undo); shown(" stale")
+    check(device + "：復原後還是原本的黃色依據", state() == "stale" and rows()[2]["approved"]["old_text"] == "確認場地")
+    press(chip(3)); pick("同意新內容"); shown(" on")
+    check(device + "：復原鈕幾秒後自己消失", until(f"!document.querySelector('{undo}')", 9) is not False and not visible(undo))
+    js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardMode','canvas')")
+    call("POST", f"/api/plan/{cid}/delete")
+    sync()
+
+
 def check_map_fit():
     """手機地圖按「全部」：每間都在畫面內、置中、用滿寬或高；鍵盤開著按、按完鍵盤才升起也一樣。
     房名預設跟著地圖縮放；設定「地圖房名固定大小」開了才至少 11px，放不下就停在房名不相疊的比例。"""
@@ -4531,6 +4600,13 @@ def _():
     for mobile in (False, True):
         device(mobile)
         check_room_sides(mobile)
+
+
+@section("看板同意", 32)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_approve(mobile)
 
 
 @section("截止日", 23)
