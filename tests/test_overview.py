@@ -142,8 +142,10 @@ class OverviewTest(unittest.TestCase):
     def test_remote_checks_key_before_conditional_response(self):
         self.start(remote=True)
         key = self.core.issue_key(USER, USER)["key"]
-        status, tag, _ = self.get(key=key)
+        status, tag, body = self.get(key=key)
         self.assertEqual(status, 200)
+        self.assertIs(json.loads(body)["result"]["remote"], True)          # 網頁靠它分入口，本機入口沒有這一欄
+        self.assertNotIn("remote", self.core.overview(USER))
         self.assertEqual(self.get(tag, key), (304, tag, b""))
         self.core.revoke_keys(USER, USER)
         self.assertEqual(self.get(tag, key)[:2], (401, None))

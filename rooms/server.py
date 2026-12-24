@@ -561,6 +561,8 @@ def make_handler(core, remote=False):
                 return request(core.friends, method, a)
             if method == "GET" and path == "/api/overview":
                 view = core.overview(actor)
+                if remote:
+                    view["remote"] = True      # 網頁靠它分入口：工具換票只有遠端入口能做
                 if core.friends:
                     view["friends"] = True
                     if core.identity_for_key(self._bearer_token()) == USER:

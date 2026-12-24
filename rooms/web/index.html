@@ -233,6 +233,13 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .announcements article > div { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
 .announcements small { display: block; color: var(--dim); }
 .announcements strong { color: var(--accent); margin-right: 8px; }
+.friend-key { width: min(420px, 100%); box-sizing: border-box; margin: 0 auto; padding: 24px 8px; line-height: 1.6; }
+.friend-key h3 { margin: 0 0 6px; }
+.friend-key p { margin: 0 0 12px; color: var(--dim); }
+.friend-key p.bad { color: var(--bad); min-height: 1.6em; margin: 6px 0; }
+.friend-key input { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; padding: 8px 10px; font: inherit; font-size: 16px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.friend-key button { min-height: 38px; padding: 6px 18px; background: var(--accent); color: var(--bg); font-weight: 600; }
 .mep .me-saved { margin-left: auto; }
 .mep .me-saved.bad { color: var(--bad); }
 .mep textarea.notebook { flex: 1; min-height: 0; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line);
@@ -4750,7 +4757,9 @@ function dotMenu(m, room, x, y) {
 // ── 本機小幫手：acc 與判斷層的建議（rooms/local.py；沒開或沒裝就什麼都不出現）──────
 const LOCAL = store.get("localUrl", "http://127.0.0.1:8777");
 // 手機的 127.0.0.1 指向手機。使用者鑰匙換 K0 票，經主機的白名單轉送。
-const mobileHelper = () => mobileLayout() && !!store.get("key", "");
+// 本機入口也可能存著鑰匙（解鎖朋友用），但換票只有遠端入口能做，所以要兩個都成立。
+const byTicket = () => !!S.ov?.remote && !!store.get("key", "");
+const mobileHelper = () => mobileLayout() && byTicket();
 let helperSession;
 async function helperFetch(path, opt) {
   const key = store.get("key", "");
@@ -4931,15 +4940,10 @@ function mePanel(tab = store.get("meTab", "cal")) {
     store.set("meTab", which);
     tabs.replaceChildren(...sections.map(([k, t]) =>
       el("button", { class: "me-tab" + (k === which ? " on" : ""), role: "tab", "aria-selected": String(k === which), "data-metab": k, text: t,
-        on: { click: async () => {
-          if (which === k) return;
-          if (k === "friends" && !store.get("key", "") && !await askKey(false)) return;
-          if (layer.isConnected) show(k);
-        } } })));
+        on: { click: () => { if (which !== k) show(k); } } })));
     body.replaceChildren();
     stop = ({ cal: calTab, todo: todoTab, notice: noticeTab, friends: friendsTab })[which](body);
   }
-  if (tab === "friends" && !store.get("key", "")) tab = "cal";
   show(sections.some(([k]) => k === tab) ? tab : "cal");
   document.body.append(layer);
   pushLayer(() => { if (stop) stop(); layer.remove(); });
@@ -6471,7 +6475,7 @@ async function toolPageUrl(t) {
   throw new Error(`工具轉送連不上或驗證失敗，請確認 ${url.host} 的轉送設定後再開一次。`);
 }
 async function openToolTab(t) {
-  if (!store.get("key", "")) return window.open(t.url, "_blank");
+  if (!byTicket()) return window.open(t.url, "_blank");
   const tab = window.open("", "_blank");
   if (!tab) return toast("請允許開啟新分頁");
   tab.opener = null;
@@ -6501,7 +6505,7 @@ async function openToolPane(t, view = "page") {
       t.start && S.local ? el("button", { text: "啟動", on: { click: () => startTool(t) } }) : el("p", { class: "sub", text: t.start ? "本機小幫手沒開，沒辦法從這裡啟動。" : "沒登記怎麼啟動。" })));
     return;
   }
-  if (!store.get("key", "")) return pane.append(el("iframe", { src: t.url, title: t.name }));
+  if (!byTicket()) return pane.append(el("iframe", { src: t.url, title: t.name }));
   const loading = el("div", { class: "body", text: "連線中…" });
   pane.append(loading);
   try {
@@ -7510,10 +7514,9 @@ addEventListener("hashchange", () => {
   if (invitation && S.ov) openFriends(invitation);
   else if (invitation) initialInvite = invitation;
 });
-async function openFriends(invitation = "") {
+function openFriends(invitation = "") {
   mobileDrawer(false);
   if (!S.ov?.friends) return toast("這套核心尚未設定朋友中繼");
-  if (!store.get("key", "") && !await askKey(false)) return;
   closeLayer("appPage");
   showAppPage({ invitation });
 }
@@ -7528,7 +7531,45 @@ function pageFrame(item) {
   frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
   return frame;
 }
+// 核心只給使用者本人的鑰匙看信，本機來的也一樣。沒有鑰匙或鑰匙不對，就在原地請他輸入，對了才存、才開收件箱。
+const OWNER_ONLY = "Owner bearer required";
 function friendsTab(host, invitation = "") {
+  let stop;
+  const unlock = wrong => { stop = friendsLock(host, wrong, open); };
+  const open = () => { stop = friendsBox(host, invitation, () => { stop(); unlock(true); }); };
+  if (store.get("key", "")) open(); else unlock(false);
+  return () => stop();
+}
+function friendsLock(host, wrong, open) {
+  const input = el("input", { type: "password", autocomplete: "off", required: true });
+  const submit = el("button", { type: "submit", text: "確定" });
+  const problem = el("p", { class: "bad", role: "alert", text: wrong ? "這把鑰匙不對，再貼一次。" : "" });
+  const form = el("form", { class: "friend-key", on: { submit: async e => {
+    e.preventDefault();
+    const key = input.value.replace(/\s+/g, "");
+    if (!key || submit.disabled) return;
+    if (!/^[\x21-\x7e]+$/.test(key)) { problem.textContent = "這把鑰匙不對，再貼一次。"; return input.select(); }   // 標頭放不下的字，送不出去
+    submit.disabled = true; problem.textContent = "";
+    let error = "";
+    try {
+      const resp = await fetch("/api/friends", { headers: bearerHeaders(key), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
+      if (resp.status === 401 || resp.status === 403) error = "這把鑰匙不對，再貼一次。";
+      else if (!resp.ok) error = "現在打不開朋友，請稍後再試。";
+    } catch { error = "連不到核心"; }
+    submit.disabled = false;
+    if (!form.isConnected) return;
+    if (error) { problem.textContent = error; input.select(); return; }
+    store.set("key", key);
+    form.remove(); open(); refresh();
+  } } },
+    el("h3", { text: "輸入你的鑰匙解鎖朋友" }),
+    el("p", { text: "朋友的信只給你本人看。鑰匙存在這個瀏覽器，下次不用再輸入。" }),
+    el("label", {}, "鑰匙", input), problem, submit);
+  host.append(form);
+  input.focus();
+  return () => form.remove();
+}
+function friendsBox(host, invitation, denied) {
   const frame = pageFrame({ name: "朋友", html: friendsHTML });
   const { port1, port2 } = new MessageChannel();
   frame.addEventListener("load", () => {
@@ -7545,12 +7586,16 @@ function friendsTab(host, invitation = "") {
           result = await api(data ? "POST" : "GET", "/api/friends", data || {}, { redirect: "error", cache: "no-store" });
         else return;
         if (frame.isConnected) port1.postMessage({ id, result });
-      } catch (e) { if (frame.isConnected) port1.postMessage({ id, error: e.message }); }
+      } catch (e) {
+        if (!frame.isConnected) return;
+        if (!apk && e.message === OWNER_ONLY) return denied();      // App 的鑰匙在它自己的設定裡換
+        port1.postMessage({ id, error: e.message });
+      }
     };
     frame.contentWindow.postMessage({ type: "friends", invitation }, "*", [port2]);
   }, { once: true });
   host.append(frame);
-  return () => port1.close();
+  return () => { port1.close(); frame.remove(); };
 }
 function showAppPage(mailbox = null) {
   if (appPage || (!mailbox && !appPages.length)) return;

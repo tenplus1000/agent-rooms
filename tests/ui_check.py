@@ -3776,13 +3776,13 @@ def check_tour(mobile, room):
     call("POST", f"/api/rooms/{room}/post", text="剛到的新訊息", **{"as": "tl"})      # 打開頁面之後才有的才冒泡泡
     js(TOUR_LOCAL); sync()
     js("""(() => {
-        const real = api;
+        const real = api, remote = !!store.get("key", "");      // 手機那趟演的是從網路帶鑰匙登入
         api = async (...args) => {
             const result = await real(...args);
-            if (args[1] === '/api/overview') result.friends = true;
+            if (args[1] === '/api/overview') Object.assign(result, { friends: true, remote });
             return result;
         };
-        S.ov.friends = true;
+        Object.assign(S.ov, { friends: true, remote }); drawQuota();
     })()""")
     state = "JSON.stringify([S.sel, S.mode, [...S.multi], Object.keys(S.wins), S.layers.map(l => l.id), document.body.className, mobilePage, $('input').value, S.view, store.get('meTab', 'cal')])"
     js("store.set('meTab', 'todo'); S.view.x += 7; applyView()"); settle()       # 自己移過地圖：不然手機停在「全部」時，頂列高度一變就會自動重擺
@@ -5370,11 +5370,13 @@ def _():
         device(mobile)
         name = "手機" if mobile else "電腦"
         press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
+        owner = call("POST", "/api/keys", identity="user", label=name)["key"]      # 假鑰匙會被核心擋下，換成解鎖畫面
         js("""(async () => {
             await refreshing; refreshOverview = async () => {};
             Object.assign(S.ov, {friends:true, friend_unread:1, plan_open:10, calendar:[]});
-            store.set("key", "test-key"); store.set("meTab", "cal"); drawQuota();
+            store.set("meTab", "cal"); drawQuota();
         })()""")
+        js(f"store.set('key', {json.dumps(owner)})")
         if mobile:
             press("#mobileMenu")
         check(name + "：待辦和未讀朋友信共用個人副標", js("document.querySelector('[data-mecount]')?.textContent") == "待辦 10 · 朋友 1"
@@ -5390,6 +5392,66 @@ def _():
         js("S.ov.friend_unread = 0; drawQuota()")
         check(name + "：沒有未讀就只寫待辦", js("document.querySelector('[data-mecount]')?.textContent") == "待辦 10"
               and not js("$('mobileMenu').classList.contains('unread')"))
+
+
+@section("電腦本機頁解鎖朋友", 12)
+def _():
+    device(False)
+    # 照正式的接法開朋友：設定檔放好再開核心。中繼網址是 .invalid，不會連出去
+    stop_core()
+    os.makedirs(os.path.join(data, "friends"))
+    with open(os.path.join(data, "friends", "config.json"), "w", encoding="utf-8") as fh:
+        json.dump({"name": "測試主人", "origin": "https://relay.invalid", "wake_enabled": False}, fh)
+    start_core()
+    good = call("POST", "/api/keys", identity="user", label="測試")["key"]
+    member = call("POST", "/api/keys", identity="a1", label="測試成員")["key"]
+    stored = "JSON.parse(localStorage.getItem('rooms.key'))"
+    inbox = '.mep iframe[title="朋友"][sandbox="allow-scripts"]'
+    problem = "document.querySelector('.friend-key [role=alert]').textContent"
+
+    def reopen():
+        js("location.reload()"); wait_load()
+        js("(async () => { await refresh(); })()"); settle()
+        click(*center("[data-mecard]")); settle()
+        if not js("document.querySelector('[data-metab=friends]').classList.contains('on')"):
+            click(*center("[data-metab=friends]")); settle()
+
+    def answer(text):
+        js(f"document.querySelector('.friend-key input').value = {json.dumps(text)}")
+        click(*center(".friend-key button")); settle()
+
+    reopen()
+    check("沒鑰匙：朋友分頁裡是輸入框，沒有另開對話框，也沒有英文錯誤", visible(".mep .friend-key input") and not visible(".mep iframe")
+          and js("document.querySelectorAll('.layer .dialog').length") == 1 and "Owner bearer" not in js("document.body.innerText"))
+    shot("本機頁朋友-沒鑰匙")
+    answer("wrong-key")
+    check("錯的鑰匙：顯示中文錯誤，不存起來", "這把鑰匙不對" in js(problem) and js(stored) is None and visible(".friend-key input"))
+    shot("本機頁朋友-錯鑰匙")
+    answer("不是鑰匙")
+    check("貼到中文：一樣說鑰匙不對", "這把鑰匙不對" in js(problem) and js(stored) is None)
+    answer(member)
+    check("成員的鑰匙：一樣打不開", "這把鑰匙不對" in js(problem) and js(stored) is None and not visible(".mep iframe"))
+    answer(good)
+    check("正確鑰匙：收件箱出來、鑰匙存在這個瀏覽器", visible(inbox) and not visible(".friend-key") and js(stored) == good)
+    # 內頁是另一個來源，外層讀不到它的畫面：看外層收到的請求有沒有成功，截圖再看內容
+    check("收件箱讀到資料", js("api('GET', '/api/friends').then(r => r.name)") == "測試主人")
+    time.sleep(1)
+    shot("本機頁朋友-解鎖後")
+    check("內頁拿不到鑰匙：沒有同源權限，送來的內容裡沒有鑰匙", js(f"(() => {{ const f = document.querySelector('.mep iframe'); return f.contentDocument === null && !f.srcdoc.includes({json.dumps(good)}); }})()"))
+    # 本機入口換不了工具票：存了鑰匙，工具仍要直接開原網址
+    check("存了鑰匙的本機頁：工具照舊直接開，不去換票", js("""(async () => {
+        await openToolPane({ id: 'test', name: '測試工具', url: 'about:blank' });
+        const f = document.querySelector('#toolpane iframe'), ok = f?.getAttribute('src') === 'about:blank';
+        closeToolPane(); return ok && !byTicket(); })()"""))
+    reopen()
+    check("重新載入：不用再輸入，直接是收件箱", visible(inbox) and not visible(".friend-key"))
+    js("localStorage.setItem('rooms.key', JSON.stringify('old-key'))")
+    reopen(); until("!!document.querySelector('.friend-key')")
+    check("瀏覽器記著錯的鑰匙：換成輸入框和中文錯誤", visible(".friend-key input") and not visible(".mep iframe") and "這把鑰匙不對" in js(problem))
+    answer(good)
+    check("換成正確的鑰匙就恢復", visible(inbox) and js(stored) == good)
+    code = call_raw("POST", "/api/friends", op="view")[0]
+    check("核心的限制沒變：本機不帶鑰匙還是 401", code == 401)
 
 
 @section("個人與看板", 101, slow=True)
