@@ -56,6 +56,7 @@
     <string name="downloading">Downloading. The file goes to your Downloads folder.</string>
     <string name="download_failed">Cannot start the download. Check that Downloads is enabled in Android settings.</string>
     <string name="image_failed">Cannot attach this image. It may be larger than 25 MB, or the keyboard no longer has it.</string>
+    <string name="photos_failed">Could not read the selected photos. Try choosing them from Files.</string>
     <string name="loading">Connecting to the core…</string>
     <string name="retry">Try again</string>
     <string name="unreachable_title">Cannot reach the core</string>

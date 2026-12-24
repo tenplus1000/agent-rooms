@@ -51,6 +51,7 @@
     <string name="downloading">開始下載，檔案會放在「下載」資料夾。</string>
     <string name="download_failed">無法開始下載，請到系統設定確認「下載管理員」已啟用。</string>
     <string name="image_failed">無法附上這張圖片，可能超過 25 MB，或鍵盤已經收回它。</string>
+    <string name="photos_failed">無法讀取選取的相片，請改從「檔案」選取。</string>
     <string name="loading">正在連線到核心…</string>
     <string name="retry">重試</string>
     <string name="unreachable_title">連不上核心</string>

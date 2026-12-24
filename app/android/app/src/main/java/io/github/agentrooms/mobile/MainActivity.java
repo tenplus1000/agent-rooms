@@ -44,6 +44,7 @@ public final class MainActivity extends BridgeActivity {
     private volatile boolean fetched;
     private View cover;
     private String heading;
+    private PhotoPickerClient photos;
 
     @Override protected void load() {
         try {
@@ -68,6 +69,8 @@ public final class MainActivity extends BridgeActivity {
         registerPlugin(RoomsPlugin.class);
         super.load();
         WebView web = bridge.getWebView();
+        photos = new PhotoPickerClient(bridge, this);
+        web.setWebChromeClient(photos);
         findViewById(android.R.id.content).setBackgroundColor(0xff0e1116);
         new androidx.core.view.WindowInsetsControllerCompat(getWindow(), web).setAppearanceLightStatusBars(false);
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content), (view, insets) -> {
@@ -154,6 +157,11 @@ public final class MainActivity extends BridgeActivity {
         }
         // Coming back from turning on Tailscale, for example.
         if (problem != null) open(null);
+    }
+
+    @Override public void onDestroy() {
+        if (photos != null) photos.clear();
+        super.onDestroy();
     }
 
     @Override public void onPause() {

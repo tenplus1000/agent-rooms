@@ -19,6 +19,10 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +34,40 @@ import static org.junit.Assume.assumeTrue;
 
 @RunWith(AndroidJUnit4.class)
 public class RoomsTest {
+    @Test public void onlySystemPhotoPickerNeedsSnapshots() {
+        assertTrue(PhotoPickerClient.photo(Uri.parse("content://media/picker/0/photos/media/123")));
+        assertTrue(PhotoPickerClient.photo(Uri.parse("content://media/picker_get_content/0/photos/media/123")));
+        assertFalse(PhotoPickerClient.photo(Uri.parse("content://com.android.providers.media.documents/document/image:123")));
+        assertFalse(PhotoPickerClient.photo(Uri.parse("content://media/external/images/media/123")));
+        assertFalse(PhotoPickerClient.photo(Uri.parse("content://other/picker/0/photos/media/123")));
+        assertFalse(PhotoPickerClient.photo(null));
+    }
+
+    @Test public void snapshotsKeepDistinctBytesAfterTheProviderChanges() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File dir = Files.createTempDirectory(app.getCacheDir().toPath(), "photo-test").toFile();
+        try {
+            File source = new File(dir, "sample.jpg");
+            Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".fileprovider", source);
+            Uri[] pair = new Uri[2];
+            for (int i = 0; i < pair.length; i++) {
+                Files.write(source.toPath(), new byte[]{(byte) (10 + i)});
+                pair[i] = PhotoPickerClient.snapshot(app, dir, uri);
+            }
+            assertTrue(source.delete());
+            for (int i = 0; i < pair.length; i++) {
+                assertEquals("image/jpeg", app.getContentResolver().getType(pair[i]));
+                try (InputStream in = app.getContentResolver().openInputStream(pair[i])) {
+                    assertEquals(10 + i, in.read());
+                    assertEquals(-1, in.read());
+                }
+            }
+        } finally {
+            for (File file : dir.listFiles()) file.delete();
+            dir.delete();
+        }
+    }
+
     @Test public void originIsHttpsRootOnly() {
         assertEquals("https://test.ts.net", CoreStore.origin("https://Test.ts.net:443/"));
         assertEquals("https://test.ts.net:9000", CoreStore.origin("https://test.ts.net:9000"));
