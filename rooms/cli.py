@@ -550,7 +550,7 @@ def hook():
         full = event_name == "UserPromptSubmit"
         overview = _quick("GET", "/api/overview", {})
         if not full and overview and any(a["session"] == session and a.get("wait_turn") for a in overview.get("agents", [])):
-            return                # 設了「等這一輪做完再收」：做事途中不插話，留給這一輪結束後的等待者（或背景的下一輪）送
+            return                # 設了「做事中先不打擾」：做事途中不插話，留給這一輪結束後的等待者（或背景的下一輪）送
         if not full and not os.environ.get("ROOMS_DISPATCHED") and user_turn(session):
             return                # 使用者三分鐘內在這個對話打過字：那一輪不插話，等它做完由等待者送（跟 Codex 一樣）
         if full and overview and not any(a["session"] == session for a in overview.get("agents", [])):
@@ -1071,7 +1071,7 @@ def rewake(session, first=None):
         if owner and window_busy(owner[0], session):
             # 視窗正在跑一輪：這裡 exit 2 的話 Claude Code 會排到這一輪結束才送（Stop hook feedback），
             # 而且已經 ack 了，做事途中的 PostToolUse 拿不到。所以不收，留給 PostToolUse 插話；
-            # 這一輪沒再用工具、或成員設了「等這一輪做完再收」，閒下來之後由這裡（或下一個等待者）叫醒
+            # 這一輪沒再用工具、或成員設了「做事中先不打擾」，閒下來之後由這裡（或下一個等待者）叫醒
             if deferred != _last_seqs(got):
                 wait_log(session, "defer", "window busy " + " ".join(f"{r}#{s}" for r, s in _last_seqs(got).items()))
                 deferred = _last_seqs(got)
@@ -1758,7 +1758,7 @@ def main(argv=None):
     s = sub.add_parser("role", help=tr("寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰"))
     s.add_argument("target"); s.add_argument("text")
     s = sub.add_parser("dnd"); s.add_argument("state", choices=["on", "off"]); s.add_argument("--target")
-    s = sub.add_parser("wait-turn", help=tr("等這一輪做完再收：on＝做事途中不插話，那一輪結束再送；off（預設）＝做事途中就送進去"))
+    s = sub.add_parser("wait-turn", help=tr("做事中先不打擾：on＝做事途中不插話，那一輪結束再送；off（預設）＝做事途中就送進去"))
     s.add_argument("state", choices=["on", "off"]); s.add_argument("--target", help=tr("成員名字或 session（沒給是自己）"))
     s = sub.add_parser("listen"); s.add_argument("--once", action="store_true"); s.add_argument("--wait", type=float, default=50)
     s.add_argument("--every", action="store_true", help=tr("每個事件都回（預設只在被 @、任務跟你有關時才回，背景一起帶上）"))
@@ -1950,7 +1950,7 @@ def main(argv=None):
     if a.cmd == "wait-turn":
         target = agent_of(a.target) if a.target else actor
         got = call("POST", "/api/wait_turn", actor, session=target, on=a.state == "on")
-        return print(tr("{0}：", got.get('name', target)) + (tr("等這一輪做完再收（做事途中不插話）") if a.state == "on"
+        return print(tr("{0}：", got.get('name', target)) + (tr("做事中先不打擾（做事途中不插話）") if a.state == "on"
                                                        else tr("做事途中就送進去（預設）")))
     if a.cmd == "dnd":
         return show(call("POST", "/api/dnd", actor, session=a.target or actor, on=a.state == "on"))

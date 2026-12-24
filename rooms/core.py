@@ -2998,10 +2998,10 @@ class Core:
             return dict(agent)
 
     def set_wait_turn(self, actor, session, on):
-        """按成員的「等這一輪做完再收」：開了就不在它做事途中插話（Claude 不走 PostToolUse、Codex 不送 turn/steer），
+        """按成員的「做事中先不打擾」：開了就不在它做事途中插話（Claude 不走 PostToolUse、Codex 不送 turn/steer），
         等那一輪結束再用新的一輪送。預設關＝照原設計做事途中就送進去。誰能切跟勿擾一樣：使用者、維修或本人。"""
         if not self._admin(actor) and actor != session:
-            raise RoomError(tr("只有使用者、維修或本人能切「等這一輪做完再收」"), 403)
+            raise RoomError(tr("只有使用者、維修或本人能切「做事中先不打擾」"), 403)
         with self.cond:
             agent = self._agent(session)
             if on:

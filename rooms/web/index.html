@@ -523,7 +523,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .dmdo b { font-weight: 600; }
 .dmark { pointer-events: none; }
 .gchip :is(.dmtalk, .dmred) { position: absolute; left: -4px; pointer-events: none; }
-.gchip .dmred { top: -4px; width: 9px; height: 9px; border-radius: 50%; background: #f47067; border: 1px solid var(--bg); }
+.gchip .dmred { top: -4px; } [data-dm] { position: relative; } [data-dm] > .dmred { position: absolute; top: -4px; right: -4px; pointer-events: none; }
+.dmred { width: 9px; height: 9px; border-radius: 50%; background: #f47067; border: 1px solid var(--bg); }
 .gchip .dmtalk { bottom: -4px; width: 11px; height: 8px; border-radius: 4px 4px 4px 1px; background: var(--accent); border: 1px solid var(--bg); }
 .win .wform textarea { flex: 1; min-width: 0; resize: none; min-height: 34px; max-height: 120px; box-sizing: border-box; font: inherit; font-size: 13px; }
 .msg { margin: 0 0 8px; word-break: break-word; }
@@ -621,7 +622,8 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .acctmenu .hint { color: var(--dim); font-size: 12px; padding: 4px 8px; }
 .acctmenu button { text-align: left; border: 0; background: none; padding: 5px 8px; }
 .acctmenu button:hover { background: var(--panel2); color: var(--accent); }
-#roombar { position: fixed; z-index: 22;   /* 要在頂列（20）上面：維修／常駐的「看對話」就放在頂列的 chip 底下 */ display: none; gap: 6px; align-items: center; }
+#roombar { position: fixed; z-index: 22;   /* 要在頂列（20）上面：維修／常駐的按鈕就放在頂列的 chip 底下 */ display: none; gap: 6px; align-items: center; }
+#viewChat, #memberMenu [data-dm]:not(.blocked) { color: var(--accent); border-color: currentColor; }
 #roombar .cnt { color: var(--dim); font-size: 12px; margin-right: 2px; }
 #marquee { position: fixed; z-index: 14; border: 1px dashed var(--accent); background: rgba(108,182,255,0.08); pointer-events: none; display: none; }
 #suggest { position: fixed; bottom: 92px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; z-index: 1000;
@@ -663,7 +665,9 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
 .handcard .acts { display: flex; gap: 6px; }
 .handcard .acts button { min-height: 40px; flex: 1; }
 .handcard .acts button[data-handcopy] { flex: 2; background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
-#roomSettings { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
+:is(#roomSettings, #roleSettings) { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
+:is(#roomSettings, #roleSettings) .danger { color: var(--bad); }
+.mobilePanel .sect { color: var(--dim); font-size: 12px; margin: 12px 0 4px; }
 :is(.mobilePanel, #mobileRooms) .line { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 :is(.mobilePanel, #mobileRooms) .line > span { flex: 1; min-width: 0; }
 :is(.mobilePanel, #mobileRooms) .line small { display: block; color: var(--dim); }
@@ -700,8 +704,6 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
     background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
   #roombar.deskActions { max-width: none; gap: 4px; }
   #roombar.deskActions button { padding-inline: 7px; flex: none; }
-  #roombar.deskActions.compact { flex-wrap: nowrap; padding: 4px; overflow-x: auto; }
-  #viewChat { color: var(--accent); border-color: currentColor; }
   body:is(.drawer,.mobilePageOpen,:has(.activeChat,.pop,.layer,#stage[data-holding])) #roombar,
   body:is(.drawer,.mobilePageOpen,:has(.activeChat)) :is(#deskFloat,.bubble.fixed),
   body:not(.showTools) #tooldock, body:has(.activeChat) #tooldock { display: none !important; }
@@ -723,7 +725,6 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .hid-row .who small, .tidy-row .who small { white-space: normal; }
   .hid-acts { padding-left: 4px; }
   .hid-pair { display: inline-flex; gap: 6px; }
-  #memberMenu .acctarrow::before { content: "換帳號 "; }
   .mobilePanel [data-member] > span::after { content: "選單 ▸"; font-size: 12px; }
   .tidy-row, .tidy-h { flex-wrap: wrap; }
   .tidy-row .who { flex-basis: 100%; }
@@ -759,7 +760,6 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   body.mobileMap.mobilePageOpen #mobileRooms { background: var(--bg); z-index: 15; }
   #mobileTools { grid-area: 2 / 4; }
   #mobileSettings { grid-area: 1 / 6; }
-  .mobilePanel [data-bar] { min-width: 60px; min-height: 40px; }
   .targetList { display: grid; gap: 6px; }
   .targetList button { min-height: 40px; text-align: left; }
   #mobileHelp { grid-area: 2 / 6; }
@@ -1648,7 +1648,7 @@ function mobileHelp() {
   return [
     ["rooms", "房間", [
       "點房間讀對話，按左上角箭頭回清單。藍色數字是新訊息，黃色圓點標出待處理的提醒和暫停狀態。",
-      "點職位顯示選項和專屬管道，按「看對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
+      "點職位顯示選項和專屬管道，按「房間對話」開啟對話，再點職位收起。右側兩排是沒進房的對話，左右滑動找人，點名字就能移房。",
       "地圖上每層放五位成員，主持和下線的人另有固定位置。點屋頂箭頭換層，點層數開全員名單，搜尋名字就能選人。",
       "地圖上有東西選著時點空白，只取消選取、收起鍵盤。什麼都沒選時點空白，才叫出鍵盤跟常駐講。",
       "頂列的職位鈕要按住 0.6 秒拿起來再拖，短按和滑過都不會帶走他。",
@@ -1657,8 +1657,8 @@ function mobileHelp() {
       "點個人，再到待辦裡看記事本和看板。"]],
     ["dm", "私訊", [
       "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
-      "點成員再按「對話」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
-      "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「對話」。背景成員和遠端成員不用開視窗。",
+      "點成員再按「私訊」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
+      "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「私訊主持」。背景成員和遠端成員不用開視窗。",
       "開著對話框時，地圖上它的左側有小泡泡。它回了你還沒看，是小紅點。",
       "{0}和維修、常駐也會主動私訊你。".replace("{0}", OWNER()),
       "上面顯示「正在回答…」或「正在做…」時，點一下看它這一輪的每一步（要本機小幫手開著）。",
@@ -1684,7 +1684,7 @@ function mobileHelp() {
       "有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時會通知。主人在裡面 @ 別人的那則不通知。",
       "這支手機正開著那個對話時，那個對話不跳通知；離開、切到背景、關螢幕就照常跳。"]],
     ["member", "成員", [
-      "點成員開「等這一輪做完再收」，房間訊息就不在它做事途中插進去。",
+      "點成員，在「⋯ 更多」開「做事中先不打擾」，房間訊息就不在它做事途中插進去。",
       "請{0}把成員開在獨立副本，它改的檔案不跟別人混，做完由{0}合回來。".replaceAll("{0}", OWNER())]],
     ["settings", "設定", [
       "「語言 Language」切換中文、English，所有裝置一起換。",
@@ -1790,26 +1790,29 @@ function mobileMember(m, id, close = () => {}) {
       close(); act(api("POST", "/api/off", { session: m.session, on: m.off ? 0 : 1 }), m.name + (m.off ? " 回到線上" : " 下線了"));
     } } }));
 }
+// 「管理」面板，手機和電腦同一個：成員、房間設定，專屬管道另有職位。理由見 docs/room-buttons.md
 function mobileManage(id) {
   const r = S.ov.rooms.find(x => x.room_id === id);
   if (!r) return;
   const box = mobilePanel(r.name + "（" + id + "）");
-  const action = (text, fn) => el("button", { text, on: { click: () => { closeTop(); fn(); } } });
-  box.append(el("div", { class: "line" },
+  box.append(el("div", { class: "sect", text: "成員" }), el("div", { class: "line" },
     el("span", { text: OWNER() + " " + r.owner_name }),
-    r.desk ? null : action("換" + OWNER(), () => mobileOwner(r)),
-    action(r.paused ? "解除暫停" : "暫停", () => pauseRoom(r, !r.paused))));
-  const settings = el("div", { id: "roomSettings" }, hopsButton(r));
-  roomSettings(settings, r, false);
-  const g = r.desk && globals().find(x => x.sid === r.desk);
-  if (g) roleActions(settings, g, g.kind, r);
-  // 開把關或隱藏選單前先收掉管理面板，讓原有選單直接接手。
-  settings.addEventListener("click", e => {
-    const btn = e.target.closest("button");
-    if (btn) { btn.menuRect = btn.getBoundingClientRect(); closeTop(); }
-  }, true);
-  box.append(settings);
+    r.desk ? null : el("button", { id: "changeOwner", text: "換" + OWNER(), on: { click: () => { closeTop(); mobileOwner(r); } } })));
+  if (floorMembers(r).length > floorSize) box.append(el("button", { id: "allMembers", text: "全員名單", on: { click: () => { closeTop(); floorList(r); } } }));
   for (const m of r.members) box.append(mobileMember(m, id, closeTop));
+  const group = (groupId, title) => {
+    const g = el("div", { id: groupId });
+    // 按了先收掉管理面板，讓下拉選單或對話框直接接手；下拉選單照按鈕原本的位置放
+    g.addEventListener("click", e => {
+      const btn = e.target.closest("button");
+      if (btn) { btn.menuRect = btn.getBoundingClientRect(); closeTop(); }
+    }, true);
+    box.append(el("div", { class: "sect", text: title }), g);
+    return g;
+  };
+  roomSettings(group("roomSettings", "房間設定"), r, S.sel === id && !chatId);
+  const g = r.desk && globals().find(x => x.sid === r.desk);
+  if (g) roleActions(group("roleSettings", "職位"), g, g.kind);
 }
 
 function render() {
@@ -2054,7 +2057,9 @@ function floatScreen() {
 }
 function drawDeskFloat() {
   const old = $("deskFloat");
-  const g = S.mode && globals().find(x => x.sid === S.mode);
+  // 手機的清單模式沒有地圖可以浮在上面，畫出來只會蓋住清單：只留按鈕列
+  const mapOpen = !mobileLayout() || document.body.classList.contains("mobileMap");
+  const g = mapOpen && S.mode && globals().find(x => x.sid === S.mode);
   const desk = g && S.ov.rooms.find(r => r.desk === g.sid);
   if (S.floatView && S.floatAt?.room !== desk?.room_id) {
     S.view = S.floatView; S.floatView = null; applyView();
@@ -2072,7 +2077,7 @@ function drawDeskFloat() {
     const kept = store.get((mobileLayout() ? "mobileFloat:" : "deskFloat:") + g.kind, null);
     // 拖過的位置只在還放得進畫面、而且現在不擋到任何房間時沿用（收起後地圖可能移過、房間可能變多）
     const area = floatArea();
-    // 先固定使用者選的列高。若這一列會擋住原本看得完整的房間，沿用虛線房的暫時視角。
+    // 先看按鈕列。若這一列會擋住原本看得完整的房間，沿用虛線房的暫時視角。
     const covered = mobileLayout() && area.bar.height && [...$("svg").querySelectorAll("[data-room]")].some(n => {
       const r = n.getBoundingClientRect();
       return r.width && r.left >= area.left && r.right <= area.right && r.top >= area.top &&
@@ -2109,7 +2114,7 @@ function markFloatOver(box) {
     const r = n.getBoundingClientRect();
     return r.width && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top;
   });
-  box.classList.toggle("over", over || !$("stage").clientWidth);
+  box.classList.toggle("over", over);
   return over;
 }
 function floatArea() {
@@ -2445,16 +2450,17 @@ function openBtn(m, before) {
   return el("span", { class: "openacct" }, b, arrow);
 }
 
-// ── 成員對話：一對一私訊。按「對話」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
+// ── 成員對話：一對一私訊。按「私訊」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
 const DM_SLOW = 60000, DM_LOST = 20000;    // 開視窗超過這麼久就給重試；視窗回報偶爾會漏一次，不見這麼久才當成關了
 // 雲端成員（Slack、叫醒網址、自己用鑰匙來讀）：沒有這台的視窗可開，訊息照它平常收房間訊息的路送，回答貼回這裡
 const dmRemote = a => !!a && a.dm_reach !== "window";
 // 每個成員都有這顆鈕：開不了視窗的由對話框說明原因；沒有路送得到的，按了講原因（以前談過的照樣開得起來看）
-function chatBtn(m, before) {
+function chatBtn(m, before, label = "私訊") {
   const a = agentBy(m.session) || m, blocked = a.dm_blocked;
-  return el("button", { "data-dm": m.session, class: blocked ? "blocked" : "", text: "對話" + (dmUnread(a) ? "（新）" : ""),
+  return el("button", { "data-dm": m.session, class: blocked ? "blocked" : "", text: label,
     title: blocked || "只有你和它的對話，房間裡的人看不到",
-    on: { click: () => { if (blocked && !a.dm) return toast(`${a.name}：${blocked}`); before?.(); openDm(m); } } });
+    on: { click: () => { if (blocked && !a.dm) return toast(`${a.name}：${blocked}`); before?.(); openDm(m); } } },
+    dmUnread(a) ? el("span", { class: "dmred", role: "img", "aria-label": "有新訊息" }) : null);
 }
 async function openDm(m, page) {
   try {
@@ -3680,7 +3686,7 @@ function nameEl(tag, sid, text) {
   return el(tag, { class: "mname", role: "button", "data-who": sid, text, on: { pointerdown: ev => { down = ev.timeStamp; },
     click: ev => { const held = ev.timeStamp - down; down = Infinity; if (!(held > NAME_TAP_MS)) tapName(sid, ev); } } });
 }
-// 一般成員開跟地圖上點它同一個選單；全域職位跟職位鈕的「對話」一樣直接開私訊
+// 一般成員開跟地圖上點它同一個選單；全域職位跟職位鈕的「私訊主持」一樣直接開私訊
 function tapName(sid, ev) {
   const a = agentBy(sid);
   if (!a || String(getSelection())) return;      // 拖著選字、放開在名字上不算點
@@ -3963,8 +3969,7 @@ function toggleMulti(id) {
   if (S.multi.size <= 1) S.multi.clear();
   S.mode = null; if (!S.sel && !S.multi.size) S.addRooms = false; render();
 }
-function roleActions(bar, g, kind, desk) {
-  if (g && g.kind === "maintainer" && desk) bar.append(gateSwitch(desk, "工具把關（全域）"));   // 沒進房的對話都跟著這個開關
+function roleActions(bar, g, kind) {
   bar.append(el("button", { text: "改職位", title: "改這個職位的叫法（房裡 @ 它找現任的）", on: { click: () => renameRole(kind) } }));
   if ((S.ov.role_perms || {})[kind]) {
     const pb = el("button", { text: "權限", title: "這個職位能做什麼（房間把關，換誰當都一樣）", "data-perms": kind });
@@ -3976,29 +3981,25 @@ function roleActions(bar, g, kind, desk) {
       : el("button", { text: "指定", title: "從上方欄的對話裡選一個來當", on: { click: () => assignRole(kind) } }));
 }
 function placeRoombar() {
-  const bar = $("roombar"); bar.replaceChildren(); bar.classList.remove("deskActions", "compact");
+  const bar = $("roombar"); bar.replaceChildren(); bar.classList.remove("deskActions");
   if (!S.ov) return;
   // 切選別間房或另一個職位仍是同一層。虛線房跟著職位一起收。
   if (!tourDemo.st) toggleLayer("selection", S.mode || S.sel || S.multi.size, () => setMulti([]));
-  if (S.mode) {                                      // 常駐／維修模式：在六角形底下放「看對話」
+  if (S.mode) {                                      // 常駐／維修模式：在六角形底下放按鈕
     const hexEl = document.querySelector(`#outside [data-global="${S.mode}"]`);
     if (!hexEl) { bar.style.display = "none"; return; }
     const b = hexEl.getBoundingClientRect();
     bar.style.left = b.left + "px";
     bar.style.top = (mobileLayout() ? b.bottom + 8 : underTop() + 4) + "px";
     bar.style.display = "flex";
-    if (!S.mode.startsWith("role:")) bar.append(el("button", { text: "看對話", on: { click: async () => {
-      const id = await deskRoom(S.mode); hiddenSeq[id] = 0; store.set("hidden", hiddenSeq); openWin(id); } } }));
+    // 有人當：它的專屬管道就是一間房，按鈕跟點房間一樣（還沒建好時先等，點職位鈕那一下會去建）。
+    // 沒人當：沒有房間可管理，指定、改職位、權限直接放外面。
     const g = globals().find(x => x.sid === S.mode), desk = S.ov.rooms.find(r => r.desk === S.mode);
-    // 「看對話」是它的專屬管道（一間房，成員和主持都在裡面）；「對話」是只有使用者和它的私訊
-    const chat = g && chatBtn({ session: g.sid, name: g.name });
-    if (chat) bar.append(chat);
     if (desk) roomActions(bar, desk);
-    roleActions(bar, g, g ? g.kind : S.mode.slice(5), desk);
+    else if (!g) roleActions(bar, null, S.mode.slice(5));
     if (desk) {
       bar.classList.add("deskActions");
-      if (mobileLayout()) bar.classList.toggle("compact", compactBar);
-      else bar.style.left = Math.max(8, Math.min(b.left, innerWidth - bar.offsetWidth - 8)) + "px";
+      if (!mobileLayout()) bar.style.left = Math.max(8, Math.min(b.left, innerWidth - bar.offsetWidth - 8)) + "px";
     }
     return;
   }
@@ -4023,34 +4024,36 @@ function placeRoombar() {
   bar.style.left = "8px";
   bar.style.top = (b.bottom + 8) + "px";
   bar.style.display = "flex";
-  bar.append(el("button", { text: "看對話", on: { click: () => { hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); } } }));
   roomActions(bar, r);
   if (!mobileLayout()) bar.style.left = Math.max(8, Math.min(b.left + b.width / 2 - 100, innerWidth - bar.offsetWidth - 8)) + "px";
 }
+// 點房間外面只放常用的這幾顆，手機和電腦一樣；其他的都在「管理」面板
 function roomActions(bar, r) {
-  if (floorMembers(r).length > floorSize) bar.append(el("button", { text: "全員名單", on: { click: () => floorList(r) } }));
-  if (mobileLayout() || r.desk) {
-    const action = (id, text, click) => el("button", { id, text, on: { click } });
-    if (mobileLayout()) bar.firstChild.id = "viewChat";
-    bar.append(action("roomBoard", "白板", () => showBoard(r.room_id)),
-      action("roomFolder", "資料夾", () => openFolder(r.room_id)),
-      action("roomManage", "管理", () => mobileManage(r.room_id)));
-    if (!r.desk) bar.append(action("addRooms", S.addRooms ? "取消多選" : "多選", () => { S.addRooms = !S.addRooms; placeRoombar(); }));
-    if (!r.paused) bar.append(action("roomPause", "暫停", () => pauseRoom(r, true)));
-  }
-  bar.append(hopsButton(r));
-  roomSettings(bar, r, true);
+  const action = (id, text, click) => el("button", { id, text, on: { click } });
+  const host = globals().find(x => x.sid === (r.desk || r.owner));
+  bar.append(action("viewChat", "房間對話", () => { hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); }));
+  if (host) bar.append(chatBtn({ session: host.sid, name: host.name }, null, `私訊${OWNER()}`));
+  bar.append(action("roomBoard", "白板", () => showBoard(r.room_id)), action("roomFolder", "資料夾", () => openFolder(r.room_id)));
+  if (!r.desk) bar.append(hideButton(r));                // 專屬管道不畫在圖上，核心也不給隱藏
+  bar.append(action("roomManage", "管理", () => mobileManage(r.room_id)));
 }
+function hideButton(r) {
+  if (r.hidden) return el("button", { text: "顯示", on: { click: () => hideRoom(r, { hidden: 0 }) } });
+  return splitBtn("隱藏", "不畫在圖上，照常運作；收到左上「隱藏的房間」", () => hideRoom(r, { hidden: 1 }),
+    "隱藏並暫停", "不畫在圖上，訊息照記、不叫醒人", () => hideRoom(r, { hidden: 1, pause: 1 }));
+}
+// 管理面板的「房間設定」。onMap：從地圖上選了這間房打開的（從對話打開時看不到地圖，選房的兩顆不放，改放隱藏）
 function roomSettings(bar, r, onMap) {
-  bar.append(el("button", { text: r.desk ? "改房名" : "改名", on: { click: () => renameRoom(r) } }));
-  if (onMap && !r.desk && Object.keys(r.neighbors || {}).length)
-    bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
-  if (onMap && r.paused) bar.append(el("button", { text: "解除暫停", on: { click: () => act(api("POST", `/api/rooms/${r.room_id}/resume`), "解除暫停了") } }));
-  bar.append(gateSwitch(r));
+  bar.append(el("button", { text: "改房名", on: { click: () => renameRoom(r) } }), hopsButton(r), gateSwitch(r),
+    el("button", { id: "roomPause", text: r.paused ? "解除暫停" : "暫停", on: { click: () => pauseRoom(r, !r.paused) } }));
   if (r.desk) return;
-  if (!r.hidden) bar.append(splitBtn("隱藏", "不畫在圖上，照常運作；收到左上「隱藏的房間」", () => hideRoom(r, { hidden: 1 }),
-    "隱藏並暫停", "不畫在圖上，訊息照記、不叫醒人", () => hideRoom(r, { hidden: 1, pause: 1 })));
-  else bar.append(el("button", { text: "顯示", on: { click: () => hideRoom(r, { hidden: 0 }) } }));
+  if (onMap && Object.keys(r.neighbors || {}).length)
+    bar.append(el("button", { text: "連同相連的", title: "把接在一起的房一起選起來（可以一起拖）", on: { click: () => setMulti(cluster(r.room_id)) } }));
+  if (onMap) bar.append(el("button", { id: "addRooms", text: S.addRooms ? "取消多選" : "多選", on: { click: () => {
+    S.addRooms = !S.addRooms; placeRoombar();
+    if (S.addRooms) toast("點其他房間，一起選起來");
+  } } }));
+  else bar.append(hideButton(r));
   bar.append(el("button", { class: "danger", text: "刪除", on: { click: () => deleteRoom(r) } }));
 }
 // 工具把關（授權判官的房間模式）：關＝不送判官、觀察＝送判官只記錄、開＝依判決攔工具（判官驗收前不能切，標未就緒）
@@ -4064,17 +4067,22 @@ function hopsButton(r) {
     act(api("POST", "/api/rooms/" + r.room_id + "/hops", { limit: Number(v) }), "已設定互相 @ 上限");
   } } });
 }
-function gateSwitch(r, label = "工具把關") {
-  const now = r.gate || "off";
-  const b = el("button", { "data-gate": r.room_id, text: `${label}：${GATE[now] || now} ▾`,
-    title: label === "工具把關" ? "這間房的對話用工具前要不要先給判官審" : "沒進任何房間的對話，用工具前要不要先給判官審" });
-  b.addEventListener("click", e => { e.stopPropagation(); gateMenu(r, b, label); });
+const gateShared = r => !!r.desk && S.ov.globals?.[r.desk]?.kind === "maintainer";   // 沒進房的對話跟著維修專屬管道的開關
+function gateSwitch(r) {
+  const b = el("button", { "data-gate": r.room_id, text: `工具把關：${GATE[r.gate || "off"] || r.gate} ▾`, title: "這間房的對話用工具前要不要先給判官審" });
+  b.addEventListener("click", e => { e.stopPropagation(); gateShared(r) ? gateScope(r, b) : gateMenu(r, b); });
   return b;
 }
-function gateMenu(r, anchor, label) {
+// 維修的專屬管道先選範圍。兩個範圍在核心是同一個設定，選項上寫明，免得以為只改到其中一個
+function gateScope(r, anchor) {
+  const now = GATE[r.gate || "off"];
+  popMenu(anchor, "工具把關", [
+    { text: `這間房：${now}`, sub: "這間房的對話。和全域共用同一個設定", click: () => gateMenu(r, anchor) },
+    { text: `全域：${now}`, sub: "沒進任何房間的對話。和這間房共用同一個設定", click: () => gateMenu(r, anchor) }]);
+}
+function gateMenu(r, anchor) {
   const now = r.gate || "off", ready = !!S.ov.gate_enforce_ready;
-  const shared = r.desk && S.ov.globals?.[r.desk]?.kind === "maintainer";
-  popMenu(anchor, shared ? "工具把關（維修房和全域共用）" : `${label}（${r.name}）`, Object.entries(GATE).map(([mode, name]) => {
+  popMenu(anchor, gateShared(r) ? "工具把關（維修房和全域共用）" : `工具把關（${r.name}）`, Object.entries(GATE).map(([mode, name]) => {
     const blocked = mode === "enforce" && !ready;
     return { text: blocked ? `${name}（未就緒）` : name, sub: blocked ? "判官還沒驗收，先不能切到「開」" : GATE_HELP[mode],
       on: now === mode, disabled: blocked,
@@ -4199,7 +4207,7 @@ function hiddenPanel() {
       box.append(row);
       if (S.hidOpen === r.room_id)
         box.append(el("div", { class: "hid-acts" },
-          btn("看對話", () => { closeTop(); hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); }),
+          btn("房間對話", () => { closeTop(); hiddenSeq[r.room_id] = 0; store.set("hidden", hiddenSeq); openWin(r.room_id); }),
           btn("改名", () => renameRoom(r)),
           gateSwitch(r), hopsButton(r),
           r.paused
@@ -4393,7 +4401,7 @@ async function deleteRooms(ids) {
 function startRoomDrag(e, r) {
   e.preventDefault();
   const had = S.multi.has(r.room_id);
-  const addKey = e.shiftKey || e.ctrlKey || e.metaKey;                  // Ctrl（或 Shift）點：加選／取消
+  const addKey = e.shiftKey || e.ctrlKey || e.metaKey || (S.addRooms && !mobileLayout());   // Ctrl（或 Shift）點、管理面板按了「多選」：加選／取消
   if (addKey && !had) toggleMulti(r.room_id);                           // 點到沒選的：先加進來，可以直接拖整組
   const sx = e.clientX, sy = e.clientY, shift = addKey; let moved = false, dx = 0, dy = 0, frame = 0;
   const list = rooms();
@@ -4526,15 +4534,27 @@ function goneMenu(gone, room, x, y) {
   document.body.append(layer, pop);
   pushLayer(() => { pop.remove(); layer.remove(); });
 }
-// 按成員的「等這一輪做完再收」：開了就不在它做事途中插話，那一輪結束再送（Claude、Codex 成員才有）
+// 按成員的「做事中先不打擾」：開了就不在它做事途中插話，那一輪結束再送（Claude、Codex 成員才有）
 function waitTurnBtn(m, a) {
   if (!["claude", "codex"].includes(a.kind || m.kind)) return null;
   const on = !!(m.wait_turn ?? a.wait_turn);
-  return el("button", { "data-wait-turn": on ? "1" : "0", text: `等這一輪做完再收：${on ? "開" : "關"}`,
+  return el("button", { "data-wait-turn": on ? "1" : "0", text: `做事中先不打擾：${on ? "開" : "關"}`,
     title: on ? "現在：它做事途中不插話，那一輪結束才把房間訊息送進去。按一下改回做事途中就送"
               : "現在：它做事途中房間訊息就送進去。按一下改成等那一輪做完再送",
     on: { click: () => { closeTop(); act(api("POST", "/api/wait_turn", { session: m.session, on: on ? 0 : 1 }),
-      on ? `${m.name}：做事途中就送進去` : `${m.name}：等這一輪做完再收`); } } });
+      on ? `${m.name}：做事途中就送進去` : `${m.name}：做事中先不打擾`); } } });
+}
+// 成員選單按「⋯ 更多」換上的這幾顆
+function memberMore(m, a, room) {
+  return [
+    el("button", { text: "@ 他", on: { click: () => { insertAt(m.name); closeTop(); } } }),
+    el("button", { id: "moveMember", text: "移房", on: { click: () => { closeTop(); mobileMove({ ...m, room_id: room?.room_id }); } } }),
+    el("button", { text: m.dnd ? "取消勿擾" : "勿擾", on: { click: () => { closeTop(); act(api("POST", "/api/dnd", { session: m.session, on: m.dnd ? 0 : 1 }), "改好了"); } } }),
+    m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
+          : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
+    waitTurnBtn(m, a),
+    S.local && S.local.acc ? el("button", { "data-acc": m.session, text: "acc" + (S.badges[m.session] ? `（${S.badges[m.session]}）` : ""),
+      on: { click: () => { closeTop(); accPanel(m); } } }) : null].filter(Boolean);
 }
 function dotMenu(m, room, x, y) {
   const a = agentBy(m.session) || m;
@@ -4543,22 +4563,16 @@ function dotMenu(m, room, x, y) {
     el("div", { class: "name", text: `${m.name}（${who(m)}）` }),
     el("div", { class: "sub", text: `${state}${room ? "・" + room.name : "・沒進房"}${m.role || a.role ? "\n" + (m.role || a.role) : ""}` }),
     el("div", { class: "acts" },
-      el("button", { text: "@ 他", on: { click: () => { insertAt(m.name); closeTop(); } } }),
+      chatBtn(m, closeTop),
+      canOpen(a) ? openBtn(m, closeTop) : null,
       el("button", { text: "改名", on: { click: async () => { closeTop(); const v = await dialog({ title: "改名", input: "新名字", value: m.name, ok: "改" });
         if (v && v.trim()) act(api("POST", "/api/rename", { session: m.session, name: v.trim() }), "改好了"); } } }),
       el("button", { text: "在做什麼", on: { click: async () => { closeTop(); const v = await dialog({ title: `${m.name} 在做什麼`, input: "一句話", value: m.role || a.role || "", ok: "寫入" });
         if (v !== null && v !== undefined) act(api("POST", "/api/role", { session: m.session, role: v }), "寫好了"); } } }),
-      chatBtn(m, closeTop),
-      canOpen(a) ? openBtn(m, closeTop) : null,
-      m.off ? el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } })
-            : el("button", { text: "標下線", title: "下線＝不叫醒他；會從畫面收進上面「下線」那一疊，按「叫回來」才回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 1, reason: "使用者在畫面上標的" }), `${m.name} 下線了：不會被叫醒，收在上面「下線」那一疊裡`); } } }),
-      el("button", { text: m.dnd ? "取消勿擾" : "勿擾", on: { click: () => { closeTop(); act(api("POST", "/api/dnd", { session: m.session, on: m.dnd ? 0 : 1 }), "改好了"); } } }),
-      waitTurnBtn(m, a),
-      S.local && S.local.acc ? el("button", { "data-acc": m.session, text: "acc" + (S.badges[m.session] ? `（${S.badges[m.session]}）` : ""),
-        on: { click: () => { closeTop(); accPanel(m); } } }) : null));
+      el("button", { id: "memberMore", text: "⋯ 更多", on: { click: () => { pop.querySelector(".acts").replaceChildren(...memberMore(m, a, room)); keepIn(); } } })));
   pop.id = "memberMenu";
-  if (mobileLayout()) pop.querySelector(".acts").append(el("button", { id: "moveMember", text: "移房",
-    on: { click: () => { closeTop(); mobileMove({ ...m, room_id: room?.room_id }); } } }));
+  // 換成「更多」後高度會變：超出畫面就往上收
+  const keepIn = () => { pop.style.top = Math.max(8, Math.min(pop.offsetTop, innerHeight - pop.offsetHeight - 8)) + "px"; };
   pop.querySelector(".sub").style.whiteSpace = "pre-wrap";
   const layer = el("div", { style: "position:fixed;inset:0;z-index:39" });
   layer.addEventListener("pointerdown", () => closeTop());
@@ -5813,7 +5827,6 @@ function showMobileTools(show) {
   $("mobileTools").setAttribute("aria-pressed", String(show));
   drawTools();
 }
-let compactBar = store.get("compactBar", false);
 bindTouchClick($("mobileSettings"));
 $("mobileSettings").onclick = () => openSettings();
 $("deskSettings").onclick = () => openSettings();
@@ -5889,23 +5902,8 @@ function openCores() {
   draw();
 }
 function openSettings() {
-  const phone = mobileLayout();
-  const was = compactBar;
-  const box = mobilePanel("設定", () => {
-    if (apk) apk.settingsLayer = null;
-    if (phone && S.mode && was !== compactBar) { syncMobileDockOffset(); S.floatAt = null; render(); }
-  });
+  const box = mobilePanel("設定", () => { if (apk) apk.settingsLayer = null; });
   box.parentElement.classList.add("topForm");
-  if (phone) {                         // 職位按鈕列只有手機有（電腦的按鈕列不分一排或完整）
-    const modes = ["完整", "一排"].map((text, i) => el("button", { text, "data-bar": i ? "compact" : "full",
-      on: { click: () => { compactBar = !!i; store.set("compactBar", compactBar); update(); placeRoombar(); } } }));
-    function update() {
-      modes.forEach((btn, i) => btn.setAttribute("aria-pressed", String(compactBar === !!i)));
-    }
-    update();
-    box.append(el("div", { class: "line" },
-      el("span", {}, document.createTextNode("職位按鈕列"), el("small", { text: "選一排可左右滑動" })), ...modes));
-  }
   notifySettings(box);
   box.append(el("div", { class: "line" },
     el("span", {}, document.createTextNode("重新載入"), el("small", { text: "App 沒有網址列時用這個重新整理；手機也可以在頁面最上方往下拉" })),
@@ -6661,7 +6659,7 @@ const TOUR_TOPICS = [
     { sel: tourRoom, where: "（開了房間才看得到）", title: "房名底下的標示",
       text: "房名底下寫房號和負責人，有狀態時會接著寫：「暫停中」，或「判官觀察」「判官開」（工具把關的模式）。" },
     { sel: ".bubble", where: "（房裡有新訊息時，會在房間上面冒出泡泡）", phone: { text: "房裡有新訊息，地圖上那間房會冒出泡泡，點它進去看；泡泡上的 ✕ 是暫時收起來。維修、常駐的泡泡在頂列下面。" }, title: "新訊息會冒泡泡",
-      text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來，選了房間（或點常駐、維修）後按「看對話」可以叫回來。" },
+      text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來，選了房間（或點常駐、維修）後按「房間對話」可以叫回來。" },
     { sel: "#newRoom", title: "＋ 開房間", text: "按這裡開一間新房，取個名字就有了。房間改名、刪除（要先清空）都在畫面上做。" },
   ] },
   { id: "talk", name: "說話", steps: [
@@ -6670,8 +6668,8 @@ const TOUR_TOPICS = [
     { sel: "#clip", phone: { sel: () => document.querySelector(".typing-pop") || $("clip"), demo: () => isIOS() ? {} : { panel: "clip" },
       text: "按迴紋針選「相片」（相簿，可以多選）或「檔案」；iPhone 會跳出系統自己的選單。選好的排在輸入框上面，跟下一則訊息一起送。安卓鍵盤上的截圖、剪貼簿圖片，點一下也會附上。" }, title: "附檔",
       text: "按這裡附檔案。直接貼上截圖，或把檔案拖到底下的輸入列也可以，都會附在下一則訊息上。" },
-    { sel: ".win", where: "（目前沒有房間，先開一間房，這裡就會真的打開它的對話視窗）", demo: { win: true }, side: "right", phone: { sel: ".win.activeChat header", title: "進房看對話", text: "導覽替你打開了這間房的對話。平常點房間上的泡泡、清單上的一列，或選了房間按「看對話」。左上角的 ← 回去。打開就停在最新一則，往上滑才載入更早的。" }, title: "打開房間的對話視窗",
-      text: "導覽替你打開了這間房的對話視窗。平常點房間上冒出的泡泡，或選了房間按「看對話」，就是這個視窗。視窗打開就停在最新一則，往上捲才載入更早的；按 ✕ 關掉，會變回泡泡。導覽結束時，視窗會自己關回去。" },
+    { sel: ".win", where: "（目前沒有房間，先開一間房，這裡就會真的打開它的對話視窗）", demo: { win: true }, side: "right", phone: { sel: ".win.activeChat header", title: "進房看對話", text: "導覽替你打開了這間房的對話。平常點房間上的泡泡、清單上的一列，或選了房間按「房間對話」。左上角的 ← 回去。打開就停在最新一則，往上滑才載入更早的。" }, title: "打開房間的對話視窗",
+      text: "導覽替你打開了這間房的對話視窗。平常點房間上冒出的泡泡，或選了房間按「房間對話」，就是這個視窗。視窗打開就停在最新一則，往上捲才載入更早的；按 ✕ 關掉，會變回泡泡。導覽結束時，視窗會自己關回去。" },
     { sel: ".win .wform textarea", where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", phone: { sel: "#input", title: "在這間房說話", text: "進了房，底下這一欄就送給這間房。鍵盤的 Enter 是換行，按「送出」才送。每間房打到一半的字各自留著。導覽不會替你送出任何訊息。" }, title: "視窗自己的輸入框",
       text: "視窗底下有自己的輸入框，打進去的話直接送給這間房，Enter 送出，Shift＋Enter 換行。導覽不會替你送出任何訊息。" },
     { phone: false, sel: ".win .wclip", where: "（目前沒有房間，先開一間房才有對話視窗）", demo: { win: true }, side: "right", title: "視窗裡附檔：按鈕、貼上、拖進來",
@@ -6701,15 +6699,15 @@ const TOUR_TOPICS = [
       text: "決策模型是房間裡的一個小模型，替房間判斷「這句話是對誰說的」。<p>沒有 @ 的訊息，它判斷是講給誰的，只叫醒那些人。</p><p>@ 了 A、但內容會影響 B 的工作，它也會叫醒 B，並告訴 B：這則沒有點你的名，只是讓你知道，沒有先在房裡問過就不要動手。</p>" },
     { title: "決策模型：送出前的檢查與負責人申請",
       text: "<p>訊息送出前，決策模型檢查有沒有碰到權利、授權或補助規則這類的疑慮，有的話先攔下，附上提醒。</p><p>成員自己申請當負責人、或申請卸任時，要附上你說過的原話，決策模型檢查那句話真的是這個意思才放行。</p>" },
-    { sel: "#roombar", where: "（先選一間房，工具把關的按鈕才會出現在房間下面）", demo: { sel: true }, title: "決策模型：工具把關",
-      text: "房間按鈕裡的「工具把關」，就是把成員用工具的動作送給決策模型審：<b>關</b>不送、<b>觀察</b>送審只記錄、<b>開</b>判不該做的就攔下。" },
+    { sel: ".mobilePanel [data-gate]", where: "（先選一間房，按「管理」，面板裡才有工具把關）", demo: { sel: true, panel: "manage" }, title: "決策模型：工具把關",
+      text: "「管理」面板裡的「工具把關」，就是把成員用工具的動作送給決策模型審：<b>關</b>不送、<b>觀察</b>送審只記錄、<b>開</b>判不該做的就攔下。" },
     { sel: () => document.querySelector("[data-keycard]") || document.querySelector("[data-keytoggle]"), where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有 key 那張卡）", side: "right", phone: { demo: { panel: "drawer" } }, title: "決策模型要自己的 OpenRouter key",
       text: "<p>決策模型跑在 OpenRouter 上，要有你自己的 OpenRouter key：把 key 放進檔案並設 <code>ROOMS_JUDGE_KEY_FILE</code>（每一發重讀，換檔不用重啟），或設 <code>ROOMS_JUDGE_KEY</code>／<code>OPENROUTER_API_KEY</code>。設 <code>ROOMS_JUDGE=off</code> 就關掉。</p><p>呼叫 OpenRouter 時只走不留資料的供應商。</p>" },
     { title: "沒有 key 或連不上的時候",
       text: "<p>沒有 @ 的訊息，只叫醒房間的負責人（使用者自己的房就叫醒在線上的成員）。</p><p>不會有人因為「事情會影響到他」被叫醒；權利檢查一律放行；成員用原話申請負責人會被拒絕，要換負責人由你在畫面上直接拖；工具把關不能用。</p>" },
   ] },
   { id: "win", name: "對話視窗", steps: [
-    { sel: ".win", where: "（點開泡泡，或選了房間按「看對話」，視窗才會出現）", demo: { win: true }, side: "right", phone: false, title: "拖、拉大、記住位置",
+    { sel: ".win", where: "（點開泡泡，或選了房間按「房間對話」，視窗才會出現）", demo: { win: true }, side: "right", phone: false, title: "拖、拉大、記住位置",
       text: "視窗的標題列可以拖到畫面任何地方，拉邊或角可以改大小（最小是預設大小）。每間房的位置和大小會記在這個瀏覽器。導覽替你打開了一個視窗，結束時會關回去。" },
     { sel: winBtn("folder"), where: "（視窗打開、而且本機小幫手開著，標題列才有「資料夾」）", demo: { win: true }, side: "right", phone: { sel: () => document.querySelector(".mobilePanel a, #openHostFolder"), demo: { win: true, panel: "folder" } }, title: "房間資料夾與個人保管區",
       text: "資料夾圖示：打開這間房的資料夾。房裡成員用 <code>room files</code> 列出裡面的檔案（誰放的、多大、何時），檔名加時間，誰都蓋不掉別人的檔；只有你能刪（<code>room file-rm</code>）。<p>成員也有自己的個人保管區，放設定、人設、記憶（<code>room vault-put</code>），每次存新版本，只有本機讀得到，不在畫面上顯示。</p>" },
@@ -6724,18 +6722,20 @@ const TOUR_TOPICS = [
       text: "<b>線上</b>：對話視窗開著，或正在聽房間。<b>閒著</b>：沒在聽，但叫它時還找得到。<b>送不到</b>：叫它沒有送進去。<b>沒回應</b>：送進去了但沒有回音。<b>等回覆</b>：已經送出、等它回。<b>勿擾</b>：暫時不叫它。<b>下線</b>：收起來，不會被叫醒。滑鼠停在點上有說明。" },
     { sel: tourDot, where: "（房裡有對話時才看得到）", phone: { text: "在點上按住約半秒，拿起來再拖：拖到另一間房就是換房，拖到 ★ 就是換負責人，拖到空白處就是離開房間。直接滑是移動畫面。不想拖，就點一下點，選單裡有「移房」。移房不會改負責人。" }, title: "拖點換房與負責人",
       text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。移房不會改負責人，一個對話同時只負責一間。成員自己申請上任或卸任要附你說過的原話，由決策模型查證。" },
-    { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, phone: { text: "導覽替你點開了一個成員的選單：@ 他、改名、寫「在做什麼」、標下線或叫回來、勿擾、移房。「對話」開一個只有你和它的對話框。「開視窗」是在你的電腦上接回它的對話。導覽不會按任何一顆。" }, title: "點一下點",
-      text: "導覽替你點開了一個成員的選單。可以 @ 他、改名、寫「在做什麼」、標下線（下線的人不會被叫醒）或叫回來、開勿擾。有本機小幫手時多兩顆：「對話」開一個只有你和它的對話框（房間裡的人看不到，視窗沒開會先幫你開），「開視窗」在電腦上接回它的對話；成員正在背景跑一輪時，那顆會變成「做完自動開」。導覽不會按任何一顆。" },
+    { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, phone: { text: "導覽替你點開了一個成員的選單。「私訊」開一個只有你和它的對話框，有新訊息時按鈕角上有紅點。「開視窗」是在你的電腦上接回它的對話。再來是改名、寫「在做什麼」。「⋯ 更多」裡有 @ 他、移房、勿擾、標下線或叫回來、「做事中先不打擾」。導覽不會按任何一顆。" }, title: "點一下點",
+      text: "導覽替你點開了一個成員的選單。外面是常用的：「私訊」開一個只有你和它的對話框（房間裡的人看不到，視窗沒開會先幫你開；有新訊息時按鈕角上有紅點），「開視窗」在電腦上接回它的對話（要本機小幫手；成員正在背景跑一輪時，那顆會變成「做完自動開」），再來是改名、寫「在做什麼」。「⋯ 更多」裡有 @ 他、移房、勿擾、標下線（下線的人不會被叫醒）或叫回來、「做事中先不打擾」和 acc。導覽不會按任何一顆。" },
     { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右側會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
       text: "點右側的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", phone: { text: "房裡下線的人收成一小疊。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" }, title: "房裡的「下線 N」",
       text: "房裡下線的人收成一小疊，滑鼠停上去看名字。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" },
-    { sel: "#memberMenu [data-wait-turn]", where: "（點 Claude 或 Codex 成員的點，選單裡有這顆）", demo: { panel: "dot" }, side: "right", title: "等這一輪做完再收",
+    { sel: "#memberMenu #memberMore", where: "（點成員的點，選單裡有「⋯ 更多」）", demo: { panel: "dot" }, side: "right", title: "⋯ 更多",
+      text: "較少用的收在這顆裡：@ 他、移房、勿擾、標下線或叫回來、做事中先不打擾、acc。" },
+    { sel: "#memberMenu [data-wait-turn]", where: "（點 Claude 或 Codex 成員的點，選單的「⋯ 更多」裡有這顆）", demo: { panel: "dotMore" }, side: "right", title: "做事中先不打擾",
       text: "開了，房間訊息不在它做事途中插進去，那一輪結束才送。關著（預設）是做事途中就送。" },
   ] },
   { id: "dm", name: "私訊", steps: [
-    { sel: "#memberMenu [data-dm]", where: "（點成員的點，選單裡有「對話」）", demo: { panel: "dot" }, side: "right", title: "開一對一私訊",
-      text: "<p>按「對話」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「對話」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>" },
+    { sel: "#memberMenu [data-dm]", where: "（點成員的點，選單裡有「私訊」）", demo: { panel: "dot" }, side: "right", title: "開一對一私訊",
+      text: "<p>按「私訊」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「私訊主持」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>" },
     { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左側才有）", title: "泡泡和紅點",
       text: "<p>開著跟它的對話框時，它的點左側有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
     { title: "看它這一輪在做什麼",
@@ -6752,7 +6752,7 @@ const TOUR_TOPICS = [
     { sel: () => document.querySelector("#top [data-role][data-drag]") || document.querySelector("#top [data-role]"), side: "bottom", phone: { text: "<b>維修</b>管房間工具，房間壞了或訊息送不到時找它。<b>常駐</b>掌握全局、幫你派房。點一下開它的按鈕，再點一下收起。<p>這兩顆也能拖進房間，讓現任的加入那間房：按住 0.6 秒，看到名字放大浮起再拖。短按和滑過都不會帶走它，放回頂列就取消。</p>" }, title: "維修與常駐：兩個職位鈕",
       text: "<b>維修</b>管房間工具，房間壞了或訊息送不到時可以找它。<b>常駐</b>掌握全局、幫你派房。各房都找得到這兩個職位。鈕上大字是現任對話的名字，小字是職位。大字寫「未指定」表示還沒有人擔任。<p>有人擔任時，可以像拖成員小球一樣，把職位鈕直接拖進房間，讓現任成員加入那間房。</p>" },
     { sel: "#roombar", demo: { role: "maintainer" }, title: "點開職位鈕",
-      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時有「看對話」（跟它講話）、「改職位」、「改名」、「卸任」，維修另有「工具把關」，常駐另有「權限」（能不能改檔、開成員、跨房傳訊；換誰當都一樣，只有你能改）。點開時它的專屬管道會浮出成一間虛線框的房，裡面看得到它開的成員，也能從按鈕列開白板、資料夾、管理或改房名。再點一次職位鈕收起。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
+      text: "導覽替你點開了維修那顆。沒人當時有「指定」和「改職位」；有人當時跟點房間一樣：「房間對話」是它的專屬管道，「私訊主持」是只有你和它的對話，另有白板、資料夾、管理。按「管理」，面板最下面的「職位」一組有「改職位」、「改名」、「卸任」，常駐另有「權限」（能不能改檔、開成員、跨房傳訊；換誰當都一樣，只有你能改）。點開時它的專屬管道會浮出成一間虛線框的房，裡面看得到它開的成員。再點一次職位鈕收起。<b>改職位</b>改這個職位的叫法，房裡 @ 這個叫法就是找現任的；<b>改名</b>只改現任那個對話自己的名字。@ 哪一個都找得到它，它的發言標成「名字（職位）」。" },
     { sel: ".dialog", demo: { role: "maintainer", panel: "rolePick" }, phone: false, title: "指定：選一個對話",
       text: "按「指定」會打開這張清單（導覽只是給你看，不會真的指定）。清單是這台電腦上的 Claude Code 和 Codex 對話：想用新的，就在終端機輸入 claude 或 codex，或打開 Claude 桌面版，隨便打一句話送出，它就會出現在這裡。點一個、按「下一步」，再確認一次就指定好了，不用打任何指令。" },
     { sel: "#top [data-role]", side: "bottom", phone: { text: "換人要在執行房間的那台電腦上做：點開職位鈕按「卸任」，再按「指定」選下一個。手機上可以跟它講話、看它的專屬管道。" }, title: "卸任與換人",
@@ -6771,12 +6771,14 @@ const TOUR_TOPICS = [
       text: "房裡成員互相 @ 超過上限，房間會自己暫停，等你在房裡說話或按「解除暫停」才恢復；全域角色可以用 <code>hops &lt;房號&gt; &lt;次數|off&gt;</code> 調整上限。暫停的房會出現在「隱藏的房間」下面那組。" },
   ] },
   { id: "roombar", name: "房間按鈕", steps: [
-    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, phone: { text: "導覽替你選了一間房，按鈕就出現在畫面底部。<b>看對話</b>進房；<b>白板</b>、<b>資料夾</b>、<b>管理</b>；<b>多選</b>再點別的房間，可以好幾間一起搬、一起接；<b>暫停</b>、<b>改名</b>、<b>互相 @ 上限</b>。" }, title: "選了房間才有的按鈕",
-      text: "導覽替你選了一間房，按鈕就出現在它下面。<b>看對話</b>、<b>改名</b>；房間接在一起時有<b>連同相連的</b>，暫停中有<b>解除暫停</b>。導覽結束會把選取還原。" },
-    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, title: "工具把關",
+    { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, phone: { text: "導覽替你選了一間房，按鈕就出現在畫面底部。<b>房間對話</b>進房；<b>白板</b>、<b>資料夾</b>、<b>隱藏</b>；維修或常駐當主持的房多一顆<b>私訊主持</b>。其他的都在<b>管理</b>：成員，還有改房名、互相 @ 上限、工具把關、暫停、多選、刪除。" }, title: "選了房間才有的按鈕",
+      text: "導覽替你選了一間房，按鈕就出現在它下面：<b>房間對話</b>、<b>白板</b>、<b>資料夾</b>、<b>隱藏</b>、<b>管理</b>；維修或常駐當主持的房多一顆<b>私訊主持</b>。<b>管理</b>打開一個面板：上面是成員，下面是房間設定（改房名、互相 @ 上限、工具把關、暫停、多選、刪除，房間接在一起時有<b>連同相連的</b>）。導覽結束會把選取還原。" },
+    { sel: ".mobilePanel", where: "（先選一間房，按「管理」才會打開）", demo: { sel: true, panel: "manage" }, title: "管理面板",
+      text: "導覽替你按了「管理」。上面是<b>成員</b>：換負責人、移房、標下線，點名字開選單。下面是<b>房間設定</b>。維修和常駐的專屬管道多一組<b>職位</b>：改職位、改名、卸任。" },
+    { sel: ".mobilePanel [data-gate]", where: "（先選一間房，按「管理」，面板裡才有工具把關）", demo: { sel: true, panel: "manage" }, title: "工具把關",
       text: "這間房的對話用工具之前，要不要先給決策模型審。<b>關</b>：不送審。<b>觀察</b>：送審、只記錄。<b>開</b>：判不該做的就攔，驗收前標未就緒。" },
     { sel: "#roombar", where: "（先點「常駐」或「維修」，按鈕才會出現在它的底下）", demo: { role: "maintainer" }, title: "常駐與維修的按鈕",
-      text: "點上面的「常駐」或「維修」進入跟它講話的模式後，底下有「看對話」；維修那邊還有「工具把關（全域）」，管所有沒進房的對話，選項跟房間的一樣。" },
+      text: "點上面的「常駐」或「維修」進入跟它講話的模式後，底下的按鈕跟點房間一樣，多一顆「私訊主持」。維修的「管理」面板裡，「工具把關」點開先選這間房或全域；全域管所有沒進房的對話，兩個共用同一個設定。" },
     { sel: "#roombar", where: "（用 Ctrl 點選兩間以上的房間，按鈕才會出現在它們底下）", demo: { multi: true }, phone: { where: "（要有兩間以上的房間）" }, title: "選了好幾間的按鈕",
       text: "底下顯示「選了 N 間」，有「接在一起」（排成一列、相鄰的共用白板）、「取消選取」和「刪除」（房間要先清空）。" },
     { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, title: "隱藏與刪除",
@@ -6821,12 +6823,10 @@ const TOUR_TOPICS = [
         : "就是這一行：按「開啟」、允許，再按「送一則測試」的「測試」。每台裝置各開各的。下面「對話框」那一段可以把某間房設成「會通知」。" },
     { title: "什麼時候會通知",
       text: "<p>有人 @ 你或私訊你、常駐對話框的主人回話、房間暫停時通知。預設只寫誰在哪間房找你；想在通知上看到訊息開頭，到「個人 → App」開「通知顯示訊息內容」（安卓 App 在「連線與通知」）。</p><p>常駐對話框是維修、常駐的專屬管道，和你設成「會通知」的房。主人在裡面 @ 別人的那則是在跟成員講話，不通知。</p><p>這台裝置正開著那個對話在看時，那個對話不跳；離開、切到背景、關螢幕就照常跳。電腦上看著，手機照樣會通知。</p>" },
-    { sel: "#deskSettings", side: "bottom", phone: { sel: "#mobileSettings", text: "右上角「設定」，在「？」上面：職位按鈕列、通知、重新載入、震動、剪貼簿同步、語言、成員上下文。" }, title: "設定",
+    { sel: "#deskSettings", side: "bottom", phone: { sel: "#mobileSettings", text: "右上角「設定」，在「？」上面：通知、重新載入、震動、剪貼簿同步、語言、成員上下文。" }, title: "設定",
       text: "右上角兩顆上下排：上面「設定」、下面「?」。「設定」裡有通知、重新載入、剪貼簿同步、語言和成員上下文。用鑰匙登入的頁面還有「這台的鑰匙」。" },
     { sel: ".mobilePanel [data-notifyset]", demo: { panel: "settings" }, title: "設定裡的「通知」",
       text: "寫著這台裝置現在開著還是關著，按旁邊的「設定」直接到通知開關。" },
-    { desk: false, sel: () => document.querySelector(".mobilePanel [data-bar]")?.closest(".line"), demo: { panel: "settings" }, title: "職位按鈕列",
-      text: "點維修、常駐時跳出的那排按鈕：「完整」全部排出來，「一排」只佔一行、左右滑。" },
     { sel: () => document.querySelector(".mobilePanel [data-lang]")?.closest(".line"), demo: { panel: "settings" }, title: "語言",
       text: "按「中文」或「English」：畫面、指令和送給成員的規則一起換，所有裝置共用。" },
     { sel: () => document.querySelector(".mobilePanel [data-ctxmode]")?.closest(".line"), demo: { panel: "settings" }, title: "成員上下文",
@@ -7015,10 +7015,11 @@ const tourDemo = {
     else if (name === "folder") mobileFolder(this.roomId());
     else if (name === "manage") mobileManage(this.roomId());
     else if (name === "rolePick") dialog(assignDialog("maintainer", rolePool()));      // 只示範長相：導覽一走開就關，不會指定
-    else if (name === "dot") {
+    else if (name === "manage") { this.select(); const id = this.roomId(); if (id) mobileManage(id); }
+    else if (name === "dot" || name === "dotMore") {
       const dot = tourDot(), room = dot && roomOf(dot.closest("[data-room]")?.dataset.room);
       const m = room?.members.find(x => x.session === dot.dataset.session);
-      if (m) { tourPan(dot); const b = dot.getBoundingClientRect(); dotMenu(m, room, b.right + 8, b.top); }
+      if (m) { tourPan(dot); const b = dot.getBoundingClientRect(); dotMenu(m, room, b.right + 8, b.top); if (name === "dotMore") $("memberMore").click(); }
     } else if (name === "tool") {
       if (mobileLayout()) showMobileTools(true);
       const t = ((S.ov && S.ov.tools) || [])[0], ball = t && document.querySelector(`#tooldock [data-tool="${t.id}"]`);
@@ -7643,7 +7644,7 @@ function toComputer() {
 
 // ── 啟動與更新 ───────────────────────────────────
 // 同時只抓一輪，後來的推送合併成下一輪。每次呼叫只等自己排到的那輪，
-// 否則核心持續推送時，按「對話」會一直等不到總覽空下來。
+// 否則核心持續推送時，按「私訊」會一直等不到總覽空下來。
 let refreshing = Promise.resolve(), refreshQueued = false;
 function refresh() {
   if (!refreshQueued) {

@@ -506,7 +506,7 @@ class Worker(threading.Thread):
         self.reported = None      # 這一批送不到已經通知過了（重試時不再洗版）
         self.headless = None      # 負責人或使用者要他沒開視窗也做事（room on／room spawn）
         self.held = None          # 這一批已經記過「等使用者那一輪」了
-        self.wait_turn = False    # 成員設了「等這一輪做完再收」：正在跑時不 turn/steer
+        self.wait_turn = False    # 成員設了「做事中先不打擾」：正在跑時不 turn/steer
         self.now = False          # 使用者按了「立刻送」：不等它手上那一輪
         self.typed = None         # 已經從輸入外殼叫過的那一批（每間房各到第幾則）
         self.idle_since = None    # 視窗閒著、私訊沒有 hook 收，從什麼時候開始的
@@ -743,9 +743,9 @@ class Worker(threading.Thread):
             self.hold(BACKOFF["user_turn"])
             return
         if status == "active" and self.wait_turn and not self.now:
-            # 成員設了「等這一輪做完再收」：不插話（turn/steer），等它跑完用新的一輪（turn/start）送
+            # 成員設了「做事中先不打擾」：不插話（turn/steer），等它跑完用新的一輪（turn/start）送
             if self.held != ("wait_turn", events[-1]["seq"]):
-                self.note("delayed", tr("這個成員設了等這一輪做完再收：不插進正在跑的那一輪，等它跑完再送"))
+                self.note("delayed", tr("這個成員設了做事中先不打擾：不插進正在跑的那一輪，等它跑完再送"))
                 self.held = ("wait_turn", events[-1]["seq"])
             self.hold(BACKOFF["user_turn"])
             return

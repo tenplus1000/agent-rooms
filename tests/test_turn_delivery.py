@@ -1,5 +1,5 @@
 """12-22 修的五個舊 bug：
-1. 做事途中插話（G3）＋按成員的「等這一輪做完再收」
+1. 做事途中插話（G3）＋按成員的「做事中先不打擾」
 2. data/turns 的 agent 行落後一輪（G5）
 3. 換帳號時設定裡的舊 RC 連線清不乾淨（發現 5、6）
 4. 5.6 的標記不會消（發現 7）
@@ -73,7 +73,7 @@ class WaiterLeavesBusyTurnToPostToolUseTest(unittest.TestCase):
 
 
 class WaitTurnSettingTest(LiveServer):
-    """按成員的「等這一輪做完再收」：存在核心的成員資料，畫面、CLI、hook、轉送程式都看這一個。"""
+    """按成員的「做事中先不打擾」：存在核心的成員資料，畫面、CLI、hook、轉送程式都看這一個。"""
 
     def test_only_user_maintainer_or_self_can_switch_it(self):
         self.core.set_wait_turn(USER, "s-cx", True)

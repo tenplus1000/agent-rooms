@@ -1586,7 +1586,7 @@ def check_download(mobile, entry):
 
 
 def check_context_panel(mobile):
-    """設定面板已經打開：成員上下文那段在畫面內、能存到核心；按鈕列那項只有手機有。"""
+    """設定面板已經打開：成員上下文那段在畫面內、能存到核心。"""
     device = "手機" if mobile else "電腦"
     box = ".mobilePanel"
     js(f"document.querySelector('{box} [data-ctxsave]').scrollIntoView({{block: 'nearest'}})"); settle()   # 面板比手機畫面長：捲到這一段
@@ -1595,7 +1595,7 @@ def check_context_panel(mobile):
           and not visible(f"{box} [data-ctxwindow]")
           and js("""[...document.querySelectorAll('.mobilePanel [data-ctxmode], .mobilePanel [data-ctxwarn], .mobilePanel [data-ctxsave]')]
               .every(n => { const r = n.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })"""))
-    check(f"{device}：職位按鈕列那項{'有' if mobile else '沒有'}", visible(f"{box} [data-bar]") == mobile)
+    check(f"{device}：設定沒有「職位按鈕列」那項", js("!document.querySelector('.mobilePanel [data-bar]') && !document.querySelector('.mobilePanel').innerText.includes('職位按鈕列')"))
     press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
     lit = """(which) => { const bg = k => getComputedStyle(document.querySelector('.mobilePanel [data-ctxmode=' + k + ']')).backgroundColor;
         const other = which === 'auto' ? 'fixed' : 'auto';
@@ -1686,23 +1686,131 @@ def check_notes_clamp(label, room):
     js(f"window.api = window.__realApi; delete window.__realApi; fillNotes('{room}')"); settle(0.5)   # 還原成真實的提醒
 
 
+def check_buttons(mobile):
+    """點房間、點成員的按鈕分層（docs/room-buttons.md）：外面只有指定的幾顆，其他的一顆不少地在管理面板和「更多」。
+    手機和電腦同一組；紅點出現時字和寬度不變。"""
+    device = "手機" if mobile else "電腦"
+    texts = lambda box: js(f"[...document.querySelectorAll({json.dumps(box + ' button')})].map(b => b.textContent.split('：')[0])") or []
+    has = lambda sel: js(f"!!document.querySelector({json.dumps(sel)})")
+    press = lambda sel: (js(f"document.querySelector({json.dumps(sel)})?.click()"), settle(.6))
+    def fits(sel):
+        return js(f"""(() => {{ const r = document.querySelector({json.dumps(sel)})?.getBoundingClientRect();
+            return !!r && r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }})()""")
+    def select(rid):
+        js(f"while (S.layers.length) closeTop(); S.mode = null; S.addRooms = false; S.multi.clear(); S.sel = '{rid}'; render()"); settle()
+    one, two = [call("POST", "/api/rooms", name=n)["room_id"] for n in ("按鈕甲" + device, "按鈕乙" + device)]
+    who = "btn-" + ("m" if mobile else "d")
+    call("POST", "/api/register", session=who, name="按鈕員" + device, kind="claude")
+    call("POST", "/api/move", session=who, room_id=one)
+    call("POST", f"/api/rooms/{one}/pos", x=3000, y=0); call("POST", f"/api/rooms/{two}/pos", x=3600, y=0)
+    call("POST", "/api/desk", session="m"); sync()
+    js("""window.__btnView = {...S.view}; window.__btnLocal = [S.local, S.local && {...S.local}];
+        S.local = { open: true, acc: true, window_accounts: { claude: ['claude', 'claude2'] } }""")
+    js("if (mobileLayout() && !document.body.classList.contains('mobileMap')) $('fit').click()"); settle()
+    js("S.view = {x: -3000 * .5 + 40, y: 220, k: .5}; applyView()")
+    host = "私訊" + js("OWNER()")
+    outside = ["房間對話", "白板", "資料夾", "隱藏", "▾", "管理"]
+    select(one)
+    check(f"{device}：點房間外面只有這幾顆", texts("#roombar") == outside and fits("#roombar"))
+    shot(f"按鈕整理-{device}-點房間")
+    press("#roomManage")
+    check(f"{device}：管理面板的房間設定一顆不少", texts("#roomSettings") == ["改房名", "互相 @ 上限", "工具把關", "暫停", "多選", "刪除"])
+    check(f"{device}：管理面板上面是成員、有換主持", has(f".mobilePanel [data-member={who}]") and has("#changeOwner") and not has("#roleSettings"))
+    shot(f"按鈕整理-{device}-管理面板")
+    press("#roomSettings [data-gate]")
+    check(f"{device}：一般房的工具把關點開直接選模式", len(texts(".menu-pop")) == 3 and not has(".mobilePanel"))
+    select(one); press("#roomManage"); press("#roomPause"); sync()
+    paused = bool(call("GET", f"/api/rooms/{one}").get("paused"))
+    select(one); press("#roomManage")
+    check(f"{device}：暫停後面板換成解除暫停", paused and "解除暫停" in texts("#roomSettings"))
+    press("#roomPause"); sync()
+    check(f"{device}：解除暫停存進核心", paused and not call("GET", f"/api/rooms/{one}").get("paused"))
+    select(one); press("#roomManage"); press("#addRooms")
+    on = js("S.addRooms"); press("#roomManage")
+    check(f"{device}：多選中，面板那顆變成取消多選", on and "取消多選" in texts("#roomSettings"))
+    js("while (document.querySelector('.mobilePanel')) closeTop()"); settle()
+    roof = f'#svg [data-room="{two}"] [data-roof]'
+    js(f"S.view = {{x: -3600 * .5 + 60, y: 220, k: .5}}; applyView()"); settle()
+    if has(roof):
+        x, y = center(roof)
+        if mobile:
+            for kind, points in (("touchStart", [dict(x=x, y=y)]), ("touchEnd", [])):
+                ws.cdp("Input.dispatchTouchEvent", type=kind, touchPoints=points)
+        else:
+            click(x, y)
+        settle()
+    check(f"{device}：按了多選再點另一間，兩間都選起來", sorted(js("[...S.multi]") or []) == sorted([one, two]))
+    js("setMulti([])"); settle()
+    js("S.view = {x: -3000 * .5 + 40, y: 220, k: .5}; applyView()")
+    call("POST", "/api/move", session="m", room_id=one)
+    call("POST", f"/api/rooms/{one}/owner", session="m"); sync()
+    select(one)
+    owned = call("GET", f"/api/rooms/{one}")["owner"] == "m"
+    check(f"{device}：維修當主持的房多一顆私訊主持", (texts("#roombar") == [outside[0], host, *outside[1:]]) == owned)
+    shot(f"按鈕整理-{device}-點維修當主持的房")
+    call("POST", f"/api/rooms/{one}/owner", session="user"); call("POST", "/api/move", session="m", room_id=""); sync()
+    # 專屬管道
+    js("while (S.layers.length) closeTop(); S.sel = null; S.mode = 'm'; render()"); settle()
+    check(f"{device}：點維修外面只有這幾顆", texts("#roombar") == ["房間對話", host, "白板", "資料夾", "管理"] and fits("#roombar"))
+    shot(f"按鈕整理-{device}-點維修")
+    press("#roomManage")
+    check(f"{device}：專屬管道的管理有房間設定和職位", texts("#roomSettings") == ["改房名", "互相 @ 上限", "工具把關", "暫停"]
+          and texts("#roleSettings") == ["改職位", "改名", "卸任"])
+    shot(f"按鈕整理-{device}-維修管理面板")
+    press("#roomSettings [data-gate]")
+    scopes = texts(".menu-pop")
+    check(f"{device}：維修的工具把關先選這間房或全域", scopes == ["這間房", "全域"])
+    press(".menu-pop button:last-child")
+    check(f"{device}：選了範圍再選模式", len(scopes) == 2 and len(texts(".menu-pop")) == 3)
+    js("while (S.layers.length) closeTop()"); settle()
+    call("POST", "/api/desk", session="r"); sync()
+    js("S.mode = 'r'; render()"); settle(); press("#roomManage")
+    check(f"{device}：常駐的職位一組多一顆權限", texts("#roleSettings") == ["改職位", "權限", "改名", "卸任"])
+    js("while (S.layers.length) closeTop()"); settle()
+    # 成員
+    member = f"dotMenu(S.ov.rooms.find(r => r.room_id === '{one}').members.find(m => m.session === '{who}'), S.ov.rooms.find(r => r.room_id === '{one}'), innerWidth, innerHeight)"
+    js(member); settle()
+    check(f"{device}：點成員外面只有這幾顆", texts("#memberMenu") == ["私訊", "開視窗", "▾", "改名", "在做什麼", "⋯ 更多"] and fits("#memberMenu")
+          and js("getComputedStyle(document.querySelector('#memberMenu .acctarrow'), '::before').content") == "none")
+    shot(f"按鈕整理-{device}-點成員")
+    width = js(f"document.querySelector('#memberMenu [data-dm={who}]').offsetWidth")
+    press("#memberMore")
+    check(f"{device}：更多裡一顆不少", texts("#memberMenu") == ["@ 他", "移房", "勿擾", "標下線", "做事中先不打擾", "acc"] and fits("#memberMenu"))
+    shot(f"按鈕整理-{device}-更多")
+    js("while (S.layers.length) closeTop()"); settle()
+    dm = call("POST", "/api/dm", session=who)["room_id"]
+    call("POST", f"/api/rooms/{dm}/post", text="在嗎")
+    call("POST", "/api/ack", session=who, room_id=dm, seq=call("GET", f"/api/rooms/{dm}/history")[-1]["seq"])
+    call("POST", "/api/dm/answer", session=who, text="在。"); sync()
+    js(member); settle()
+    check(f"{device}：私訊有新訊息時掛紅點，字和寬度不變", js(f"agentBy('{who}').dm?.unread") and has(f"#memberMenu [data-dm={who}] .dmred")
+          and js(f"(b => [b.textContent, b.offsetWidth])(document.querySelector('#memberMenu [data-dm={who}]'))") == ["私訊", width])
+    shot(f"按鈕整理-{device}-紅點")
+    js("while (S.layers.length) closeTop(); S.sel = S.mode = null; S.local = __btnLocal[0]; S.view = __btnView; applyView(); render()"); settle()
+    call("POST", "/api/move", session=who, room_id="")
+    call("POST", "/api/off", session=who, on=1)
+    for rid in (one, two):
+        call("POST", f"/api/rooms/{rid}/delete")
+    sync()
+
+
 def check_mobile_controls():
     role = '#outside [data-global="m"]'
 
     def layout(label):
         rows = []
-        for y in (45, 445):  # 第二個位置的房間會碰到完整按鈕列
+        for y in (45, 445):  # 第二個位置的房間會碰到按鈕列
             js(f"S.view = {{x:70, y:{y}, k:.55}}; applyView()"); settle()
             tap(role)
             rows.append(js("""(() => {
-                const bar = $('roombar'), tops = new Set([...bar.querySelectorAll('button')].map(b => b.offsetTop));
-                return tops.size === 1 && bar.scrollWidth > bar.clientWidth ? '一排'
-                    : tops.size > 1 && bar.scrollHeight <= bar.clientHeight ? '完整' : '';
+                const bar = $('roombar');
+                return bar.offsetWidth > 0 && getComputedStyle(bar).flexWrap === 'wrap'
+                    && bar.scrollHeight <= bar.clientHeight && bar.scrollWidth <= bar.clientWidth;
             })()"""))
             if y == 45:
                 shot("手機按鈕列" + label)
             tap(role)
-        check("手機：兩個地圖位置都顯示" + label + "按鈕列", rows == [label, label])
+        check("手機：" + label + "，兩個地圖位置都完整顯示按鈕列", rows == [True, True])
 
     symmetric = """(() => {
         const [l, i, r, t] = ['clip','input','send','target'].map(id => $(id).getBoundingClientRect());
@@ -1712,7 +1820,7 @@ def check_mobile_controls():
             Math.abs(i.left + i.right - innerWidth) <= 1 && t.bottom <= i.top && t.width < i.width;
     })()"""
     check("手機：迴紋針和送出在輸入框兩側對稱、同高", js(symmetric))
-    layout("完整")
+    layout("點職位")
     check("手機：工具、＋、問號分三格，設定在問號正上方", js("""(() => {
         const [t, n, s, h] = ['mobileTools', 'newRoom', 'mobileSettings', 'mobileHelp'].map(id => $(id).getBoundingClientRect());
         return $('mobileSettings').innerText === '設定' && $('mobileTools').innerText === '工具' &&
@@ -1724,18 +1832,15 @@ def check_mobile_controls():
         js("fitMobileMap()"); settle()
         tap("#mobileSettings")
         shot("手機設定面板")
-        check("手機：設定有職位按鈕列（預設完整）和成員上下文", visible('[data-bar="full"][aria-pressed="true"]')
+        check("手機：設定有成員上下文", js("!!document.querySelector('.mobilePanel [data-ctxmode]')")
               and not visible(".mobilePanel #mobileTools"))
         check_context_panel(True)
         js("document.querySelector('.mobilePanel').scrollTop = 0")
-        tap('[data-bar="compact"]')
         back()
         check("手機：返回關設定", not visible(".mobilePanel") and visible("#mobileSettings"))
+        js("store.set('compactBar', true)")          # 拿掉的「一排」設定：這台瀏覽器還記著也不理它
         ws.cdp("Page.reload"); until("typeof S !== 'undefined' && !!S.ov")
-        layout("一排")
-        tap("#mobileSettings")
-        tap('[data-bar="full"]')
-        tap(".mobilePanel h3 button")
+        layout("舊的一排設定不生效")
 
     # 前一頁用不同網址，確實按到離開，不能靠檢查程式自己的層數判定。
     ws.cdp("Page.navigate", url=BASE + "/?back-test")
@@ -1759,10 +1864,10 @@ def check_mobile_controls():
     check("手機：返回關對話，留下房間按鈕列", js("location.search") == "?back-test"
           and visible("#roombar") and not visible(".activeChat"))
     if visible("#roombar"):
-        tap("#roombar [data-gate]")
+        tap("#roombar .split-arrow")
         menu = visible(".menu-pop")
         back()
-        check("手機：返回先收把關下拉", menu and visible("#roombar") and not visible(".menu-pop"))
+        check("手機：返回先收隱藏下拉", menu and visible("#roombar") and not visible(".menu-pop"))
         tap("#mobileNotes")
         tap("#mobileMenu")
         tap("#quota [data-mecard]")
@@ -1904,12 +2009,12 @@ def check_link(mobile, room):
     check(f"{device}：第一次重連在幾秒內，之後間隔逐次拉長", len(gaps) >= 3 and gaps[0] < 3000
           and all(b >= a - 200 for a, b in zip(gaps, gaps[1:])) and gaps[-1] > gaps[0] * 2)
     check(f"{device}：斷線中不再每幾秒輪詢總覽", js("!!window.__polls && window.__polls.length <= 2"))
+    js("window.__streams = 0")          # 核心起來之前歸零：頁面可能在下面幾個請求送完前就接回來了
     start_core()
     newroom = call("POST", "/api/rooms", name="斷線期間新房" + device)["room_id"]
     missed, private = f"斷線補抓{device}", f"斷線時的私訊{device}"
     call("POST", f"/api/rooms/{room}/post", text=missed, **{"as": "user"})
     call("POST", f"/api/rooms/{dm}/post", text=private, **{"as": "user"})
-    js("window.__streams = 0")
     until(f"!{banner}", 22)
     check(f"{device}：連回來後提示自動消失", not js(banner))
     has_room = f"S.ov.rooms.some(r => r.room_id === {json.dumps(newroom)})"
@@ -2015,7 +2120,7 @@ def check_gateway_page(mobile):
 
 
 def check_dm(mobile):
-    """成員對話：下線的成員按「對話」標回線上並請小幫手開視窗、開好前鎖住輸入框、來回、地圖標記、私訊裡的 @ 不流到別房。
+    """成員對話：下線的成員按「私訊」標回線上並請小幫手開視窗、開好前鎖住輸入框、來回、地圖標記、私訊裡的 @ 不流到別房。
     開視窗那一段用假的小幫手回應；視窗狀態照轉送程式的方式回報給測試核心。"""
     device = "手機" if mobile else "電腦"
     who, name = ("a3", "工人B") if mobile else ("a2", "工人A")
@@ -2041,7 +2146,7 @@ def check_dm(mobile):
         local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return __reply; } return {}; }; })()""")
     sync()
     js(f"goneMenu([{{ session: '{who}', name: '{name}', off: 1 }}], S.ov.rooms.find(r => r.room_id === '{r1}'), 100, 200)"); settle()
-    check(f"{device}：下線的成員也有「對話」鈕", js(f"!!document.querySelector('.pop [data-dm={who}]')"))
+    check(f"{device}：下線的成員也有「私訊」鈕", js(f"!!document.querySelector('.pop [data-dm={who}]')"))
     press(f".pop [data-dm={who}]")
     until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
     room = js("document.querySelector('.win[data-win^=D]').dataset.win")
@@ -2195,7 +2300,7 @@ def dm_bar():
 
 
 def check_dm_background(mobile):
-    """背景成員沒有視窗：按「對話」直接能打字，不請小幫手開視窗；下線的叫回來就好。"""
+    """背景成員沒有視窗：按「私訊」直接能打字，不請小幫手開視窗；下線的叫回來就好。"""
     device, who = ("手機", "a3") if mobile else ("電腦", "a2")
     box = "#input" if mobile else ".win[data-win^=D] textarea"
     press = tap if mobile else (lambda s: (click(*center(s)), settle()))
@@ -2204,7 +2309,7 @@ def check_dm_background(mobile):
     call("POST", "/api/accounts", accounts={}, settings={who: {"model": "", "effort": ""}})      # 轉送程式回報：這個是背景成員
     call("POST", "/api/off", session=who, on=1); sync()
     room, done = dm_open(who, mobile); settle()
-    check(f"{device}：背景成員按「對話」直接能打字，不開視窗也不報錯", not locked() and js("__chat") == [] and not dm_bar())
+    check(f"{device}：背景成員按「私訊」直接能打字，不開視窗也不報錯", not locked() and js("__chat") == [] and not dm_bar())
     call("POST", f"/api/rooms/{room}/post", text="背景也收得到"); sync()
     check(f"{device}：背景成員還沒收到時寫等它收到", "等它收到" in dm_bar() and not locked())
     call("POST", "/api/off", session=who, on=1); sync()
@@ -2236,13 +2341,13 @@ def press_dm_busy(mobile, press, selector, who, label):
         press(selector)
         opened = f"Object.values(S.wins).some(w => w.dm?.session === '{who}' && w.el.offsetWidth && (!mobileLayout() || w.el.classList.contains('activeChat')))"
         until(f"window.__resumeOverview && {opened}")
-        check(f"{device}：{label}按「對話」在下一輪總覽回來前就打開私訊", js(f"!!window.__resumeOverview && {opened}"))
+        check(f"{device}：{label}按「私訊」在下一輪總覽回來前就打開私訊", js(f"!!window.__resumeOverview && {opened}"))
     finally:
         js("__restoreOverview()")
 
 
 def check_dm_remote(mobile):
-    """雲端成員：選單裡一樣有「對話」鈕，按了直接能打字、不請小幫手開視窗；狀態列寫送到哪一步、回答貼回來；沒有路送得到的，按了講原因。"""
+    """雲端成員：選單裡一樣有「私訊」鈕，按了直接能打字、不請小幫手開視窗；狀態列寫送到哪一步、回答貼回來；沒有路送得到的，按了講原因。"""
     device = "手機" if mobile else "電腦"
     press = tap if mobile else (lambda s: (click(*center(s)), settle()))
     has = lambda sel: js(f"!!document.querySelector({json.dumps(sel)})")
@@ -2255,7 +2360,7 @@ def check_dm_remote(mobile):
         local = async (method, path, data) => { if (path === '/local/chat') __chat.push(data.session); return {}; }; })()""")
     for sid, name in (("c1", "雲端成員"), ("a4", "小幫手沒開時的本機成員")):
         menu(sid)
-        check(f"{device}：{name}的選單有「對話」鈕", has(f"#memberMenu [data-dm={sid}]:not(.blocked)"))
+        check(f"{device}：{name}的選單有「私訊」鈕", has(f"#memberMenu [data-dm={sid}]:not(.blocked)"))
         if sid == "c1":
             shot(f"雲端成員私訊-{device}-選單")
         js("closeTop()"); settle()
@@ -2264,7 +2369,7 @@ def check_dm_remote(mobile):
         press_dm_busy(mobile, press, "#memberMenu [data-dm=c1]", "c1", "雲端主持")
         until("!!document.querySelector('.win[data-win^=D]')")
     settle()
-    check(f"{device}：雲端成員按「對話」直接能打字，不開視窗", has(box) and not js(f"document.querySelector('{box}').disabled") and js("__chat") == [] and not dm_bar())
+    check(f"{device}：雲端成員按「私訊」直接能打字，不開視窗", has(box) and not js(f"document.querySelector('{box}').disabled") and js("__chat") == [] and not dm_bar())
     room = js("document.querySelector('.win[data-win^=D]')?.dataset.win")
     if room:
         call("POST", "/api/touch", session="c1"); call("POST", f"/api/rooms/{room}/post", text="在嗎"); sync()
@@ -2276,7 +2381,7 @@ def check_dm_remote(mobile):
         check(f"{device}：雲端成員的回答貼進對話框、狀態列收起", status == 200 and "在，什麼事？" in js("document.querySelector('.win[data-win^=D] .log').textContent") and not dm_bar())
         js(f"closeWin('{room}')"); settle()
     menu("c-lost")
-    check(f"{device}：沒有路送得到的成員，「對話」鈕還在、標成送不到", has("#memberMenu [data-dm=c-lost].blocked"))
+    check(f"{device}：沒有路送得到的成員，「私訊」鈕還在、標成送不到", has("#memberMenu [data-dm=c-lost].blocked"))
     if has("#memberMenu [data-dm=c-lost]"):
         press("#memberMenu [data-dm=c-lost]")
     check(f"{device}：按了講出原因，不開空的對話框", "沒有接上收訊息的方式" in js("$('toast').textContent") and not has(".win[data-win^=D]"))
@@ -2963,7 +3068,7 @@ def check_apk(room):
 
 
 def check_name_tap(mobile, room):
-    """訊息標題列的名字（發言人、叫醒名單）：點了開成員選單、裡面的「對話」開私訊；全域職位直接開私訊；
+    """訊息標題列的名字（發言人、叫醒名單）：點了開成員選單、裡面的「私訊」開對話框；全域職位直接開私訊；
     使用者自己和不存在的成員是純文字；手指的感應範圍夠大，拖曳和長按不開選單。"""
     device = "手機" if mobile else "電腦"
     press = tap if mobile else (lambda s: (click(*center(s)), settle()))
@@ -2989,14 +3094,14 @@ def check_name_tap(mobile, room):
         if has(sel):
             press(sel)
         check(f"{device}：點{label}開出成員選單", js("document.querySelector('#memberMenu .name')?.textContent || ''").startswith(name + "（"))
-        check(f"{device}：{label}的選單有「對話」鈕、整個在畫面內", has(f"#memberMenu [data-dm={sid}]") and js("""(() => {
+        check(f"{device}：{label}的選單有「私訊」鈕、整個在畫面內", has(f"#memberMenu [data-dm={sid}]") and js("""(() => {
             const r = document.querySelector('#memberMenu').getBoundingClientRect();
             return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()"""))
         if label == "發言人":
             shot(f"標題列名字-{device}-選單")
         if has(f"#memberMenu [data-dm={sid}]"):
             press(f"#memberMenu [data-dm={sid}]"); until("!!document.querySelector('.win[data-win^=D]')")
-        check(f"{device}：{label}的「對話」開出私訊", name in js(dm_title) and "跟 " in js(dm_title))
+        check(f"{device}：{label}的「私訊」開出對話框", name in js(dm_title) and "跟 " in js(dm_title))
         close_all()
     boss = js("globals().find(g => g.kind === 'maintainer').sid")
     for label, sel in (("叫醒名單", f"{row} .meta .wake [data-who={boss}]"), ("發言人", f".win[data-win={room}] .meta b[data-who={boss}]")):
@@ -3043,7 +3148,7 @@ def check_name_tap(mobile, room):
 
 
 def check_role_dm(mobile):
-    """維修、常駐的「對話」鈕：開的是跟它的私訊，不是它的專屬管道；標記掛在職位鈕上。"""
+    """維修、常駐的「私訊主持」鈕：開的是跟它的私訊，不是它的專屬管道；標記掛在職位鈕上。"""
     device = "手機" if mobile else "電腦"
     press = (lambda s: tap(s)) if mobile else (lambda s: (click(*center(s)), settle()))
     has = lambda sel: js(f"!!document.querySelector('{sel}')")
@@ -3056,11 +3161,12 @@ def check_role_dm(mobile):
         chip = f'#outside [data-global="{who}"]'
         if not mobile:                             # 第二輪（手機）已經有私訊頻道，這兩條只在還沒私訊過時驗得到
             js("window.__fakeLocal = S.local; S.local = null"); press(chip)
-            check(f"{device}：小幫手沒回應、也還沒私訊過，{kind}的「對話」鈕照樣在", js(f"!agentBy('{who}').dm") and has(f"#roombar [data-dm={who}]"))
+            check(f"{device}：小幫手沒回應、也還沒私訊過，{kind}的「私訊主持」鈕照樣在", js(f"!agentBy('{who}').dm") and has(f"#roombar [data-dm={who}]"))
             press(chip); js("S.local = __fakeLocal")
         press(chip); until(f"!!document.querySelector('#roombar [data-dm={who}]')")
         names = js("[...$('roombar').querySelectorAll('button')].slice(0, 2).map(b => b.textContent)")
-        check(f"{device}：{kind}的按鈕列有「看對話」和「對話」", names == ["看對話", "對話"])
+        check(f"{device}：{kind}的按鈕列有「房間對話」和「私訊主持」", names == ["房間對話", "私訊" + js("OWNER()")])
+        width = js(f"document.querySelector('#roombar [data-dm={who}]').offsetWidth")
         if who == "m":
             shot(f"職位對話-{device}-按鈕列")
         press(f"#roombar [data-dm={who}]"); until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
@@ -3077,8 +3183,9 @@ def check_role_dm(mobile):
         check(f"{device}：開著時職位鈕上有私訊標記", has(chip + " [data-dm-mark]") and not has(chip + " [data-dm-unread]"))
         leave_dm_unanswered(f"{device}：{kind}職位鈕", room, who, chip + " [data-dm-mark]")
         call("POST", f"/api/rooms/{room}/post", text="主動講一句", **{"as": who}); sync()
-        check(f"{device}：{kind}主動私訊、人不在對話框時掛紅點，鈕寫「對話（新）」", has(chip + " [data-dm-unread]") and not has(chip + " [data-dm-mark]")
-              and js(f"document.querySelector('#roombar [data-dm={who}]').textContent") == "對話（新）")
+        check(f"{device}：{kind}主動私訊、人不在對話框時職位鈕和「私訊主持」都掛紅點，字和寬度不變", has(chip + " [data-dm-unread]") and not has(chip + " [data-dm-mark]")
+              and has(f"#roombar [data-dm={who}] .dmred") and js(f"document.querySelector('#roombar [data-dm={who}]').textContent") == names[1]
+              and js(f"document.querySelector('#roombar [data-dm={who}]').offsetWidth") == width)
         if who == "m":
             shot(f"職位對話-{device}-紅點")
         press_dm_busy(mobile, press, f"#roombar [data-dm={who}]", who, kind)
@@ -3414,10 +3521,7 @@ def check_desk(mobile):
     rect = js("$('roombar').getBoundingClientRect().toJSON()")
     shot(device + "維修按鈕列", clip={k: rect[k] for k in ("x", "y", "width", "height")} | {"scale": 2})
     labels = js("[...$('roombar').querySelectorAll('button')].map(b => b.textContent)")
-    check(device + "：專屬管道同時提供職位與房間操作", all(t in labels for t in
-          ("看對話", "白板", "資料夾", "管理", "暫停", "互相 @ 上限", "改房名", "改職位", "改名", "卸任"))
-          and all(any(b.startswith(t) for b in labels) for t in ("工具把關：", "工具把關（全域）"))
-          and not {"刪除", "隱藏", "多選"} & set(labels))
+    check(device + "：專屬管道外面跟房間同一組按鈕，沒有隱藏", labels == ["房間對話", "私訊" + js("OWNER()"), "白板", "資料夾", "管理"])
     if mobile:
         press("#roombar button:first-child")
         check("手機：專屬管道對話收起頂列，跟一般房同樣滿版", js("""(() => {
@@ -3482,7 +3586,8 @@ def check_desk(mobile):
         check(device + "：管理可改專屬管道設定，不提供換主持", js("""(() => {
             const p = document.querySelector('.mobilePanel');
             return p && !p.innerText.includes('換' + OWNER()) && p.querySelector('[data-hops]') && p.querySelector('[data-gate]') &&
-                ['改職位', '卸任', '改房名'].every(t => p.innerText.includes(t));
+                ['改職位', '卸任', '改房名', '改名', '暫停'].every(t => p.innerText.includes(t)) &&
+                !['刪除', '隱藏', '多選'].some(t => p.innerText.includes(t));
         })()"""))
         shot(device + "專屬管道管理")
         key("Escape"); settle()
@@ -3729,6 +3834,13 @@ def _():
     check_role_dm(True)
 
 
+@section("按鈕", 34, slow=True)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_buttons(mobile)
+
+
 @section("獨立頁面", 23)
 def _():
     device(True)
@@ -3789,7 +3901,7 @@ def _():
 
 @section("立刻送（電腦）", 20, slow=True)
 def _():
-    for sid in ("a2", "a3"):                          # 下線過、用「對話」叫回來的背景成員：訊息由轉送程式在背景送
+    for sid in ("a2", "a3"):                          # 下線過、用「私訊」叫回來的背景成員：訊息由轉送程式在背景送
         call("POST", "/api/accounts", accounts={}, settings={sid: {"model": "", "effort": ""}})
         call("POST", "/api/off", session=sid, on=1); call("POST", "/api/dm", session=sid)
     device(False)
@@ -3798,7 +3910,7 @@ def _():
 
 @section("立刻送（手機）", 20, slow=True)
 def _():
-    for sid in ("a2", "a3"):                          # 下線過、用「對話」叫回來的背景成員：訊息由轉送程式在背景送
+    for sid in ("a2", "a3"):                          # 下線過、用「私訊」叫回來的背景成員：訊息由轉送程式在背景送
         call("POST", "/api/accounts", accounts={}, settings={sid: {"model": "", "effort": ""}})
         call("POST", "/api/off", session=sid, on=1); call("POST", "/api/dm", session=sid)
     device(True)
@@ -4230,13 +4342,15 @@ def _():
     check("圓點提示寫帳號名", "claude2" in (js("[...document.querySelectorAll('[data-session=\"a3\"] title')].map(t => t.textContent).join(' ')") or ""))
     js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
     check("點成員的面板也寫帳號名", "claude2" in (js("document.querySelector('.pop .name').textContent") or ""))
-    # 按成員的「等這一輪做完再收」：選單裡一顆開關，按了存進核心，再開選單顯示「開」
-    check("成員選單有「等這一輪做完再收：關」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "等這一輪做完再收：關")
-    shot("成員選單等這一輪做完再收")
+    # 按成員的「做事中先不打擾」：選單裡一顆開關，按了存進核心，再開選單顯示「開」
+    js("document.getElementById('memberMore').click()"); settle(0.3)
+    check("成員選單有「做事中先不打擾：關」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "做事中先不打擾：關")
+    shot("成員選單做事中先不打擾")
     js("document.querySelector('#memberMenu [data-wait-turn]').click()"); settle(1.0)
     check("按了存進核心", next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a3").get("wait_turn") is True)
     js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
-    check("再開選單顯示「開」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "等這一輪做完再收：開")
+    js("document.getElementById('memberMore').click()"); settle(0.3)
+    check("再開選單顯示「開」", js("document.querySelector('#memberMenu [data-wait-turn]')?.textContent") == "做事中先不打擾：開")
     js("document.querySelector('#memberMenu [data-wait-turn]').click()"); settle(1.0)
     check("再按一次改回關", not next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == "a3").get("wait_turn"))
     js("(() => { const r = S.ov.rooms.find(x => x.members.some(m => m.session === 'a3')); dotMenu(r.members.find(m => m.session === 'a3'), r, 300, 300); })()"); settle(0.3)
@@ -4328,7 +4442,7 @@ def _():
     shot("常駐浮出專屬管道")
     click(*center('#deskFloat .dot[data-session="d1"] circle')); settle(0.6)
     check("點浮出房裡的成員有選單", "助手丙" in (js("document.querySelector('.pop .name') && document.querySelector('.pop .name').textContent") or "")
-          and all(t in (js("[...document.querySelectorAll('.pop .acts button')].map(b => b.textContent).join('|')") or "") for t in ("改名", "標下線")))
+          and all(t in (js("[...document.querySelectorAll('.pop .acts button')].map(b => b.textContent).join('|')") or "") for t in ("改名", "更多")))
     shot("浮出房的成員選單")
     key("Escape"); settle(0.4)
     lab = center('#deskFloat .room-label'); x0 = js("floatScreen()[0]")
@@ -4366,9 +4480,10 @@ def _():
     shot("拖地圖後虛線房跟著走")
     js(f"S.view = {view0}; applyView()"); settle(0.5)
     js("store.set('deskFloat:resident', null)")
-    js("document.querySelector('#roombar [data-perms=\"resident\"]').click()"); settle(0.5)
+    js("document.getElementById('roomManage').click()"); settle(0.5)
+    js("document.querySelector('#roleSettings [data-perms=\"resident\"]').click()"); settle(0.5)
     items = js("[...document.querySelectorAll('.menu-pop button')].map(b => b.textContent)") or []
-    check("職位鈕底下有「權限」：三個開關", len(items) == 3 and all(any(k in t for t in items) for k in ("允許改檔", "允許開成員", "允許跨房傳訊")))
+    check("管理面板的職位有「權限」：三個開關", len(items) == 3 and all(any(k in t for t in items) for k in ("允許改檔", "允許開成員", "允許跨房傳訊")))
     shot("常駐權限選單")
     js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.includes('允許改檔')).click()"); settle(1.0)
     check("網頁上切換「允許改檔」存到核心", call("GET", "/api/overview")["role_perms"]["resident"]["edit"] is True)
@@ -4420,7 +4535,8 @@ def _():
     shot("開房後")
     # 刪房（空房）：自製確認框
     r3 = next(r["room_id"] for r in call("GET", "/api/overview")["rooms"] if r["name"] == "專案丙")
-    js("document.getElementById('roombar').querySelector('.danger').click()"); settle(0.6)
+    js("document.getElementById('roomManage').click()"); settle(0.5)
+    js("document.querySelector('#roomSettings .danger').click()"); settle(0.6)
     check("刪房要確認", "刪掉 專案丙" in (js("document.querySelector('.dialog h3') && document.querySelector('.dialog h3').textContent") or ""))
     js("[...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.8)
     check("專案丙刪掉了", not any(r["room_id"] == r3 for r in call("GET", "/api/overview")["rooms"]))
@@ -4436,7 +4552,7 @@ def _():
     call("POST", "/api/move", session="z9", room_id=None)
     call("POST", f"/api/rooms/{again}/delete")
     settle(1.5)
-    # 泡泡收起：再來一則訊息 → 泡泡 ✕ → 不見；選房「看對話」叫回來
+    # 泡泡收起：再來一則訊息 → 泡泡 ✕ → 不見；選房「房間對話」叫回來
     call("POST", f"/api/rooms/{r2}/post", text="乙這邊有個問題", **{"as": "a2"}); sync()
     n = js("document.querySelectorAll('.bubble').length")
     js("document.querySelector('.bubble .x').click()"); settle(0.8)
@@ -4481,10 +4597,10 @@ def _():
     drag(seat_dot, floor)
     ov = call("GET", "/api/overview")
     check("主持拖離 ★ 就卸任", next(r for r in ov["rooms"] if r["room_id"] == r1)["owner"] == "user")
-    # 專屬管道的對話叫得回來：點總管 → 看對話
+    # 專屬管道的對話叫得回來：點總管 → 房間對話
     click(*center('#outside [data-global="r"]')); settle(0.8)
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '看對話').click()"); settle(1.5)
-    check("常駐模式按「看對話」叫回對話", "今天先做哪一件？" in (js("[...document.querySelectorAll('.win .log')].map(l => l.innerText).join('|')") or ""))
+    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '房間對話').click()"); settle(1.5)
+    check("常駐模式按「房間對話」叫回對話", "今天先做哪一件？" in (js("[...document.querySelectorAll('.win .log')].map(l => l.innerText).join('|')") or ""))
     check("常駐、維修、沒進房的都在狀態列", js("document.querySelectorAll('#outside .gchip').length") == 2)
     # @ 名單：列出全部的人（包含別房的、下線的、沒進房的），可以捲動
     js("document.getElementById('input').value=''; document.getElementById('input').focus()")
@@ -4494,21 +4610,24 @@ def _():
     key("Escape"); js("document.getElementById('input').value=''")
 
 
-@section("職位指派", 13)
+@section("職位指派", 14)
 def _():
     # 兩個職位鈕一直在：卸任、沒人時改名稱、從上方欄指定，都有確認窗
-    def bar_buttons():
-        return js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent)") or []
-    def press(text):
-        js(f"[...document.querySelectorAll('#roombar button')].find(b => b.textContent === '{text}').click()"); settle(0.6)
+    def bar_buttons(box="#roombar"):
+        return js(f"[...document.querySelectorAll('{box} button')].map(b => b.textContent)") or []
+    def press(text, box="#roombar"):
+        js(f"[...document.querySelectorAll('{box} button')].find(b => b.textContent === '{text}').click()"); settle(0.6)
     def dialog_ok():
         js("document.querySelector('.dialog .row button:last-child').click()"); settle(1.5)
     js("Object.keys(S.wins).forEach(closeWin); S.mode = null; render()"); settle(0.3)
     click(*center('#outside [data-global="m"]')); settle(0.6)
     check("維修職位選單的按鈕上沒有壓著別的東西", roombar_clear())
-    check("維修鈕有看對話、改職位、改名、卸任", all(t in bar_buttons() for t in ("看對話", "改職位", "改名", "卸任")))
+    check("維修鈕有房間對話，管理裡有改職位、改名、卸任", "房間對話" in bar_buttons())
     shot("職位-有人當點開")
-    press("卸任")
+    press("管理")
+    check("管理的職位一組：改職位、改名、卸任", bar_buttons("#roleSettings") == ["改職位", "改名", "卸任"])
+    shot("職位-管理面板")
+    press("卸任", "#roleSettings")
     shot("職位-卸任確認")
     check("卸任先跳確認窗", "卸任" in (js("document.querySelector('.dialog h3').textContent") or ""))
     dialog_ok()
@@ -4518,7 +4637,7 @@ def _():
           "未指定" in (js("document.querySelector('#outside [data-role=\"maintainer\"]').textContent") or ""))
     sync()                                           # 卸任後停在這個職位鈕上，等畫面更新
     shot("職位-未指定點開")
-    check("沒人當時：指定、改職位，沒有看對話和改名", "指定" in bar_buttons() and "改職位" in bar_buttons() and not {"看對話", "改名"} & set(bar_buttons()))
+    check("沒人當時：指定、改職位，沒有房間對話和改名", "指定" in bar_buttons() and "改職位" in bar_buttons() and not {"房間對話", "改名"} & set(bar_buttons()))
     press("改職位")
     js("(() => { const f = document.querySelector('.dialog input'); f.value = '工具人'; })()"); dialog_ok()
     check("沒人當也能改職位名稱", call("GET", "/api/overview")["role_titles"]["maintainer"] == "工具人")
@@ -4661,7 +4780,7 @@ def _():
     js("Object.keys(S.wins).forEach(closeWin)"); settle(0.3)
 
 
-@section("多選與隱藏的房", 49)
+@section("多選與隱藏的房", 48)
 def _():
     # 多選：Ctrl＋點加選、Ctrl＋拖框選；選好的可以接在一起、一起刪
     ra = call("POST", "/api/rooms", name="多選甲")["room_id"]
@@ -4701,8 +4820,11 @@ def _():
         return call("GET", f"/api/rooms/{rid}").get("max_hops") == limit
 
     shot("電腦房間功能列")
-    check("電腦：選房後從功能列設定互相 @ 上限", js("innerWidth") == 1400 and set_hops("#roombar", ra, 17))
-    btn = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent === '連同相連的');
+    manage = lambda: (js("document.getElementById('roomManage').click()"), settle(0.5))
+    manage()
+    check("電腦：選房後從管理面板設定互相 @ 上限", js("innerWidth") == 1400 and set_hops("#roomSettings", ra, 17))
+    manage()
+    btn = js("""(() => { const b = [...document.querySelectorAll('#roomSettings button')].find(b => b.textContent === '連同相連的');
         if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()""")
     check("有「連同相連的」", bool(btn))
     if btn:
@@ -4711,11 +4833,10 @@ def _():
         check("按「連同相連的」選起整組", sorted(js("[...S.multi]") or []) == sorted([ra, rb]))
     # 工具把關：一顆按鈕，點開才是關／觀察／開
     js(f"S.multi.clear(); S.sel = '{ra}'; render()"); settle(0.5)
-    gb = js("""(() => { const b = [...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')); return b && b.textContent; })()""")
+    manage()
+    gb = js("document.querySelector('#roomSettings [data-gate]')?.textContent")
     check("工具把關是一顆按鈕、寫出現在的模式", gb == "工具把關：關 ▾")
-    order = js("[...document.querySelectorAll('#roombar button')].map(b => b.textContent.split('：')[0])")
-    check("按鈕順序：看對話、互相 @ 上限、改名…工具把關、隱藏▾、刪除", order and order[:3] == ["看對話", "互相 @ 上限", "改名"] and order[-4:] == ["工具把關", "隱藏", "▾", "刪除"])
-    js("[...document.querySelectorAll('#roombar button')].find(b => b.textContent.startsWith('工具把關')).click()"); settle(0.4)
+    js("document.querySelector('#roomSettings [data-gate]').click()"); settle(0.4)
     check("點開工具把關有三個選項", js("document.querySelectorAll('.menu-pop button').length") == 3)
     shot("工具把關")
     js("[...document.querySelectorAll('.menu-pop button')].find(b => b.textContent.startsWith('觀察')).click()"); settle(1.5)
@@ -4737,7 +4858,7 @@ def _():
     check("選單裡是那間房的縮圖（同一套畫法）", js("document.querySelectorAll('[data-hidden-room=" + json.dumps(ra) + "] .hid-thumb polygon').length") >= 5)
     check("照常運作的排在上面那組", group() == "照常運作")
     js(f"document.querySelector('[data-hidden-room=\"{ra}\"]').click()"); settle(0.4)
-    check("上面那組的操作：看對話、改名、工具把關、互相 @ 上限、暫停▾、刪除", acts() == ["看對話", "改名", "工具把關", "互相 @ 上限", "暫停", "▾", "刪除"])
+    check("上面那組的操作：房間對話、改名、工具把關、互相 @ 上限、暫停▾、刪除", acts() == ["房間對話", "改名", "工具把關", "互相 @ 上限", "暫停", "▾", "刪除"])
     shot("隱藏的房間（運作中）")
     check("電腦：從隱藏的房間設定互相 @ 上限", set_hops(".hid-acts", ra, 19))
     js("[...document.querySelectorAll('.hid-acts button')].find(b => b.textContent === '暫停').click()"); sync()
@@ -4958,7 +5079,8 @@ def _():
     shot("額度欄")
     check("有建議的點掛數字", js("document.querySelector('[data-session=\"a1\"] .abadge-dot text').textContent") == "2")
     click(*center('[data-session="a1"] circle[fill^="url"]')); settle(0.6)
-    check("點的選單有 acc 鈕", js("[...document.querySelectorAll('.pop button')].some(b => b.textContent.startsWith('acc'))"))
+    js("$('memberMore').click()"); settle(0.3)
+    check("點的選單按「更多」有 acc 鈕", js("[...document.querySelectorAll('.pop button')].some(b => b.textContent.startsWith('acc'))"))
     js("[...document.querySelectorAll('.pop button')].find(b => b.textContent.startsWith('acc')).click()"); settle(1)
     check("acc 面板有目前目標與已結案", all(t in (js("document.querySelector('.accp').innerText") or "") for t in ("我要整理標註", "已結案（1）", "等你決定（2）")))
     widths = js("[...document.querySelectorAll('.accp .pick2')][0] && [...document.querySelectorAll('.accp .pick2')][0].children.length === 2 && [...[...document.querySelectorAll('.accp .pick2')][0].children].map(b => Math.round(b.getBoundingClientRect().width))")
@@ -5646,9 +5768,9 @@ def _():
     js("document.getElementById('help').click()"); settle(0.3)
     check("電腦「？」有私訊、通知與設定、手機與 App 三個主題", js("['dm', 'settings', 'phone'].every(id => document.querySelector(`#helpPanel [data-topic=\\\"${id}\\\"]`))"))
     key("Escape"); settle(0.3)
-    for tid, words in (("dm", ("輸入框左邊這顆", "按「對話」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
+    for tid, words in (("dm", ("輸入框左邊這顆", "按「私訊」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
                        ("talk", ("輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
-                       ("view", ("點空白處取消選取",)), ("member", ("等這一輪做完再收",)), ("join", ("--worktree", "room merge", "沒合的東西")),
+                       ("view", ("點空白處取消選取",)), ("member", ("做事中先不打擾",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
                        ("settings", ("記下名稱和網址", "正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
                        ("phone", ("常駐連線", "跳出式（緊急）", "保持喚醒", "修改連線", "語言跟著核心", "room handoff", "傳到電腦", "這台的鑰匙", "點空白", "按住 0.6 秒", "直接拖", "長按職位鈕拿起時震動"))):
@@ -5661,7 +5783,7 @@ def _():
     key("Escape"); settle(0.8)
     check("通知與設定：中途關掉，設定面板收掉", js("document.querySelector('.mobilePanel')") is None and snap() == base)
     open_topic("dm")
-    check("私訊：標出成員選單的「對話」", js("!!document.querySelector('#memberMenu [data-dm].driver-active-element')"))
+    check("私訊：標出成員選單的「私訊」", js("!!document.querySelector('#memberMenu [data-dm].driver-active-element')"))
     shot("導覽：私訊")
     key("Escape"); settle(0.8)
     check("私訊：中途關掉，選單收掉", js("document.getElementById('memberMenu')") is None and snap() == base)
@@ -5928,7 +6050,7 @@ def tap_dropdown(button, menu=".menu-pop"):
     }})()""")
 
 
-@section("手機首頁", 152, slow=True)
+@section("手機首頁", 154, slow=True)
 def _():
     helper()
     spawn(0, 300)
@@ -5997,30 +6119,34 @@ def _():
     check("手機：成員縮小後仍可點到直徑 40px", has_actions(".pop", "小青", "改名"))
     touch_at(15, 510)
     tap(dot)
-    check("手機：觸控點成員開同一份選單", has_actions(".pop", "小青", "@ 他", "改名", "在做什麼", "勿擾", "等這一輪做完再收", "標下線", "移房"))
+    check("手機：觸控點成員開同一份選單", has_actions(".pop", "小青", "私訊", "開視窗", "改名", "在做什麼", "更多"))
     shot("手機成員選單")
-    check("手機：開視窗、換帳號和 acc 入口", visible("#memberMenu .acctarrow") and has_actions("#memberMenu", "開視窗", "acc"))
+    check("手機：開視窗、換帳號入口", visible("#memberMenu .acctarrow") and has_actions("#memberMenu", "開視窗"))
     check("手機：換帳號選單緊貼箭頭且在畫面內", tap_dropdown("#memberMenu .acctarrow", ".acctmenu"))
     shot("手機換帳號選單")
     tap('.acctmenu [data-account="claude2"]')
     with open(opened_file, encoding="utf-8") as f:
         check("手機：小幫手用指定帳號開成員視窗", json.load(f) == {"session": "phone-test", "account": "claude2"})
     tap(dot)
+    tap("#memberMore")
+    check("手機：「更多」有其他操作", has_actions("#memberMenu", "@ 他", "移房", "勿擾", "標下線", "做事中先不打擾", "acc"))
     tap("#memberMenu [data-acc]")
     check("手機：成員 acc 讀到小幫手資料", has_actions(".accp", "我要整理標註"))
     tap(".accp .row button:last-child")
     tap(roof_src)
     check("手機：點房先選取並切換送到", visible("#roombar") and not visible(".win") and js("targetInfo().room") == src)
-    check("手機：房間選單完整", has_actions("#roombar", "看對話", "白板", "資料夾", "改名", "工具把關", "隱藏", "暫停", "互相 @", "刪除"))
+    check("手機：房間選單完整", has_actions("#roombar", "房間對話", "白板", "資料夾", "隱藏", "管理"))
     shot("手機房間選單")
-    check("手機：工具把關選單緊貼功能列按鈕且在畫面內", tap_dropdown("#roombar [data-gate]"))
+    tap("#roomManage")
+    check("手機：管理面板有房間設定", has_actions("#roomSettings", "改房名", "互相 @", "工具把關", "暫停", "多選", "刪除"))
+    check("手機：工具把關選單緊貼按鈕原位且在畫面內", tap_dropdown("#roomSettings [data-gate]"))
     shot("手機工具把關選單")
     check("手機：工具把關三種模式", len(js("[...document.querySelectorAll('.menu-pop button')].map(b=>b.innerText)")) == 3)
     key("Escape"); settle()
     tap("#roombar .split-arrow")
     check("手機：隱藏並暫停", has_actions(".menu-pop", "隱藏並暫停"))
     key("Escape"); settle()
-    tap("#roombar [data-hops]")
+    tap("#roomManage"); tap("#roomSettings [data-hops]")
     tap(".dialog input"); type_text("23")
     tap(".dialog .row button:last-child"); sync()
     check("手機：互相 @ 上限存進核心", call("GET", f"/api/rooms/{src}").get("max_hops") == 23)
@@ -6028,10 +6154,10 @@ def _():
     check("手機：從功能列編輯白板", visible(".board-edit"))
     tap(".dialog .row button:first-child")
     tap("#viewChat")
-    check("手機：看對話才進滿版，只有共用輸入框", visible(".activeChat") and visible("#input")
+    check("手機：房間對話才進滿版，只有共用輸入框", visible(".activeChat") and visible("#input")
           and not visible(".wform,#roombar") and js("[...document.querySelectorAll('textarea')].filter(n=>n.offsetWidth).length === 1"))
     tap(".activeChat header > button:last-child")
-    tap("#addRooms")
+    tap("#roomManage"); tap("#addRooms")
     tap(roof_dst)
     check("手機：多選接在一起與批次刪除", has_actions("#roombar", "接在一起", "取消選取", "刪除"))
     touch_at(24, 310)
@@ -6074,7 +6200,7 @@ def _():
     tap("#viewChat")
     check("手機：對話列能點到已接工具", visible(".win [data-win-tool]"))
     tap('.win [data-act="manage"]')
-    check("手機：對話管理也有相同房間設定", has_actions("#roomSettings", "互相 @", "改名", "工具把關", "隱藏", "刪除"))
+    check("手機：對話管理也有相同房間設定", has_actions("#roomSettings", "互相 @", "改房名", "工具把關", "隱藏", "刪除"))
     check("手機：管理收起後工具把關選單仍緊貼原按鈕", tap_dropdown("#roomSettings [data-gate]"))
     check("手機：管理的把關選項未被遮罩擋住", visible(".menu-pop button") and not visible(".mobilePanel"))
     key("Escape"); settle()
@@ -6085,12 +6211,12 @@ def _():
     call("POST", "/api/move", session="m", room_id=dst); sync()
     # 這兩間房佔滿中間，左上角擺虛線房會蓋到「行動版設計」的房名。
     mobile_view = js("[S.view, store.get('view'), $('world').style.transform]")
-    for sid, title, extra in (("r", "常駐", "權限"), ("m", "已進房的維修", "工具把關")):
+    for sid, title, extra in (("r", "常駐", "資料夾"), ("m", "已進房的維修", "白板")):
         role = f'#outside [data-global="{sid}"]'
         desk_id = js(f"S.ov.rooms.find(r => r.desk === '{sid}').room_id")
         tap(role)
         check(f"手機：單點{title}顯示完整選項，不直接開對話", visible("#roombar") and not visible(".win")
-              and has_actions("#roombar", "看對話", extra, "改職位", "改名", "卸任"))
+              and has_actions("#roombar", "房間對話", extra, "私訊", "管理"))
         check(f"手機：{title}浮出專屬管道虛線房", visible("#deskFloat")
               and js(f"""!!document.querySelector('#deskFloat [data-desk-room="{desk_id}"] polygon[stroke-dasharray]')"""))
         check(f"手機：{title}虛線房不蓋住任何房間或房名", js(float_hits) == 0 and js("""(() => {
@@ -6113,10 +6239,10 @@ def _():
     tap('[data-global="m"]')
     check("手機：直接切職位也不擋房", js(float_hits) == 0)
     tap("#roombar button:first-child")
-    check("手機：選「看對話」才打開維修的專屬管道對話", visible(".activeChat") and js("S.ov.rooms.find(r => r.room_id === chatId)?.desk === 'm'"))
+    check("手機：選「房間對話」才打開維修的專屬管道對話", visible(".activeChat") and js("S.ov.rooms.find(r => r.room_id === chatId)?.desk === 'm'"))
     tap(".activeChat header > button:last-child")
     tap('[data-global="m"]')
-    check("手機：切職位並看對話後收起也恢復原視角", js("[S.view, store.get('view'), $('world').style.transform]") == mobile_view)
+    check("手機：切職位並看房間對話後收起也恢復原視角", js("[S.view, store.get('view'), $('world').style.transform]") == mobile_view)
     call("POST", "/api/move", session="m", room_id="")
     call("POST", "/api/move", session="phone-test", room_id="")
     for rid in (src, dst):
@@ -6128,12 +6254,12 @@ def _():
     js(f"document.querySelector('{row}').scrollIntoView({{block:'center'}})")
     tap(row)
     check("手機：隱藏房縮圖、分組與操作", js("!!document.querySelector('.hid-thumb')?.getBoundingClientRect().width")
-          and has_actions(".hid-pop", "照常運作", "暫停中", "看對話", "改名", "工具把關", "暫停", "刪除"))
+          and has_actions(".hid-pop", "照常運作", "暫停中", "房間對話", "改名", "工具把關", "暫停", "刪除"))
     check_hidden_actions(hidden)
     tap("#hiddenRooms")
     for button, content in (("#mobileNotes", mobile_room + " .light"), ("#hiddenRooms", row),
                             ("[data-tidy]", ".tidy-tools input"), ("#mobileTools", "#tooldock .tool-ball"),
-                            ("#mobileSettings", ".mobilePanel [data-bar]"),
+                            ("#mobileSettings", ".mobilePanel [data-reload]"),
                             ("#mobileHelp", "#helpPanel [data-topic]"), ("#newRoom", ".topForm")):
         tap(button)
         opened = visible(content) and visible(button)
@@ -6152,7 +6278,7 @@ def _():
     help_text = js("$('mobileRooms').textContent")
     for words in (("複製整則文字", "表格太寬"), ("取消選取", "先列這間房的人"), ("小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "成員自己的視窗", "背景成員和遠端成員"),
                   ("「手機」或「電腦」", "原話查到", "原本的檔名", "超過三條"), ("傳到手機", "傳到電腦", "這台的鑰匙"),
-                  ("常駐連線", "跳出式（緊急）", "保持喚醒", "@ 別人"), ("等這一輪做完再收", "獨立副本"), ("語言 Language", "成員上下文", "重新載入", "有新版本", "連線中斷", "長按職位鈕拿起時震動"),
+                  ("常駐連線", "跳出式（緊急）", "保持喚醒", "@ 別人"), ("做事中先不打擾", "獨立副本"), ("語言 Language", "成員上下文", "重新載入", "有新版本", "連線中斷", "長按職位鈕拿起時震動"),
                   ("按住 0.6 秒",)):
         check("手機「？」寫到 " + "、".join(words), all(w in help_text for w in words))
     shot("手機說明")
@@ -6168,7 +6294,7 @@ def _():
     js("$('loose').scrollLeft = 0")
     before_tap = js("$('input').value")
     tap("#loose .lchip")
-    check("手機：沒進房也有成員選單，沒有誤按 @ 他", has_actions("#memberMenu", "沒進房", "改名", "移房")
+    check("手機：沒進房也有成員選單，沒有誤按 @ 他", has_actions("#memberMenu", "沒進房", "改名", "更多")
           and js("$('input').value") == before_tap)
     key("Escape"); settle()
     tap("#fit")
@@ -6186,7 +6312,9 @@ def _():
         return b.top >= $('top').getBoundingClientRect().bottom && b.bottom <= $('bar').getBoundingClientRect().top; }).length"""
     before = js(chat_count)
     tap('[data-global="m"]')
-    check("手機：清單點職位也顯示選項和虛線房", visible("#deskFloat") and visible("#roombar") and not visible(".win"))
+    check("手機：清單模式點職位鈕只出按鈕，不出現地圖房間", visible("#roombar") and visible(mobile_room) and not visible(".win")
+          and not js("!!document.querySelector('#deskFloat')"))
+    shot("手機清單點維修")
     tap('[data-global="m"]')
     check("手機：再按職位收起，畫面內房間數一樣", before > 0 and js(chat_count) == before and not visible(".win, #deskFloat, #roombar"))
     tap("#hiddenRooms")
@@ -6287,7 +6415,7 @@ def _():
     check("手機：管理有暫停、換主持、移房和上下線", js("""(() => { const b = document.querySelector('.mobilePanel');
         return b && ['暫停', '換' + OWNER(), '移房', '標下線'].every(t => b.innerText.includes(t)); })()"""))
     for pause in (True, False):
-        tap(".mobilePanel .line button:last-child")
+        tap("#roomPause")
         sync()
         check("手機：暫停切換 " + str(pause), bool(call("GET", f"/api/rooms/{r1}").get("paused")) == pause)
         tap('.win [data-act="manage"]')
@@ -6303,7 +6431,7 @@ def _():
     sync()
     check("手機：點選移房", all(m["session"] != "hid-x" for m in call("GET", f"/api/rooms/{r1}")["members"]))
     tap('.win [data-act="manage"]')
-    tap(".mobilePanel .line button:first-of-type")
+    tap("#changeOwner")
     tap(".dialog .pick div:first-child")
     previous = call("GET", f"/api/rooms/{r1}")["owner"]
     tap(".dialog .row button:last-child")
