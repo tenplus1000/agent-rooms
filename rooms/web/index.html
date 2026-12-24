@@ -534,10 +534,15 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .dmdo > div::before { content: "●"; display: inline-block; width: 1.5em; font-size: .8em; color: var(--ok); }
 .win .dmdo > .run::before { color: var(--warn); }
 .win .dmdo > .bad::before { color: var(--bad); }
-.win .dmdo > .text::before { color: var(--text); }
-.win .dmdo > .think::before { content: "✻"; color: var(--dim); }
+.win .roomRuns { overflow-x: auto; white-space: nowrap; }
+.win .msg.speech, .win .speechPart { color: var(--dim); border-left: 2px solid var(--line); padding-left: 10px; }
+.win .speechPart { margin-bottom: 8px; }
+.win .msg.speech .meta b { color: inherit; }
+.win .msg.speech.live { border-color: var(--accent); }
+.win .speechTag { font-size: 12px; color: var(--dim); }
+.win .live .speechTag { color: var(--accent); }
 .win .dmdo > .note::before { content: none; }
-.win .dmdo > :is(.think, .note) { color: var(--dim); }
+.win .dmdo > .note { color: var(--dim); }
 .win .dmdo b { font-weight: 600; }
 .dmark { pointer-events: none; }
 .gchip :is(.dmtalk, .dmred) { position: absolute; left: -4px; pointer-events: none; }
@@ -1689,7 +1694,7 @@ function mobileHelp() {
       "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「私訊主持」。背景成員和遠端成員不用開視窗。",
       "開著對話框時，地圖上它的左側有小泡泡。它回了你還沒看，是小紅點。",
       "{0}和維修、常駐也會主動私訊你。".replace("{0}", OWNER()),
-      "上面顯示「正在回答…」或「正在做…」時，點一下看它這一輪的每一步（要本機小幫手開著）。",
+      "回答中的話會直接出現在對話裡。點「正在回答…」或「正在做…」看工具操作（要本機小幫手開著）。",
       "它還沒收到時按「立刻送」。房間訊息在那則下面也有這顆。顯示「不能立刻送」的，點開看原因。",
       "你在成員自己的視窗打的話和它的回答，也會出現在對話框。"]],
     ["message", "訊息", [
@@ -2675,9 +2680,10 @@ function dmSync() {
   if (!S.ov) return;
   let bar = null;                              // 手機共用底下那欄：正在看的是私訊才鎖
   for (const [id, w] of Object.entries(S.wins)) {
-    if (!w.dm) continue;
+    if (!w.dm) { roomRuns(id, w); continue; }
+    if (!agentBy(w.dm.session)?.dm?.waiting?.length) showSpeech(id, w.dm, []);
     const s = dmBusy(dmState(w.dm), w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
-    if (!s.doing) doingOpen(id, false);        // 這一輪結束就收起來，只留最後的回答；下一輪從收著開始
+    if (!s.doing) doingOpen(id, w.dm, false);
     const key = JSON.stringify([s, !!w.dm.doing]) + (s.wait ? nowKey([w.dm.session], id) + runKey(w.dm) : "");
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
@@ -2707,31 +2713,114 @@ const DOING = { answering: "正在回答…", busy: "正在做…", open: "看�
   missing: "這台電腦上找不到它的對話紀錄", failed: why => "看不到它在做什麼：" + why,
   more: n => `前面還有 ${n} 步`, partial: "這一輪很長，更早的沒有列出來", state: { run: "還在跑", bad: "出錯" } };
 const DOING_EVERY = 2000, BUSY_EVERY = 3000;
-// 開著的私訊框問本機小幫手「它在跑嗎」；只問眼前看得到的，問不到（小幫手沒開、舊版）就當成沒在跑
-async function busyLoad(id) {
-  const d = S.wins[id]?.dm; if (!d || document.hidden || (mobileLayout() && id !== chatId)) return;
+// 發言是畫面上的暫存段落，沒有 seq，不設已讀、回覆或叫醒。正式紀錄到齊即替換。
+function speechEl(id, sid, name, text, at, live) {
+  return el("div", { class: "msg speech" + (live ? " live" : "") },
+    el("div", { class: "meta" }, nameEl("b", sid, name), document.createTextNode("　"),
+      el("span", { class: "speechTag", text: live ? "進行中" : "過程紀錄" }), copyBtn(text)),
+    msgBody(text, id, at));
+}
+function showSpeech(id, d, parts) {
+  const w = S.wins[id], log = w.log, a = agentBy(d.session), wait = a?.dm?.waiting || [];
+  // 總覽有時比 history 先回來。等叫醒的那則進了對話才插入回答，避免發言排到提問前面。
+  const trigger = d.turn?.seq || wait[0]?.seq;
+  d.pendingSpeech = parts.length && trigger > w.last ? parts : null;
+  if (d.pendingSpeech) return;
+  const cut = Math.min(...wait.map(q => q.asked ?? 0));
+  const visible = parts.filter(p => w.dm ? wait.length && (p.at == null || p.at >= cut)
+    : (p.at == null ? !wait.length : p.at >= d.turn.asked && p.at < cut));
+  const old = d.speech ||= [];
+  let n = 0;
+  while (n < old.length && old[n].part === visible[n]?.text) n++;
+  if (n === old.length && n === visible.length) return;
+  const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  for (const row of old.splice(n)) row.node.remove();
+  for (const p of visible.slice(n)) {
+    const node = speechEl(id, d.session, a?.name || nameOf(d.session), p.text, p.at ? new Date(p.at * 1000).toISOString() : null, true);
+    old.push({ part: p.text, node });
+    log.append(node);
+  }
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+// 同房可以有幾個人同時回答，共用一個折疊工具框，只讀眼前這間房實際叫醒的成員。
+function roomRuns(id, w) {
+  const turns = w.turns ||= new Map(), strip = w.el.querySelector(".roomRuns");
+  for (const [sid, d] of turns) {
+    const turn = agentBy(sid)?.room_turn;
+    if (turn?.room_id === id && turn.at === d.turn.at) continue;
+    doingOpen(id, d, false);
+    showSpeech(id, d, []);
+    turns.delete(sid);
+  }
+  for (const a of agents()) if (a.room_turn?.room_id === id && !turns.has(a.session)) {
+    const d = { session: a.session, turn: a.room_turn };
+    turns.set(a.session, d);
+    busyLoad(id, d);
+  }
+  const active = [...turns.values()].filter(d => d.busy);
+  const key = JSON.stringify(active.map(d => [d.session, !!d.doing, nameOf(d.session)]));
+  if (strip.dataset.key !== key) {
+    strip.dataset.key = key;
+    strip.replaceChildren(...active.map(d => doingBtn(id, d, nameOf(d.session) + " " + DOING.answering)));
+  }
+}
+async function savedSpeech(id, w) {
+  for (const d of w.dm ? [w.dm] : w.turns?.values() || [])
+    if (d.pendingSpeech) showSpeech(id, d, d.pendingSpeech);
+  const count = roomOf(id)?.progress;
+  if (w.dm || !count || w.loadingSpeech || (w.saved === count && w.savedFirst === w.first)) return;
+  const first = w.first;
+  w.loadingSpeech = true;
+  try {
+    const rows = await api("GET", `/api/rooms/${id}/progress`, { first, since: first === w.savedFirst ? w.saved : 0 });
+    if (S.wins[id] !== w) return;
+    const log = w.log, follow = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+    for (const row of rows) {
+      if (log.querySelector(`[data-progress="${row.id}"]`)) continue;
+      const anchor = log.querySelector(`[data-seq="${row.after}"]`);
+      if (!anchor) return;        // 正式發言分頁還沒讀到，下次補
+      const group = el("div", { "data-progress": row.id }, ...row.lines.map(t => speechEl(id, row.from, row.from_name, t, row.at, false)));
+      let prev = anchor;
+      while (prev.nextElementSibling?.dataset.progress) prev = prev.nextElementSibling;
+      prev.after(group);
+    }
+    w.saved = count; w.savedFirst = first;
+    if (follow) log.scrollTop = log.scrollHeight;
+  } catch { /* 下次讀紀錄時重試 */ }
+  finally { w.loadingSpeech = false; }
+}
+const isRun = (id, d) => S.wins[id]?.dm === d || S.wins[id]?.turns?.get(d.session) === d;
+async function busyLoad(id, d = S.wins[id]?.dm) {
+  if (!d || document.hidden || (mobileLayout() && id !== chatId)) return;
   const n = d.busyAsk = (d.busyAsk || 0) + 1;
-  let on = false, now = null;
+  let on = false, now = null, speech;
   try {
     const got = S.local ? await local("GET", "/local/busy", { session: d.session }) : {};
     on = got.running === true;
+    speech = got.speech;
     if (on && got.now) now = { ...got.now, from: Date.now() - got.now.ran * 1000 };      // 用這台的時鐘接著數
   } catch {}
-  if (S.wins[id]?.dm !== d || n < (d.busyGot || 0)) return;      // 晚到的舊回應不算
+  if (!isRun(id, d) || n < (d.busyGot || 0)) return;      // 晚到的舊回應不算
   d.busyGot = n;
+  if (on && speech) showSpeech(id, d, speech);
+  if (!on && d.turn) doingOpen(id, d, false);
   if (now && d.now?.since === now.since && d.now.text === now.text) now.from = d.now.from;
   const was = runKey(d);
   Object.assign(d, { busy: on, now });
   if (runKey(d) === was) return;
   dmSync();
 }
-setInterval(() => { for (const id of Object.keys(S.wins)) if (S.wins[id].dm) busyLoad(id); }, BUSY_EVERY);
+setInterval(() => {
+  for (const [id, w] of Object.entries(S.wins))
+    for (const d of w.dm ? [w.dm] : w.turns?.values() || []) busyLoad(id, d);
+}, BUSY_EVERY);
 function doingBtn(id, d, label) {
   return el("button", { class: "dotoggle", "data-act": "doing", "aria-expanded": String(!!d.doing), title: d.doing ? DOING.close : DOING.open,
-    text: (d.doing ? "▾ " : "▸ ") + label, on: { click: () => { doingOpen(id, !d.doing); dmSync(); } } });
+    text: (d.doing ? "▾ " : "▸ ") + label, on: { click: () => { doingOpen(id, d, !d.doing); dmSync(); } } });
 }
-function doingOpen(id, on) {
-  const w = S.wins[id], d = w?.dm;
+function doingOpen(id, d, on) {
+  const w = S.wins[id];
+  if (on && w.turns) for (const other of w.turns.values()) if (other !== d) doingOpen(id, other, false);
   if (!d || !!d.doing === on) return;
   const box = w.el.querySelector(".dmdo");
   clearTimeout(d.doingTimer);
@@ -2766,15 +2855,18 @@ function doingRows(box, rows) {
   nodes.forEach((n, i) => { if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null); });
 }
 async function doingLoad(id, d) {
-  if (S.wins[id]?.dm !== d || !d.doing) return;
+  if (!isRun(id, d) || !d.doing) return;
+  const request = d.request = (d.request || 0) + 1;
   let rows;
   if (!document.hidden) {
     try {
       const got = await local("GET", "/local/doing", { session: d.session, ...(d.doingRev ? { have: d.doingRev } : {}) });
+      if (request !== d.request) return;
       if (!got.same) {
+        const tools = got.steps.filter(step => step.kind === "tool");
         const notes = got.partial ? [DOING.partial] : got.skipped ? [DOING.more(got.skipped)] : [];
-        rows = [...notes.map(text => ({ kind: "note", text })), ...got.steps];
-        if (!got.steps.length) rows = [{ kind: "note", text: got.found ? DOING.empty : DOING.missing }];
+        rows = [...notes.map(text => ({ kind: "note", text })), ...tools];
+        if (!tools.length) rows = [{ kind: "note", text: got.found ? DOING.empty : DOING.missing }];
         d.doingRev = got.rev || "";
       }
     } catch (e) {
@@ -2782,7 +2874,7 @@ async function doingLoad(id, d) {
       rows = [{ kind: "note", text: !S.local ? DOING.helper : e.message === "not found" ? DOING.old : DOING.failed(e.message) }];
     }
   }
-  const box = S.wins[id]?.dm === d && d.doing && S.wins[id].el.querySelector(".dmdo");
+  const box = isRun(id, d) && request === d.request && d.doing && S.wins[id].el.querySelector(".dmdo");
   if (!box) return;                            // 等回應的時候關掉或收起來了
   const key = JSON.stringify(rows);
   if (rows && key !== d.doingKey) {
@@ -3124,7 +3216,8 @@ async function openWin(roomId) {
       r.dm ? null : el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
       r.dm ? null : el("button", { class: "mobile", "data-act": "manage", text: "管理", on: { click: () => mobileManage(roomId) } }),
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
-    notes, log, r.dm ? el("div", { class: "dmdo", tabindex: "0", hidden: "" }) : null, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
+    notes, log, el("div", { class: "dmdo", tabindex: "0", hidden: "" }),
+    el("div", { class: r.dm ? "dmbar" : "dmbar roomRuns", role: "status" }), winForm(roomId));
   document.body.append(win);
   bindReplySwipe(log, roomId);
   dragWin(win, roomId);
@@ -3155,6 +3248,7 @@ async function openWin(roomId) {
     log.scrollTop = log.scrollHeight;
   }
   nowSync();
+  await savedSpeech(roomId, w);
   render();
 }
 function olderBar(roomId) {
@@ -3205,6 +3299,7 @@ async function loadOlder(roomId, all, target = 0) {
     w.first = first;
     w.log.prepend(frag);
     olderBar(roomId);
+    await savedSpeech(roomId, w);
     const restore = () => { w.log.scrollTop = top + w.log.scrollHeight - h; };
     if (all) return restore;
     restore();
@@ -3258,7 +3353,7 @@ async function refreshWin(roomId) {
   if (w !== S.wins[roomId]) return;
   const rows = await api("GET", `/api/rooms/${roomId}/history`, { since: w.last, limit: 200 }).catch(() => []);
   if (w !== S.wins[roomId]) return;
-  if (!rows.length) return queueSync(roomId);
+  if (!rows.length) { await savedSpeech(roomId, w); return queueSync(roomId); }
   const atBottom = w.log.scrollTop + w.log.clientHeight >= w.log.scrollHeight - 30;
   if (!w.last) { w.first = rows[0].seq; olderBar(roomId); }   // 第一頁失敗或起初空房，補到的最新一頁前面還可能有紀錄
   for (const e of rows) {
@@ -3268,6 +3363,7 @@ async function refreshWin(roomId) {
     w.log.append(m);
     if (w.find && w.find.q && markMsg(m, w.find.q)) { w.find.hits.push(m); w.find.count(); }   // 搜尋開著時新進的也標
   }
+  await savedSpeech(roomId, w);
   markRead(roomId, w.last);
   dmPresence();
   if (atBottom || rows.length === w.log.children.length) w.log.scrollTop = w.log.scrollHeight;
@@ -3834,12 +3930,31 @@ function bindReplySwipe(log, roomId) {
   }, { passive: false });
 }
 const SENT_FROM = { phone: "手機", desktop: "電腦", window: "電腦視窗" };
+function postBody(e) {
+  if (!e.progress?.length) return msgBody(e.text, e.room_id, e.at);
+  const body = el("div", { class: "body md", "data-raw": e.text });
+  const chars = Array.from(e.text);      // 核心按 Unicode 字元計長，表情符號也算一個
+  let pos = 0;
+  for (const length of e.progress) {
+    const block = el("div", { class: "speechPart" }, el("div", { class: "speechTag", text: "過程紀錄" }));
+    const part = el("div");
+    mdRender(part, chars.slice(pos, pos + length).join(""));
+    block.append(part); body.append(block);
+    pos += length + 2;
+  }
+  if (pos < chars.length) {
+    const final = el("div", { class: "answer" });
+    mdRender(final, chars.slice(pos).join(""));
+    body.append(final);
+  }
+  return messageRefs(body, e.room_id, e.at);
+}
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
     const woke = e.dm ? [] : e.wake || [];      // 私訊只有一個對象，不用寫叫醒誰
-    const content = [replyQuote(e), msgBody(e.text, e.room_id, e.at), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
+    const content = [replyQuote(e), postBody(e), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
     const msg = el("div", { class: "msg" + (mine ? " mine" : ""), "data-seq": e.seq },
       el("div", { class: "meta" }, nameEl("b", e.from, e.from_name), document.createTextNode(`　${at}　#${e.seq}`),
         e.sent_from ? el("span", { class: "sentFrom", text: `　${SENT_FROM[e.sent_from] || "電腦"}` }) : null,
@@ -6882,7 +6997,7 @@ const TOUR_TOPICS = [
     { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左側才有）", title: "泡泡和紅點",
       text: "<p>開著跟它的對話框時，它的點左側有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
     { title: "看它這一輪在做什麼",
-      text: "它在跑的時候，對話框上面顯示「正在回答…」或「正在做…」。點一下看這一輪的每一步，再點一次收起來。一步太長就左右滑，或點那一步看全文。訊息還沒進去時，會寫它正在跑哪個指令、跑了多久。要本機小幫手開著；遠端成員只看得到送到哪一步。" },
+      text: "它說的話會直接出現在對話裡，回答後保留為過程紀錄。點「正在回答…」或「正在做…」看工具操作，再點一次收起來。一步太長就左右滑，或點那一步看全文。訊息還沒進去時，會寫它正在跑哪個指令、跑了多久。要本機小幫手開著；遠端成員只看得到送到哪一步。" },
     { title: "立刻送",
       text: "<p>成員正在跑指令時，訊息要等那個指令跑完才進得去。不想等就按「立刻送」：私訊在對話框上面，房間訊息在那則下面的「還沒收到」旁邊。</p><p>用房間開的視窗都能立刻送；沒經房間開的（自己在終端機開的）才送不了，會顯示「不能立刻送」，點開看原因。</p>" },
     { title: "視窗裡講的也在這裡",

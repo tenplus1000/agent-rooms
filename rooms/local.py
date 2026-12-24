@@ -563,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(window_state(parse_qs(url.query).get("session", [""])[0]))
             if url.path == "/local/doing":
                 from rooms import doing
-                return self._send(doing.doing(q.get("session", ""), q.get("have", "")))
+                return self._send(doing.tools(q.get("session", ""), q.get("have", "")))
             if url.path == "/local/busy":
                 from rooms import doing
                 return self._send(doing.busy(q.get("session", "")))

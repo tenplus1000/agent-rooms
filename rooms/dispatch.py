@@ -856,22 +856,26 @@ def codex_turn_ends(thread_id):
 
 
 def codex_dm_answers(agents):
-    """有使用者私訊在等回答的 Codex：那一輪結束了就把那一輪寫的文字交給核心貼進對話頻道。
+    """私訊或房間叫醒的 Codex：那一輪結束了就把寫的文字交給核心，私訊貼進對話頻道、房間只存過程。
     在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。"""
     for a in agents:
-        waiting = (a.get("dm") or {}).get("waiting")
-        if a.get("kind") != "codex" or not waiting:
+        waiting = (a.get("dm") or {}).get("waiting") or []
+        room = a.get("room_turn")
+        if a.get("kind") != "codex" or not (waiting or room):
             continue
         for end in codex_turn_ends(a["session"]):
             seqs = [w["seq"] for w in waiting if (w["turn"] == end["turn"] if w.get("turn") else end["at"] >= w["at"])]
-            if not seqs:
+            if room and (room["turn"] == end["turn"] if room.get("turn") else end["at"] >= room["at"]):
+                room = None
+            elif not seqs:
                 continue
             waiting = [w for w in waiting if w["seq"] not in seqs]
             parts = turntext.codex_rollout(codex_rollout(a["session"]) or "", end["turn"])
             call("POST", "/api/dm/answer", session=a["session"], text=end["text"], turn=end["turn"], seqs=seqs,
                  parts=turntext.with_last(parts, end["text"], end["at"]) if parts else None,
                  why=tr("這一輪被中斷了，沒有做完。") if end["aborted"] else "")
-            log(a["session"], tr("私訊的回答貼進對話頻道"), seqs)
+            if seqs:
+                log(a["session"], tr("私訊的回答貼進對話頻道"), seqs)
 
 
 def spawn_claude(cwd, account, model=None, effort=None, mode=None):

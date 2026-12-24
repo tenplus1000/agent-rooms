@@ -1,4 +1,5 @@
 {
+"過程紀錄": "Progress",
 "公告": "Announcements",
 "寫給各房主持和全域角色的公告": "Write an announcement for room leads and global roles",
 "新增公告": "Add announcement",
@@ -1093,7 +1094,7 @@
 "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「私訊主持」。背景成員和遠端成員不用開視窗。": "You can also tap a name on a message; for the maintainer and the resident, tap the role button, then \"Message the lead\". Background and remote members need no window.",
 "開著對話框時，地圖上它的左側有小泡泡。它回了你還沒看，是小紅點。": "While a chat is open, the member has a small bubble on its left on the map. A small red dot means it answered and you haven't looked.",
 "{0}和維修、常駐也會主動私訊你。": "The {0}, the maintainer and the resident may also message you first.",
-"上面顯示「正在回答…」或「正在做…」時，點一下看它這一輪的每一步（要本機小幫手開著）。": "While \"Replying…\" or \"Working…\" shows above, tap it to see each step of this turn (the local helper must be running).",
+"回答中的話會直接出現在對話裡。點「正在回答…」或「正在做…」看工具操作（要本機小幫手開著）。": "Messages appear in the chat as the agent works. Tap \"Replying…\" or \"Working…\" to see tool actions (requires the local helper).",
 "它還沒收到時按「立刻送」。房間訊息在那則下面也有這顆。顯示「不能立刻送」的，點開看原因。": "If it hasn't received your message, tap \"Send now\". Room messages have the same button underneath. If it says \"Can't send now\", tap to see why.",
 "你在成員自己的視窗打的話和它的回答，也會出現在對話框。": "What you type in the member's own window, and its answer, show up in the chat too.",
 "訊息": "Messages",
@@ -1129,7 +1130,7 @@
 "<p>按「私訊」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「私訊主持」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>": "<p>\"Private chat\" opens a dialog only you and the member can see. You can also click a name in a message header; for the maintainer and the resident, click the role button, then \"Message the lead\"; offline members have the button in the \"offline N\" list.</p><p>If its window isn't open, it is opened for you. Background and remote members need no window, and their answers come back into the chat. For a member nothing can reach, the button says why.</p>",
 "（開著某個成員的對話框，或它回了你還沒看時，它的點左側才有）": "(shown to the left of a member's dot while its chat is open, or when it answered and you haven't looked)",
 "泡泡和紅點": "Bubble and red dot",
-"它在跑的時候，對話框上面顯示「正在回答…」或「正在做…」。點一下看這一輪的每一步，再點一次收起來。一步太長就左右滑，或點那一步看全文。訊息還沒進去時，會寫它正在跑哪個指令、跑了多久。要本機小幫手開著；遠端成員只看得到送到哪一步。": "While it's running, the chat shows \"Replying…\" or \"Working…\" at the top. Click to see each step of this turn, click again to close. The local helper must be running; for remote members you only see how far your message got. Swipe a long step sideways, or tap it to read all of it. While your message has not got through yet, it says which command is running and for how long.",
+"它說的話會直接出現在對話裡，回答後保留為過程紀錄。點「正在回答…」或「正在做…」看工具操作，再點一次收起來。一步太長就左右滑，或點那一步看全文。訊息還沒進去時，會寫它正在跑哪個指令、跑了多久。要本機小幫手開著；遠端成員只看得到送到哪一步。": "Messages appear in the chat as the agent works and stay with the answer. Click \"Replying…\" or \"Working…\" to see tool actions, then click again to close. The local helper must be running; for remote members you only see how far your message got. Swipe a long step sideways, or tap it to read all of it. While your message has not got through yet, it says which command is running and for how long.",
 "<p>開著跟它的對話框時，它的點左側有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>": "<p>While a chat is open, the member's dot has a small bubble on its left. A small red dot means it answered and you haven't looked; it clears once you have. For the maintainer and the resident the mark is on the role button.</p><p>Leads, the maintainer and the resident may also message you first, with the same red dot; if notifications are on, your device is notified.</p>",
 "<p>成員正在跑指令時，訊息要等那個指令跑完才進得去。不想等就按「立刻送」：私訊在對話框上面，房間訊息在那則下面的「還沒收到」旁邊。</p><p>用房間開的視窗都能立刻送；沒經房間開的（自己在終端機開的）才送不了，會顯示「不能立刻送」，點開看原因。</p>": "<p>While a member is running a command, your message has to wait for it to finish. To skip the wait, click \"Send now\": above the chat for private messages, next to \"Not received yet\" under a room message.</p><p>Windows opened by the room can all take it. Only ones not opened by the room (started in your own terminal) can't; the button reads \"Can't send now\", click it to see why.</p>",
 "視窗裡講的也在這裡": "What's said in its window is here too",

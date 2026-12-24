@@ -172,6 +172,8 @@ def _public_helper(path, data):
         return _fields(data, "background pending")
     if path == "/local/busy":
         out = _fields(data, "running")
+        if "speech" in data:
+            out["speech"] = [_fields(part, "at text") for part in data["speech"]]
         if data.get("now"):
             out["now"] = _fields(data["now"], "name text since ran usual")
         return out

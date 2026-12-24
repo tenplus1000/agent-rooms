@@ -2831,6 +2831,70 @@ def check_rich_input():
     js("$('toast').style.display = 'none'; Object.keys(S.wins).forEach(closeWin)"); settle()
 
 
+def check_speech(mobile):
+    """三個入口都用真實的送達、收尾與紀錄。只模擬這台沒有的成員 transcript。"""
+    width = 412 if mobile else 1400
+    for label, who in (("私訊", "a2"), ("房間", "a3"), ("常駐頁", "r")):
+        prefix = f"即時發言-{width}-{label}"
+        room = label == "房間"
+        call("POST", "/api/windows", sessions=[who], windows=[who])
+        rid = r1 if room else call("POST", "/api/dm", session=who)["room_id"]
+        sync()
+        js("""S.local = {open:true, window_accounts:{}};
+          window.__speech = [{text:"我先確認失敗的測試。"}]; window.__steps=[];
+          local = async (method, path) => {
+            if (path === "/local/chat") return {state:"open"};
+            if (path === "/local/busy") return {running:!!__speech, speech:__speech};
+            if (path === "/local/doing") return {found:true,running:true,steps:__steps};
+            return {};
+          }""")
+        if who == "r":
+            js("showAppPage()")
+            until(f"!!S.wins['{rid}']?.fromPage")
+        else:
+            js(f"openWin('{rid}')")
+        win = f".win[data-win={rid}]"
+        log = f"document.querySelector('{win} .log')"
+        tools = f"document.querySelector('{win} .dmdo')"
+        event = call("POST", f"/api/rooms/{rid}/post", text=("@工人B " if room else "") + "幫我確認這次修改。")
+        call("POST", "/api/ack", session=who, room_id=rid, seq=event["seq"])
+        sync()
+        until(f"{log}?.querySelector('.live')?.textContent.includes('我先確認')", 7)
+        check(prefix + "：第一段在提問後、工具預設收合", js(f"""{log}.querySelector('.live')?.textContent.includes('進行中') &&
+          {log}.textContent.includes('幫我確認這次') && {log}.textContent.indexOf('幫我確認這次') < {log}.textContent.indexOf('我先確認') &&
+          {tools}.hidden"""))
+        js("""__steps.push({kind:"tool",name:"Bash",text:"python3 tests/run.py",state:"run"},
+          {kind:"text",text:"我先確認失敗的測試。"}, {kind:"think",text:"不可顯示"})""")
+        tap(win+" .dotoggle") if mobile else click(*center(win+" .dotoggle"))
+        until(f"{tools}.textContent.includes('Bash')")
+        js("""__speech.push({text:"已找到原因，正在複查。"})""")
+        until(f"{log}.querySelectorAll('.live').length === 2", 7)
+        check(prefix + "：展開只有工具、兩段都看得到", js(f"""!{tools}.hidden && {tools}.textContent === 'Bash python3 tests/run.py' &&
+          !{log}.textContent.includes('Bash') && {log}.querySelectorAll('.live').length === 2 && !{log}.textContent.includes('不可顯示')"""))
+        shot(prefix+"-回答中")
+        final = "檢查完成，測試已通過。"
+        parts = js("__speech")
+        js("window.__speech = null")
+        if room:
+            call("POST", f"/api/rooms/{rid}/post", text=final, **{"as":who})
+        call("POST", "/api/dm/answer", session=who, text=final, parts=parts+[{"text":final}])
+        sync()
+        once = f"""(() => {{const l={log}, t=l?.textContent || '';
+          return !!l && !l.querySelector('.live') && {tools}.hidden && !t.includes('進行中') &&
+          ['我先確認','已找到原因','檢查完成'].every(x=>t.split(x).length===2) &&
+          t.indexOf('我先確認') < t.indexOf('已找到原因') && t.indexOf('已找到原因') < t.indexOf('檢查完成') &&
+          t.split('過程紀錄').length === 3; }})()"""
+        until(once, 6)
+        check(prefix + "：收尾後都只出現一次", js(once))
+        ws.cdp("Page.reload"); wait_load()
+        js(f"openWin('{rid}')")
+        until(once)
+        check(prefix + "：重整後兩段與正式回答都還在", js(once))
+        shot(prefix+"-重整")
+        js(f"closeWin('{rid}')")
+        call("POST", "/api/windows", sessions=[], windows=[])
+
+
 def check_doing(mobile):
     """「正在回答…」點開看它這一輪在做什麼：預設收著、一步一行、有高度上限、跟著最新的捲、收得回去、這一輪結束自動收。"""
     device = "手機" if mobile else "電腦"
@@ -2844,6 +2908,7 @@ def check_doing(mobile):
         const long = 'cd /home/user/project && ' + 'python3 -m pytest -q tests/test_something.py && '.repeat(8);
         window.__doing = { found: true, running: true, skipped: 0, partial: false, steps: [
           { kind: 'think', name: '', text: '先看失敗的測試在哪', state: 'done' }, { kind: 'text', name: '', text: '我先跑一次測試。', state: 'done' },
+          { kind: 'tool', name: 'Read', text: 'tests.py', state: 'done' }, { kind: 'tool', name: 'Grep', text: 'test_', state: 'done' },
           { kind: 'tool', name: 'Bash', text: long.slice(0, 200) + '…', full: long + '\\n第二行到底', since: 1, state: 'done' }, { kind: 'tool', name: 'Read', text: '/home/user/<b>x</b>.py', state: 'bad' },
           { kind: 'tool', name: 'Edit', text: 'rooms/core.py', state: 'run' }] };
         local = async (method, path, data) => { if (window.__helperOff) throw new Error('Failed to fetch');      // 沒開：每條路徑都連不上，30 秒一次的重問也一樣
@@ -2860,7 +2925,8 @@ def check_doing(mobile):
     ask("幫我修測試")
     check(f"{device}：預設收著，沒點開不去讀紀錄", js(f"document.querySelector('{toggle}').textContent") == "▸ 正在回答…" and not shown() and js("__asked") == 0)
     press(toggle); until(f"document.querySelectorAll('{box} > div').length === 5")
-    check(f"{device}：點開看到它這一輪的步驟", all(t in text() for t in ("先看失敗的測試在哪", "我先跑一次測試。", "Bash cd /home/user/project", "Edit rooms/core.py"))
+    check(f"{device}：點開看到它這一輪的步驟", all(t in text() for t in ("Read tests.py", "Grep test_", "Bash cd /home/user/project", "Edit rooms/core.py"))
+          and "先看失敗" not in text() and "我先跑" not in text()
           and js(f"document.querySelector('{toggle}').getAttribute('aria-expanded')") == "true")
     check(f"{device}：一步一行，長的截斷、不撐寬", js(f"""(() => {{ const b = document.querySelector('{box}'), h = [...b.children].map(n => n.offsetHeight);
         return new Set(h).size === 1 && h[0] < 36 && b.scrollWidth <= b.clientWidth && b.children[2].scrollWidth > b.children[2].clientWidth; }})()"""))
@@ -2880,7 +2946,7 @@ def check_doing(mobile):
     check(f"{device}：長指令左右滑看得到最後面的字，別行不跟著動", tail() == ["第二行到底", True] and js(f"document.querySelector('{box}').scrollLeft + document.querySelector('{box} > div').scrollLeft") == 0)
     shot(f"在做什麼-{device}-滑到底")
     slid = js(f"document.querySelector('{long_row}').scrollLeft")
-    js("__doing = { ...__doing, steps: [...__doing.steps, { kind: 'text', name: '', text: '滑到一半進來的新步驟', state: 'done' }] }")
+    js("__doing = { ...__doing, steps: [...__doing.steps, { kind: 'tool', name: 'Read', text: '滑到一半進來的新步驟', state: 'done' }] }")
     until(f"document.querySelector('{box}').textContent.includes('滑到一半進來的新步驟')", 6)
     check(f"{device}：新的一步進來，滑到一半的那行留在原地", slid > 0 and js(f"document.querySelector('{long_row}').scrollLeft") == slid)
     js("__doing.steps.pop()"); until(f"document.querySelectorAll('{box} > div').length === 5", 6)
@@ -2892,7 +2958,7 @@ def check_doing(mobile):
     js(f"(() => {{ const b = document.querySelector('{box}'), n = document.querySelector('{long_row}'); b.scrollTop += n.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom + 8; }})()"); settle()
     check(f"{device}：展開後上下捲看得到最後面的字", tail() == ["第二行到底", True])
     shot(f"在做什麼-{device}-展開")
-    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 4 ? { ...s, state: 'done' } : s) }"); until(f"!document.querySelector('{box} .run')", 6)
+    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 6 ? { ...s, state: 'done' } : s) }"); until(f"!document.querySelector('{box} .run')", 6)
     if mobile:
         js(f"(() => {{ const t = document.querySelector('{long_row}').lastChild, r = document.createRange(); r.setStart(t, 5); r.setEnd(t, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }})()"); settle()
         css = lambda sel: js(f"getComputedStyle(document.querySelector('{sel}')).userSelect")
@@ -2904,7 +2970,7 @@ def check_doing(mobile):
     press(f"{box} > div:nth-child(1)"); press(f"{box} > div:nth-child(1)")
     js(f"document.querySelector('{long_row}').click()")
     check(f"{device}：再點收回一行", js(f"new Set([...document.querySelectorAll('{box} > div')].map(n => n.offsetHeight)).size") == 1 and js(f"document.querySelector('{box}').offsetHeight") == high)
-    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 4 ? { ...s, state: 'run' } : s) }"); until(f"!!document.querySelector('{box} .run')", 6)
+    js("__doing = { ...__doing, steps: __doing.steps.map((s, i) => i === 6 ? { ...s, state: 'run' } : s) }"); until(f"!!document.querySelector('{box} .run')", 6)
     check(f"{device}：內容只當文字，跑到一半和出錯看得出來", "<b>x</b>" in text() and js(f"!!document.querySelector('{box} .run') && !!document.querySelector('{box} .bad')"))
     shot(f"在做什麼-{device}-點開")
     js("""__doing = { ...__doing, skipped: 7, steps: Array.from({ length: 60 }, (_, i) => ({ kind: 'tool', name: 'Bash', text: '第 ' + i + ' 步', state: 'done' })) }""")
@@ -3909,6 +3975,18 @@ def _():
 def _():
     device(True)
     check_app_pages()
+
+
+@section("即時發言（電腦）", 12, slow=True)
+def _():
+    device(False)
+    check_speech(False)
+
+
+@section("即時發言（手機）", 12, slow=True)
+def _():
+    device(True)
+    check_speech(True)
 
 
 @section("在做什麼（電腦）", 18, slow=True)

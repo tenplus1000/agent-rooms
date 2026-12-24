@@ -683,13 +683,13 @@ def sort_typed(turns, prompt, waiting, ended):
 def turn_parts(payload, session, last, ended):
     """(這一輪寫給使用者看的每一段文字, 他打在視窗裡的哪幾則屬於這一輪, 之前被中斷的那幾輪)，從對話紀錄讀。
     last 是 hook 給的最後一段，紀錄檔一直沒寫進去就補在後面。
-    沒有私訊頻道的對話不讀，也不等。讀不到就回空的，核心照舊貼 last。"""
+    沒有私訊頻道也沒有房間在等的對話不讀，也不等。讀不到就回空的，核心照舊貼 last。"""
     path = payload.get("transcript_path") or ""
     if not os.path.isfile(path):
         return [], None, []
     overview = _quick("GET", "/api/overview", {})     # 問不到（核心重啟中）就當作有
     dm = next((a["dm"] for a in (overview or {}).get("agents", []) if a["session"] == session and a.get("dm")), None)
-    if overview and not dm:
+    if overview and not dm and not any(a.get("room_turn") for a in overview.get("agents", []) if a["session"] == session):
         return [], None, []
     try:
         from rooms import turntext

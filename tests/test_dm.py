@@ -326,6 +326,7 @@ class AnswerTest(DmBase):
             self.core.dm_answer("s-cx", texts[-1], parts=[{"at": None, "text": t} for t in texts])
         said = [t for _, t in self.said(room)[1:]]
         self.assertEqual(said, ["\n\n".join(texts[:2]), "\n\n".join(texts[2:4]), texts[4]])
+        self.assertEqual([e.get("progress") for e in self.core.events[room][-3:]], [[3000, 3000], [3000, 3000], None])
         self.assertEqual(len(self.pushed), 1)
 
     def test_empty_answer_leaves_a_note(self):
@@ -439,6 +440,25 @@ class ClaudeWindowTest(DmBase):
             os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
             with self.assertRaises(KeyboardInterrupt):
                 cli.hook()
+
+    def test_room_progress_without_dm_is_user_only_and_survives_restart(self):
+        self.core.post("s-cx", self.room, "@主持 房間的事")
+        self.run_hook("s-claude", "PostToolUse")
+        self.assertEqual(self.view("s-claude")["room_turn"]["room_id"], self.room)
+        path = transcript(self, begin("p1"), says("第一段"), uses("檢查"), result("p1", "輸出"), says("第二段"), says("完成"))
+        reply = self.core.post("s-claude", self.room, "完成")
+        before = self.core.history("s-cx", self.room)
+        self.stop("s-claude", "完成", transcript=path)
+        self.stop("s-claude", "完成", transcript=path)
+        again = core_module.Core(self._tmp.name)
+        self.assertEqual(again.history("s-cx", self.room), before)
+        self.assertNotIn("room_turn", self.view("s-claude"))
+        self.assertIsNone(self.view("s-claude")["dm"])
+        with self.assertRaises(RoomError):
+            again.room_progress("s-cx", self.room)
+        rows = again.room_progress(USER, self.room)
+        self.assertEqual([(r["after"], r["lines"]) for r in rows], [(reply["seq"] - 1, ["第一段", "第二段"])])
+        self.assertFalse(again.room_progress(USER, self.room, since=1))
 
     def test_mid_turn_then_answer_comes_back(self):
         room = self.dm("s-claude")
@@ -690,6 +710,19 @@ class CodexTest(DmBase):
                 mock.patch.object(dispatch, "DESKTOP_SESSIONS", "/nonexistent"):
             dispatch.codex_dm_answers(self.core.overview()["agents"])
 
+    def test_room_progress_matches_codex_turn(self):
+        self.core.post("s-claude", self.room, "@工人 房間的事")
+        self.deliver()
+        self.assertEqual(self.view("s-cx")["room_turn"]["turn"], "t-new")
+        now = time.time() + 1
+        self.rollout((now, {"type": "task_complete", "turn_id": "t-other", "last_agent_message": "別輪"}))
+        self.assertTrue(self.view("s-cx").get("room_turn"))
+        self.rollout((now, {"type": "task_started", "turn_id": "t-new"}),
+                     (now, {"type": "item_completed", "item": {"type": "AgentMessage", "content": [{"text": "第一段"}]}}),
+                     (now, {"type": "task_complete", "turn_id": "t-new", "last_agent_message": "完成"}))
+        self.assertEqual([r["lines"] for r in self.core.room_progress(USER, self.room)], [["第一段"]])
+        self.assertNotIn("第一段", str(self.core.history("s-claude", self.room)))
+
     def test_private_message_goes_alone_without_room_rules(self):
         self.core.post("s-claude", self.room, "@工人 房間的事")
         self.core.post(USER, self.dm("s-cx"), "你好")
@@ -835,18 +868,20 @@ class BackgroundClaudeTest(DmBase):
 
     def test_room_relay_still_uses_only_the_last_output(self):
         self.core.post("s-cx", self.room, "@主持 房間的事")
-        self.finish(self.next(), "做完再說。", self.ROWS)
+        self.finish(self.next(), "做完再說。", [dict(r, timestamp=stamp()) for r in self.ROWS])
         relayed = self.core.events[self.room][-1]["text"]
         self.assertIn("做完再說。", relayed)
         self.assertNotIn("派出去了", relayed)
+        self.assertEqual([r["lines"] for r in self.core.room_progress(USER, self.room)], [["先回答你：可以。", "派出去了。"]])
 
     def test_private_message_during_a_room_turn_is_not_leaked_into_the_room(self):
         room = self.dm("s-claude")
         self.core.post("s-cx", self.room, "@主持 房間的事")
         batch = self.next()
         self.core.ack("s-claude", room, self.core.post(USER, room, "私下問")["seq"])     # 做到一半由 PostToolUse 送進去
-        self.finish(batch, "私下的回答")
-        self.assertEqual(self.said(room)[-1], ("s-claude", "私下的回答"))
+        self.finish(batch, "私下的回答", [says("私下的進度"), says("私下的回答")])
+        self.assertFalse(self.core.room_progress(USER, self.room))
+        self.assertEqual(self.said(room)[-1], ("s-claude", "私下的進度\n\n私下的回答"))
         self.assertNotIn("私下的回答", json.dumps(self.core.events[self.room], ensure_ascii=False))
         self.assertEqual(self.core.events[self.room][-1]["action"], "no_reply")
         self.assertIn("s-cx", self.core.events[self.room][-1]["wake"])

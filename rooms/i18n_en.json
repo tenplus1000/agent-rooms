@@ -1,4 +1,5 @@
 {
+"只有使用者能看回答進度": "Only the user can view reply progress",
 "全域公告：{0}（到 {1}）": "Global announcement: {0} (until {1} Taipei time)",
 "全域公告：主持醒來才看到，不會叫醒任何人": "Global announcements appear when leads wake up. They never wake anyone up.",
 "開始時間（台北時間，預設立即）": "Start time in Taipei (default: now)",

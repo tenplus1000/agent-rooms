@@ -749,6 +749,8 @@ def make_handler(core, remote=False):
                     return core.resume(actor, room_id)
                 if sub == "name" and method == "POST":
                     return core.rename_room(actor, room_id, a.get("name", ""))
+                if sub == "progress" and method == "GET":
+                    return core.room_progress(actor, room_id, int(a.get("first", 1)), int(a.get("since", 0)))
                 if sub == "history":
                     before = a.get("before")
                     return core.history(actor, room_id, int(a.get("since", 0)), int(a.get("limit", 200)),

@@ -152,6 +152,27 @@ class BusyTest(Base):
 
     MID = [user("房間叫醒的"), said(use("a", "Bash", command="ls"))]
 
+    def test_speech_is_separate_from_tools_and_private_blocks(self):
+        self.busy([user("題"), said(text("第一段")), said(text("子代理"), parent_tool_use_id="p"),
+                   said({"type": "thinking", "thinking": "思考"}), said(use("a", "Bash", command="ls")),
+                   result("a"), said(text("第二段"))])
+        with mock.patch.object(windows, "claude_status", return_value="busy"):
+            busy = doing.busy("s")
+        proxy = tool_proxy._public_helper("/local/busy", busy)
+        self.assertEqual([p["text"] for p in proxy["speech"]], ["第一段", "第二段"])
+        self.assertEqual([s["name"] for s in doing.tools("s")["steps"]], ["Bash"])
+        self.assertNotIn("speech", doing.tools("s"))
+
+    def test_codex_speech_is_not_duplicated_or_evicted_by_tools(self):
+        self.read([event("task_started"), reply("message", role="assistant", content=[{"text": "開始"}]),
+                   item("AgentMessage", content=[{"text": "開始"}])] +
+                  [item("CommandExecution", command=["ls"]) for _ in range(doing.SHOW)] +
+                  [item("AgentMessage", content=[{"text": "下一段"}])], "codex")
+        with mock.patch.object(doing, "rows_of", side_effect=AssertionError("紀錄沒變不重讀")):
+            self.assertEqual([p["text"] for p in doing.busy("s")["speech"]], ["開始", "下一段"])
+            tools = doing.tools("s")
+            self.assertEqual((len(tools["steps"]), tools["skipped"]), (doing.SHOW, 0))
+
     def test_claude_goes_by_its_own_status(self):
         self.assertTrue(self.busy(self.MID))
         for status in ("idle", "shell", None):                 # 被按掉、只剩背景指令、視窗關了：紀錄檔看起來都還在跑

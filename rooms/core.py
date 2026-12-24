@@ -181,6 +181,11 @@ class Core:
             if path.exists():
                 rows = read_jsonl(path)
             self.events[room_id] = rows
+        self.progress = {}        # 給使用者看的房間過程，不進 events、游標或成員上下文
+        for rid in self.events:
+            path = self._progress_path(rid)
+            if path.exists():
+                self.progress[rid] = read_jsonl(path)
         self._drop_stale_cursors()
         with self.cond:
             self._adopt_desks()
@@ -240,6 +245,9 @@ class Core:
             if heartbeat:
                 self._heartbeat_saved = time.time()
             self._save()
+
+    def _progress_path(self, room_id):
+        return self.data / "rooms" / f"{room_id}.progress.jsonl"
 
     def _events_path(self, room_id):
         return self.data / "rooms" / f"{room_id}.jsonl"
@@ -704,6 +712,10 @@ class Core:
             source = self._events_path(room_id)
             if source.exists():
                 source.rename(archive / f"{room_id}-{stamp}.jsonl")
+            progress = self._progress_path(room_id)
+            if progress.exists():
+                progress.rename(archive / f"{room_id}-{stamp}.progress.jsonl")
+            self.progress.pop(room_id, None)
             for thread in self.state["threads"].values():
                 if thread["room_id"] == room_id and not thread.get("closed"):
                     thread.update(closed=_now(), closed_by=actor, note=tr("房間刪掉了"))
@@ -711,6 +723,8 @@ class Core:
             gone = f"{room_id}~{stamp}"
             for agent in self.state["agents"].values():
                 agent.get("cursor", {}).pop(room_id, None)
+                if (agent.get("room_turn") or {}).get("room_id") == room_id:
+                    agent.pop("room_turn")
             for item in list(self.state["threads"].values()) + list(self.state["tasks"].values()):
                 if item.get("room_id") == room_id:
                     item["room_id"] = gone
@@ -2155,10 +2169,10 @@ class Core:
                 if any(not w.get("typed") for w in room.get("dm_wait") or ()) else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False, reply=None):
+    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False, reply=None, progress=None):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。
         push：要不要通知；給文字就是通知裡要顯示的那段（分成好幾則貼時，通知要從頭開始）。seen：他在視窗裡看得到的回答，不算未讀。"""
-        extra = {"dm": True, **(reply or {}), **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
+        extra = {"dm": True, **({"progress": progress} if progress else {}), **(reply or {}), **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":
@@ -2239,6 +2253,51 @@ class Core:
                                                "asked": datetime.datetime.fromisoformat(asked).timestamp()})
         return True
 
+    def _room_delivered(self, agent, event, turn=""):
+        """只追實際叫醒的房間，跟著私訊送來的背景紀錄不算。"""
+        if agent["kind"] not in ("claude", "codex") or event.get("dm") or agent["session"] not in event.get("wake", ()):
+            return
+        was = agent.get("room_turn")
+        if was and was["room_id"] == event["room_id"] and (not turn or was["turn"] in ("", turn)):
+            was["turn"] = turn or was["turn"]
+            return
+        agent["room_turn"] = {"room_id": event["room_id"], "seq": event["seq"], "turn": turn,
+                              "asked": datetime.datetime.fromisoformat(event["at"]).timestamp(), "at": time.time()}
+
+    def room_progress(self, actor, room_id, first=1, since=0):
+        with self.cond:
+            if actor != USER:
+                raise RoomError(tr("只有使用者能看回答進度"), 403)
+            self._plain_room(room_id)
+            return [e for e in self.progress.get(room_id, ())[max(0, since):] if e["after"] >= first]
+
+    def _finish_progress(self, agent, turn, ended, parts, text, private):
+        """跟私訊共用結束回報。正式回答照舊由 room say／代貼送進房間，這裡只保存中途文字。"""
+        pending = agent.get("room_turn")
+        if not pending or pending["turn"] not in ("", turn) or (ended is not None and ended < pending["at"]):
+            return
+        agent.pop("room_turn")
+        rid, sid = pending["room_id"], agent["session"]
+        events = self.events[rid]
+        posts = [e for e in events[pending["seq"]:] if e["type"] == "post" and e["from"] == sid]
+        posted = {e["text"].strip() for e in posts}
+        # 私訊插進來時只保留能確定在它之前的文字。無時間的背景輸出從嚴處理。
+        cutoff = min((w.get("asked", 0) for w in private), default=None)
+        lines = [p["text"].strip() for p in parts or () if isinstance(p, dict) and p.get("text")
+                 and (p.get("at") is None or p["at"] >= pending["asked"])
+                 and (cutoff is None or p.get("at") is not None and p["at"] < cutoff)]
+        if lines and text and cutoff is None and "".join(lines[-1].split()) == "".join(text.split()):
+            lines.pop()
+        lines = [line for line in lines if line and line not in posted]
+        if lines:
+            rows = self.progress.setdefault(rid, [])
+            row = {"id": len(rows) + 1, "after": posts[-1]["seq"] - 1 if posts else len(events),
+                   "from": sid, "from_name": self._speaker(sid), "at": _now(), "lines": lines}
+            with self._progress_path(rid).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            rows.append(row)
+        self._commit()
+
     DM_SPLIT = 8000             # 貼回的文字超過這麼多字就分成幾則，只在段落之間切（一輪通常不到 2,000 字）
 
     def _dm_texts(self, text, parts, since):
@@ -2246,13 +2305,17 @@ class Core:
         太長的分成幾則，不剪掉任何一段：答案常寫在前面，後面只剩一句收尾。"""
         texts = [str(p.get("text") or "").strip() for p in parts or () if isinstance(p, dict)
                  and (since is None or p.get("at") is None or float(p["at"]) >= since)]
-        out = []
+        out, lengths = [], []
         for one in [t for t in texts if t] or ([text] if text else []):
             if out and len(out[-1]) + len(one) + 2 <= self.DM_SPLIT:
                 out[-1] += "\n\n" + one
             else:
                 out.append(one)
-        return out
+                lengths.append([])
+            lengths[-1].append(len(one))
+        if lengths and text:       # 只記中途段落的字數，最後的答案跟原本的 text 都不動
+            lengths[-1].pop()
+        return out, lengths
 
     def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None, parts=None, typed=None):
         """那一輪結束了：這個成員有私訊在等回答，就把這一輪寫的文字原文貼進對話頻道；沒有在等的不貼。
@@ -2266,11 +2329,13 @@ class Core:
         why：這一輪沒做完的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等；停下來之前寫的照樣貼。"""
         text, turn = str(text or "").strip(), str(turn or "")
         with self.cond:
-            self._agent(session)
+            agent = self._agent(session)
             room = self._dm_room(session)
+            wait = (room or {}).get("dm_wait") or []
+            if turn or seqs is None:  # 補交先前中斷的私訊不能結束目前的房間工作
+                self._finish_progress(agent, turn, ended, parts, text, wait)
             if not room:
                 return {"posted": False}
-            wait = room.get("dm_wait") or []
             mine = lambda w: not w.get("typed") or (w["seq"] in typed if typed is not None else w["turn"] in ("", turn))
             done = [w for w in wait if (w["seq"] in seqs if seqs is not None else mine(w)) and (ended is None or w["at"] <= ended)]
             last = room.get("dm_last") or {}
@@ -2280,13 +2345,14 @@ class Core:
             room["dm_wait"] = [w for w in wait if w not in done]
             # 重講的那次只貼上次貼完之後寫的，前面那些已經在頻道裡了
             since = last.get("at") if again else min((w.get("asked", 0) for w in done), default=None)
-            texts = self._dm_texts(text, parts, since)
+            texts, lengths = self._dm_texts(text, parts, since)
             # 只回答他在視窗裡打的：他人就在那個視窗，回答也在那裡，不推播、不掛紅點
             seen = bool(last.get("seen")) if again else all(w.get("typed") for w in done)
             if texts:
                 room["dm_last"] = {"turn": turn, "text": self._digest(text), "at": ended or time.time(), "seen": seen}
-                for one in texts:
-                    event = self._post_dm(room, session, one, [], "", push=one is texts[-1] and not seen and texts[0], seen=seen)
+                for i, one in enumerate(texts):
+                    event = self._post_dm(room, session, one, [], "", push=i == len(texts) - 1 and not seen and texts[0],
+                                          seen=seen, progress=lengths[i])
             if why or not texts:
                 event = self._emit(room["room_id"], "notice", "", from_name=tr("房間"), dm=True, wake=[],
                                    text=why or tr("{0} 這一輪結束了，沒有文字回答。", self.name_of(session)))
@@ -3215,8 +3281,11 @@ class Core:
     def _advance(self, agent, rows):
         for e in rows:
             agent["cursor"][e["room_id"]] = max(agent["cursor"].get(e["room_id"], 0), e["seq"])
+            self._room_delivered(agent, e)
             self._dm_delivered(e["room_id"], e["seq"])
             self._received(agent, e["room_id"], e["seq"])
+        if any(agent["session"] in e.get("wake", ()) for e in rows):
+            self._overview_changed()  # 視窗 hook 直接收件，沒有另外一次 ack
 
     def listen(self, session, wait=50.0, limit=200, triggers_only=False, consume=True, heartbeat=True, now_only=False,
                dm_alone=False):
@@ -3315,8 +3384,13 @@ class Core:
             current = agent["cursor"].get(room_id, 0)
             agent["cursor"][room_id] = max(current, int(seq))
             self._received(agent, room_id, int(seq))
-            woken = any(session in e.get("wake", ()) for e in self.events.get(room_id, ())[-self.QUEUED_LOOK:]
-                        if current < e["seq"] <= int(seq))          # 畫面上「還沒收到」要跟著消
+            wake = next((e for e in reversed(self.events.get(room_id, ())[current:int(seq)])
+                         if session in e.get("wake", ())), None)
+            woken = wake is not None
+            if woken:
+                self._room_delivered(agent, wake, turn)
+            elif turn and (agent.get("room_turn") or {}).get("room_id") == room_id and not agent["room_turn"]["turn"]:
+                agent["room_turn"]["turn"] = turn
             if self._dm_delivered(room_id, int(seq), turn) or woken:
                 self._overview_changed()
             self._save()
@@ -3330,6 +3404,9 @@ class Core:
             agent = self._agent(session)
             agent["cursor"][room_id] = min(agent["cursor"].get(room_id, 0), int(seq))
             room = self.state["rooms"].get(room_id) or {}
+            pending = agent.get("room_turn")
+            if pending and pending["room_id"] == room_id and pending["seq"] > int(seq):
+                agent.pop("room_turn")
             if room.get("dm"):                        # 那幾則要重送：不算送到了，也不等那一輪的回答
                 room["dm_seen"] = min(room.get("dm_seen", 0), int(seq))
                 room["dm_wait"] = [w for w in room.get("dm_wait") or [] if w["seq"] <= int(seq) or w.get("typed")]
@@ -4447,6 +4524,7 @@ class Core:
                 members[a.get("room_id")].append(sid)
                 reach = self._dm_reach(sid, keyed) if mine else ""
                 agents.append({"session": sid, "name": a["name"], "kind": a["kind"],
+                               **({"room_turn": dict(a["room_turn"])} if mine and a.get("room_turn") else {}),
                                "platform": a.get("platform", ""), "account": a.get("account", ""),
                                "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                                "room_id": a.get("room_id"), "online": self._online(a), "dnd": a["dnd"],
@@ -4474,6 +4552,8 @@ class Core:
                 if actor and not self._can_see(actor, rid):
                     # 知識邊界：一般成員（包括從遠端入口來的）只拿得到別房的名字、成員、位置這類畫面要的資訊，看不到裡面講了什麼
                     view["recent"], view["whiteboard"] = [], ""
+                if mine and self.progress.get(rid):
+                    view["progress"] = len(self.progress[rid])
                 view["queued"] = self._queued(rid)
                 view["last_at"] = events[-1].get("at") if events else None
                 view["neighbors"] = self.neighbors(rid)

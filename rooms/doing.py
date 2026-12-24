@@ -76,7 +76,7 @@ def epoch(stamp):
 
 def step(kind, raw, name="", state="done", since=None):
     """kind：tool／text／think；state：run 還在跑、done 跑完、bad 出錯（只有工具用）。
-    text 是壓成一行的短版；full 是原樣的全文，跟短版一樣就不帶；since 是開始的時間（只有工具有）。"""
+    text 是壓成一行的短版；full 是原樣的全文，跟短版一樣就不帶；since 是工具開始或文字寫入的時間。"""
     text, full = brief(raw), raw.strip()
     out = {"kind": kind, "name": name, "text": text, "state": state}
     if full != text:
@@ -92,7 +92,7 @@ def claude_turn(rows):
     steps, results, turn, running, whole, mark = [], {}, None, None, False, 0
     for row in rows:
         kind = row.get("type")
-        if row.get("isSidechain"):
+        if row.get("isSidechain") or row.get("parent_tool_use_id") or (row.get("message") or {}).get("model") == "<synthetic>":
             continue
         if kind == "system" and row.get("subtype") == "turn_duration":
             if running is None:
@@ -106,13 +106,13 @@ def claude_turn(rows):
             answers = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
             asked = not answers and not row.get("isMeta")
             prompt = row.get("promptId")
-            if turn and prompt and prompt != turn:
+            if turn and prompt and prompt != turn and not answers and not row.get("isCompactSummary") and not row.get("turnPromptId"):
                 whole = True
                 break
             turn, mark = turn or prompt, len(steps)
             for b in answers:
                 results[b.get("tool_use_id")] = "bad" if b.get("is_error") else "done"
-            if asked and not prompt:              # 舊版紀錄沒有 promptId：使用者講的那一句就是開頭
+            if asked and (not prompt or row.get("turnPromptId") and not row.get("isCompactSummary")):              # 舊版紀錄沒有 promptId：使用者講的那一句就是開頭
                 whole = True
                 break
         elif kind == "assistant" and isinstance(content, list):
@@ -125,7 +125,7 @@ def claude_turn(rows):
                 if b.get("type") == "tool_use":
                     steps.append(step("tool", main_arg(b.get("input")), str(b.get("name") or ""), results.get(b.get("id"), "run"), epoch(row.get("timestamp"))))
                 elif b.get("type") == "text" and str(b.get("text") or "").strip():
-                    steps.append(step("text", b["text"]))
+                    steps.append(step("text", b["text"], since=epoch(row.get("timestamp"))))
                 elif b.get("type") == "thinking" and str(b.get("thinking") or "").strip():
                     steps.append(step("think", b["thinking"]))
     else:
@@ -138,7 +138,7 @@ def _codex_command(item):
     return str(cmd[-1] if isinstance(cmd, list) and cmd else cmd or "")
 
 
-def _codex_item(p):
+def _codex_item(p, row):
     item = p.get("item") or {}
     kind = item.get("type")
     state = "bad" if item.get("status") in ("failed", "declined") or item.get("exit_code") not in (None, 0) else "done"
@@ -154,8 +154,8 @@ def _codex_item(p):
     if kind == "ContextCompaction":
         return step("tool", "", "Compact", state, since)
     if kind == "AgentMessage":
-        text = " ".join(c.get("text", "") for c in item.get("content") or () if isinstance(c, dict))
-        return step("text", text) if text.strip() else None
+        text = "\n".join(c.get("text", "") for c in item.get("content") or () if isinstance(c, dict))
+        return step("text", text, since=epoch(row.get("timestamp"))) if text.strip() else None
     if kind == "Reasoning":
         text = " ".join(t for t in item.get("summary_text") or () if isinstance(t, str))
         return step("think", text.replace("**", "")) if text.strip() else None
@@ -225,7 +225,7 @@ def codex_turn(rows):
                 whole = True
                 break
             if kind == "item_completed":
-                items.append(_codex_item(p))
+                items.append(_codex_item(p, row))
                 ended = ended or not outputs and (p.get("item") or {}).get("type") == "CommandExecution"     # 最後一次交回之後，指令跑完了
         elif row.get("type") == "response_item":
             if kind in ("custom_tool_call_output", "function_call_output"):
@@ -236,9 +236,9 @@ def codex_turn(rows):
                 got["state"] = "done" if answered else "run"
                 said.append({"step": got, "given": str(p.get("input") or p.get("arguments") or ""), "out": outputs.get(p.get("call_id"), ""), "answered": answered})
             elif kind == "message" and p.get("role") == "assistant":
-                text = " ".join(c.get("text", "") for c in p.get("content") or () if isinstance(c, dict))
+                text = "\n".join(c.get("text", "") for c in p.get("content") or () if isinstance(c, dict))
                 if text.strip():
-                    said.append({"text": step("text", text)})
+                    said.append({"text": step("text", text, since=epoch(row.get("timestamp")))})
     calls = [c for c in said[::-1] if "step" in c]
     going = [c for c in calls if not c["answered"]]
     if not going and calls and CELL.search(calls[-1]["out"]) and not ended:
@@ -380,7 +380,7 @@ def now_running(session):
 
 def busy(session):
     """{running, now}：這個對話此刻是不是正在跑一輪（不管是誰叫醒的），手上跑的是什麼（沒有就不帶 now）。
-    私訊框每幾秒問一次，所以不帶整份步驟，點開才讀（doing）。
+    對話框每幾秒問一次，帶這一輪公開發言，點開才抓工具清單。
     紀錄檔看不出「被按掉」和「視窗關了」，所以 Claude 先看它自己寫的狀態，舊版沒寫才看紀錄檔。"""
     from rooms import dispatch, windows
     if not valid(session):
@@ -393,8 +393,13 @@ def busy(session):
     else:
         status = windows.claude_status(dispatch.claude_homes(), session)
         running = status is not None and (status not in IDLE if status else doing(session)["running"])
-    now = now_running(session) if running else None
-    return {"running": running, "now": now} if now else {"running": running}
+    out = {"running": running}
+    if running:
+        out["speech"] = doing(session).get("speech", [])
+        now = now_running(session)
+        if now:
+            out["now"] = now
+    return out
 
 
 def valid(session):
@@ -420,5 +425,25 @@ def doing(session, have=""):
     running, steps, whole = (claude_turn if kind == "claude" else codex_turn)(rows_of(path, kind))
     out = {"found": True, "running": running, "steps": steps[-SHOW:], "skipped": max(0, len(steps) - SHOW),
            "partial": whole is None and info.st_size > READ_LIMIT, "rev": f"{info.st_size:x}-{info.st_mtime_ns:x}"}
+    # 從同一次讀檔取文字，工具很多也不會把前幾段擠出 SHOW。壓縮重寫的同一段只留一份。
+    speech, seen = [], set()
+    for s in steps:
+        if s["kind"] == "text":
+            part = {"at": s.get("since"), "text": s.get("full") or s["text"]}
+            identity = (part["at"], part["text"])
+            if not part["at"] or identity not in seen:
+                speech.append(part)
+                seen.add(identity)
+    out["speech"] = speech
+    tools = [s for s in steps if s["kind"] == "tool"]
+    out["tools"] = {"steps": tools[-SHOW:], "skipped": max(0, len(tools) - SHOW)}
     _cache[session] = (key, out)
     return out
+
+
+def tools(session, have=""):
+    """步驟框只傳工具操作。舊版小幫手混著傳時，畫面也只取工具。"""
+    got = doing(session, have)
+    if "tools" not in got:
+        return got
+    return {**{k: got[k] for k in ("found", "running", "partial", "rev")}, **got["tools"]}
