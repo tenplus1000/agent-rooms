@@ -6,6 +6,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from http.server import ThreadingHTTPServer
@@ -431,13 +432,17 @@ class WakeTest(unittest.TestCase):
 class LiveServer(unittest.TestCase):
     """真的開一個核心，給 hook 和轉送程式打。"""
 
+    # hook 交給背景子程序送的，測試裡當場做完，才對得到結果；SlowCoreTest 才真的分出子程序
+    in_background = staticmethod(lambda *jobs: [job() for job in jobs])
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.core = Core(self._tmp.name)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.core))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self._patches = [mock.patch.object(cli, "BASE", base), mock.patch.object(dispatch, "BASE", base)]
+        self._patches = [mock.patch.object(cli, "BASE", base), mock.patch.object(dispatch, "BASE", base),
+                         mock.patch.object(cli, "_in_background", self.in_background)]
         for p in self._patches:
             p.start()
         self.core.register("s-claude", "claude", "主持")
@@ -531,6 +536,128 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual(self.http("GET", "/api/overview", key=self.res_key)[0], 401)
 
 
+class SlowCoreTest(LiveServer):
+    """核心忙不過來的時候：hook 只有 5 秒，先把房間的訊息送進去，其他的可以晚到或不附。"""
+
+    in_background = staticmethod(cli._in_background)
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("ROOMS_DISPATCHED", "CLAUDE_CODE_ENTRYPOINT"):
+            os.environ.pop(key, None)
+
+    def slow(self, name, seconds):
+        """核心的這個動作每次都多花 seconds 秒（不拿鎖）。回一個清單，每做完一次記一筆。"""
+        real, done = getattr(self.core, name), []
+
+        def late(*a, **k):
+            time.sleep(seconds)
+            got = real(*a, **k)
+            done.append(name)
+            return got
+        p = mock.patch.object(self.core, name, late)
+        p.start()
+        self.addCleanup(p.stop)
+        return done
+
+    def wait_for(self, check):
+        until = time.monotonic() + 20
+        while not check():
+            self.assertLess(time.monotonic(), until, "背景一直沒做完")
+            time.sleep(0.05)
+
+    def test_bookkeeping_does_not_hold_the_messages_back(self):
+        room = self.core.open_dm(USER, "s-claude")["room_id"]
+        here, typed = self.slow("user_here", 3), self.slow("dm_typed", 3)
+        self.core.post(USER, self.room, "先給我")
+        self.assertIn("先給我", self.run_hook("s-claude", "UserPromptSubmit", "做到哪了"))
+        self.assertEqual((here, typed), ([], []))                         # 沒等它們
+        self.wait_for(lambda: here and typed)                             # 慢，但沒有漏
+        self.assertEqual(self.core.events[room][-1]["text"], "做到哪了")
+
+    def test_unregistered_conversation_does_not_wait_for_the_kind_lookup(self):
+        mark = os.path.join(self._tmp.name, "looked")
+
+        def look(session):
+            time.sleep(3)
+            open(mark, "w").close()
+            return "claude"
+        with mock.patch.object(cli, "kind_of", look), mock.patch.object(cli, "acc_session", lambda s: {}):
+            self.assertIsNone(self.run_hook("s-new", "UserPromptSubmit", "第一句"))
+        self.assertFalse(os.path.exists(mark))
+        self.wait_for(lambda: self.core.state["agents"].get("s-new", {}).get("role") == "第一句")
+
+    def test_messages_arrive_even_without_the_room_details(self):
+        for name in ("overview", "list_rooms"):
+            with self.subTest(name), mock.patch.object(cli, "HOOK_BUDGET", 2.5):
+                self.slow(name, 4)
+                self.core.post(USER, self.room, f"{name} 慢也要到")
+                self.assertIn(f"{name} 慢也要到", self.run_hook("s-claude", "UserPromptSubmit"))
+
+    def test_background_work_still_happens_when_the_hook_is_killed(self):
+        """hook 被逾時砍掉：交給背景的那幾件照樣做。"""
+        import signal
+        import subprocess
+        import sys
+        mark = os.path.join(self._tmp.name, "done")
+        hook = subprocess.Popen([sys.executable, "-c", "import sys, time\nfrom rooms import cli\n"
+                                 "cli._in_background(lambda: open(sys.argv[1], 'w').close())\nprint('ok', flush=True)\ntime.sleep(60)", mark],
+                                cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), stdout=subprocess.PIPE)
+        self.assertEqual(hook.stdout.readline(), b"ok\n")
+        self.assertFalse(os.path.exists(mark))                            # 還沒輸出完：先不跟它搶核心
+        hook.send_signal(signal.SIGKILL)
+        self.assertEqual(hook.stdout.read(), b"")                         # 背景那支沒有抓著輸出不放
+        hook.wait()
+        hook.stdout.close()
+        self.wait_for(lambda: os.path.exists(mark))
+
+    def test_user_speaking_again_does_not_rewrite_the_state(self):
+        self.core.state["rooms"][self.room]["hops"] = 3
+        with mock.patch.object(self.core, "_save") as save:
+            self.core.user_here("s-claude")
+            self.assertEqual((save.call_count, self.core.state["rooms"][self.room]["hops"]), (1, 0))
+            self.core.user_here("s-claude")                               # 沒有東西要改
+            self.assertEqual(save.call_count, 1)
+
+    def test_core_takes_a_burst_of_reconnecting_listeners(self):
+        """幾十條長輪詢同時回來重連：都排得進去，不用等系統重試（一次就是 1 秒）。"""
+        import socket
+        from rooms.server import Server, make_handler
+        with Server(("127.0.0.1", 0), make_handler(self.core)) as server:     # 還沒開始收：全部都得排在佇列裡
+            waiting = []
+            try:
+                for _ in range(60):
+                    waiting.append(socket.create_connection(server.server_address, timeout=0.9))
+            finally:
+                for conn in waiting:
+                    conn.close()
+
+    def test_one_call_cannot_outlast_its_share_by_trickling(self):
+        """回應一點一點送：每次讀取都沒逾時，加起來也不能超過。"""
+        import socket
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def trickle():
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(4096)
+                    try:
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                        for _ in range(100):
+                            conn.sendall(b" ")
+                            time.sleep(0.1)
+                    except OSError:
+                        pass
+            threading.Thread(target=trickle, daemon=True).start()
+            started = time.monotonic()
+            with mock.patch.object(cli, "BASE", "http://127.0.0.1:%d" % server.getsockname()[1]), \
+                    mock.patch.object(cli, "_hook_deadline", started + 1):
+                self.assertIsNone(cli._quick("GET", "/api/rooms", {}))
+            self.assertLess(time.monotonic() - started, 5)                # 送完要 10 秒
+
+
 class HookTest(LiveServer):
     def test_user_prompt_gets_rules_and_backlog(self):
         self.core.post(USER, self.room, "背景")
@@ -564,6 +691,14 @@ class HookTest(LiveServer):
         with mock.patch.object(cli, "HOOK_BUDGET", 0):
             self.assertIsNone(self.run_hook("s-claude", "UserPromptSubmit"))
         self.assertIn("慢也不掉", self.run_hook("s-claude", "UserPromptSubmit"))
+
+    def test_paused_room_releases_held_messages_in_the_same_turn(self):
+        """暫停中壓著的訊息：他一開口就放出來，這一輪就看得到。"""
+        self.core.state["rooms"][self.room]["paused"] = True
+        self.core.post("s-cx", self.room, "@主持 壓著的那句")
+        self.core.listen("s-claude", wait=0)                              # 背景已經看過，剩補送的那則
+        self.assertIn("壓著的那句", self.run_hook("s-claude", "UserPromptSubmit"))
+        self.assertFalse(self.core.state["rooms"][self.room]["paused"])
 
     def test_stop_hook_waits_and_wakes_on_mention(self):
         self.core.post(USER, self.room, "@工人 只是背景")                 # 沒找主持，不叫醒

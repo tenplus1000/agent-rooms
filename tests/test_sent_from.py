@@ -113,6 +113,7 @@ class WindowTest(Base):
         clean.update(CLAUDE_CONFIG_DIR=str(home), ROOMS_DATA_DIR=str(self.tmp / "local"), ROOMS_RECORD_TURNS="1", **(env or {}))
         out = io.StringIO()
         with mock.patch.dict(os.environ, clean, clear=True), mock.patch.object(cli, "BASE", self.base), \
+                mock.patch.object(cli, "_in_background", lambda *jobs: [job() for job in jobs]), \
                 mock.patch.object(cli, "claude_parent", lambda: (4242, "1")), \
                 mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(out):
             cli.hook()

@@ -212,7 +212,8 @@ class Core:
     def _save(self):
         path = self.data / "state.json"
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 不縮排：拿著鎖存整份（好幾 MB），縮排會讓 json 改走慢的那條路，時間多一倍，機器忙時大家都在等這把鎖
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
         self._save_gates()
 
@@ -3000,6 +3001,7 @@ class Core:
             if not room:
                 return {}
             was_paused = bool(room.get("paused"))
+            changed = was_paused or bool(room.get("hops"))
             room["hops"] = 0
             room["paused"] = False
             if was_paused:
@@ -3007,7 +3009,9 @@ class Core:
             for thread in self.state["threads"].values():     # 只收掉「暫停」那條；@使用者的問題他還沒回
                 if thread["room_id"] == room["room_id"] and thread["kind"] == "paused" and not thread.get("closed"):
                     thread.update(closed=_now(), closed_by=USER, note=tr("使用者在 {0} 的對話裡講話", agent['name']))
-            self._commit()
+                    changed = True
+            if changed:                   # 他每打一句都會來一次，大多沒有東西要改：不用整份重存、把所有等待的都叫醒
+                self._commit()
             return {"room_id": room["room_id"], "resumed": was_paused}
 
     RELEASE_CLIP = 2000         # 補送時每則最多附幾個字（全文在房間紀錄）

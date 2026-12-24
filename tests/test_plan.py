@@ -623,7 +623,7 @@ class HookText(Base):
 
     """hook 從核心拿總覽和看板；這裡把 _quick 接到同一個核心。"""
 
-    def quick(self, method, path, params):
+    def quick(self, method, path, params, body=None):
         actor = params.get("as", "")
         if path == "/api/overview":
             return self.core.overview()
@@ -639,6 +639,7 @@ class HookText(Base):
         out = io.StringIO()
         payload = json.dumps({"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "嗨"})
         with mock.patch.object(cli, "_quick", self.quick), mock.patch.object(cli, "_ack_shown"), \
+                mock.patch.object(cli, "_in_background", lambda *jobs: [job() for job in jobs]), \
                 mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(out), \
                 mock.patch.dict(os.environ, {"ROOMS_DISPATCHED": ""}):
             cli.hook()

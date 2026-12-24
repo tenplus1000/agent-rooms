@@ -8,11 +8,15 @@
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import re
 import os
+import select
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -521,10 +525,11 @@ def record_turn(payload, event_name, session):
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def hook():
-    """一般對話出錯不打擾使用者。朋友輪無法確認權限時交給啟動器拒絕。"""
+def hook(spent=0.0):
+    """一般對話出錯不打擾使用者。朋友輪無法確認權限時交給啟動器拒絕。
+    spent：叫到這裡之前，這個程序已經花掉幾秒（見 process_age），一起算進時限。"""
     global _hook_deadline
-    _hook_deadline = time.monotonic() + HOOK_BUDGET
+    _hook_deadline = time.monotonic() + HOOK_BUDGET - spent
     started = time.time()
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -566,37 +571,49 @@ def hook():
             return                # 設了「做事中先不打擾」：做事途中不插話，留給這一輪結束後的等待者（或背景的下一輪）送
         if not full and not os.environ.get("ROOMS_DISPATCHED") and user_turn(session):
             return                # 使用者三分鐘內在這個對話打過字：那一輪不插話，等它做完由等待者送（跟 Codex 一樣）
-        if full and overview and not any(a["session"] == session for a in overview.get("agents", [])):
-            auto_register(session, payload)           # 沒登記過的對話：使用者開口就變成畫面上的一個點
-        if full and overview and typed_in_window(payload):
-            try:
-                mirror_typed(payload, session, overview)
-            except Exception:
-                pass              # 抄不了也不能讓這一輪收不到房間的訊息
-        if overview and session in (overview.get("globals") or {}):
-            return global_hook(session, event_name, full, overview, window_mark(session) if full and typed_in_window(payload) else "")
-        rooms = _quick("GET", "/api/rooms", {"as": session}) or []
-        room = next((r for r in rooms if any(m["session"] == session for m in r["members"])), None)
-        me = room and next(m for m in room["members"] if m["session"] == session)
-        notices = notice_lines(overview) if full else []
-        if not me and not notices and not any(a["session"] == session and a.get("dm") for a in (overview or {}).get("agents", [])):
-            return
+        me = next((a for a in (overview or {}).get("agents", []) if a["session"] == session), None)
+        is_global = session in ((overview or {}).get("globals") or {})
+        typed = full and typed_in_window(payload)
         # 房間叫醒那一輪也會觸發 UserPromptSubmit（task-notification），那不是使用者開口
         head = str(payload.get("prompt", ""))[:200]
-        user_typed = full and "<task-notification>" not in head and not head.startswith(REOPEN_MARKS)
-        if user_typed:
-            _quick("POST", "/api/user_here", {"session": session})   #使用者在場：互相 @ 的計數歸零
-        if user_typed and me and me.get("off"):
-            _quick("POST", "/api/off", {"as": session, "session": session, "on": "0"})   #使用者回到這個對話了
-        #使用者開口那一輪：把累積的都補上；做事中途：只有該叫醒他時才插話
+        user_typed = full and not is_global and "<task-notification>" not in head and not head.startswith(REOPEN_MARKS)
+        # 這一輪的輸出用不到結果的（登記、抄他打的字、記他在場）交給背景送：核心每存一次檔就慢一次，
+        # 排在收訊息前面等，機器忙的時候時限就先被它們用完
+        later = []
+        if full and overview and not me:
+            later.append(lambda: auto_register(session, payload))      # 沒登記過的對話：使用者開口就變成畫面上的一個點
+        if typed and (overview is None or is_global or (me and me.get("dm"))):
+            later.append(lambda: mirror_typed(payload, session))
+        if user_typed and (overview is None or (me and (me.get("room_id") or me.get("dm")))):
+            here = lambda: _quick("POST", "/api/user_here", {"session": session})    # 使用者在場：互相 @ 的計數歸零
+            if me and any(r["room_id"] == me.get("room_id") and r.get("paused") for r in overview.get("rooms", [])):
+                here()            # 房間暫停中：這一步會把壓著的訊息放出來，等它做完，這一輪才收得到
+            else:
+                later.append(here)
+            if me and me.get("room_id") and me.get("off"):
+                later.append(lambda: _quick("POST", "/api/off", {"as": session, "session": session, "on": "0"}))   # 使用者回到這個對話了
+        if later:
+            _in_background(*later)
+        if is_global:
+            return global_hook(session, event_name, full, overview, window_mark(session) if typed else "")
+        notices = notice_lines(overview) if full else []
+        if overview and not notices and not (me and (me.get("room_id") or me.get("dm"))):
+            return
+        # 先收訊息，再問規則、看板要用的資料：時間不夠時少附那幾段，訊息照樣送到。
+        # 使用者開口那一輪：把累積的都補上；做事中途：只有該叫醒他時才插話
         got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
                                             "triggers_only": "0" if full else "1"})
         if not full and got:
             got = dict(got, events=dm_first(got["events"]))
+        if not full and not (got or {}).get("events"):
+            return
+        rooms = _quick("GET", "/api/rooms", {"as": session}) or []
+        room = next((r for r in rooms if any(m["session"] == session for m in r["members"])), None)
+        me = room and next(m for m in room["members"] if m["session"] == session)
         names = room_names(overview, room)
         lines = [line_for(e, names, session, here=room and room["room_id"], codex=bool(me) and me["kind"] == "codex")
                  for e in (got or {}).get("events", [])]
-        if not me:                                # 沒進房不附規則。自己暫時離房、還有主持身分，也能收到公告。
+        if not me:                                # 沒進房（或來不及問到房間）不附規則。自己暫時離房、還有主持身分，也能收到公告。
             lines = notices + lines
             if lines:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
@@ -611,7 +628,7 @@ def hook():
                     session=session, room_cmd=room_cmd, maintainer_line=maintainer_line(overview),
                     commit_line=commit_line(session, me["kind"] == "codex"),
                     scope_line=scope_line(overview, session, room, me["kind"] == "codex"))
-        parts = [window_mark(session)] if full and typed_in_window(payload) else []
+        parts = [window_mark(session)] if typed else []
         if full:
             parts.append(tr(CODEX_RULES if me["kind"] == "codex" else RULES).format(**info, user=USER_NAME, user_id=USER, owner_label=owner_label()))
             parts.extend(notices)
@@ -639,6 +656,8 @@ def hook():
         if _hook_deadline is None:              # 等房間的那條（Stop／SessionStart）出事：記下來，不然等待者默默消失
             wait_log(locals().get("session") or "?", "crash", repr(error)[:300])
         return
+    finally:
+        _release_background()
 
 
 DM_RETRY = (0, 2, 5, 10, 20, 30, 60, 60, 60)     # 核心剛好在重啟：回答不能丟，隔幾秒再交（秒）
@@ -647,13 +666,11 @@ DM_RETRY = (0, 2, 5, 10, 20, 30, 60, 60, 60)     # 核心剛好在重啟：回�
 TRANSCRIPT_LAG = (0, 0.2, 0.3, 0.5, 1, 1)          # Stop 觸發時紀錄檔常常還沒寫進最後一段：等它寫完（秒）
 
 
-def mirror_typed(payload, session, overview):
+def mirror_typed(payload, session):
     """使用者打在這個視窗裡的這一句：抄進他和它的私訊頻道，這一輪的回答結束時也會貼過去（見 core.dm_typed）。
-    沒有頻道的一般成員不抄，也不多打一次核心。"""
-    me = next((a for a in overview.get("agents", []) if a["session"] == session), {})
-    if me.get("dm") or session in (overview.get("globals") or {}):
-        _quick("POST", "/api/dm/typed", {}, {"session": session, "text": str(payload["prompt"]),
-                                             "turn": payload.get("prompt_id") or payload.get("turn_id") or ""})
+    沒有頻道的一般成員，核心收到也不抄；hook 知道他沒有頻道時就不叫這一支。"""
+    _quick("POST", "/api/dm/typed", {}, {"session": session, "text": str(payload["prompt"]),
+                                         "turn": payload.get("prompt_id") or payload.get("turn_id") or ""})
 
 
 TYPED_SLACK = 2.0        # 他打的那句記進核心的時間，跟紀錄檔裡那一輪的開頭最多差這麼多（秒）
@@ -1056,7 +1073,6 @@ def rewake(session, first=None):
     first：開始等之前要做的事（交私訊的回答）。排在換掉舊的等待者之後：先交的話，舊的可能趁這時把新私訊送進去，
     就會被當成這一輪已經回答的。
     """
-    import signal
     import tempfile
     mark = os.path.join(tempfile.gettempdir(), f"agent-rooms-wait-{session}")
     me = str(os.getpid())
@@ -1241,20 +1257,71 @@ def _ack_shown(session, got):
         _quick("POST", "/api/ack", {"session": session, "room_id": room_id, "seq": seq})
 
 
-HOOK_BUDGET = 4.0        # 短的 hook 只有 5 秒，超過整個輸出會被丟掉：一次跑完幾個呼叫都算在這裡面
+HOOK_BUDGET = 3.5        # 短的 hook 只有 5 秒，超過整個輸出會被丟掉：從程序啟動算起，幾個呼叫都算在這裡面，剩下的留給啟動器和收尾
+OVERVIEW_WAIT = 1.5      # 總覽最多等幾秒：等不到就不附，時間留給收房間訊息
+BACKGROUND_WAIT = 10.0   # 背景送的不擋對話，核心忙的時候多等一下，才不會漏記
 _hook_deadline = None
+_call_wait = 2.0
+_background = None        # 開著時，背景子程序還在等這一輪輸出完
+
+
+class _TooSlow(Exception):
+    """這個呼叫的時間到了。"""
+
+
+def process_age():
+    """這個程序啟動到現在幾秒（載入程式也算在 hook 的 5 秒裡）；讀不到（macOS）就當 0，靠 HOOK_BUDGET 留的空間。"""
+    from rooms import procs
+    try:
+        age = time.clock_gettime(time.CLOCK_BOOTTIME) - int(procs.start_time(os.getpid())) / os.sysconf("SC_CLK_TCK")
+    except (AttributeError, OSError, TypeError, ValueError):
+        return 0.0
+    return max(0.0, age)
+
+
+def _in_background(*jobs):
+    """把 jobs 交給脫離這個 hook 的子程序照順序做：hook 不等它，hook 被逾時砍掉也照樣做。一件出錯不影響下一件。
+    子程序等這一輪輸出完（_release_background，或 hook 結束、被砍）才開始：核心存檔時拿著鎖，先送會擋到這一輪自己的讀取。"""
+    global _hook_deadline, _call_wait, _background
+    sys.stdout.flush()
+    waiting, _background = os.pipe()
+    if os.fork():
+        os.close(waiting)
+        return
+    try:
+        os.setsid()
+        os.close(_background)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)                 # 不放開的話，等 hook 輸出的那一頭會一直等到這裡做完
+        select.select([waiting], [], [], 2 * HOOK_BUDGET)      # hook 那一頭關掉就會醒
+        _hook_deadline, _call_wait = None, BACKGROUND_WAIT
+        for job in jobs:
+            try:
+                job()
+            except Exception:
+                pass
+    finally:
+        os._exit(0)
+
+
+def _release_background():
+    global _background
+    if _background is not None:
+        os.close(_background)
+        _background = None
 
 
 def _quick(method, path, params, body=None):
-    """hook 用：兩秒內沒回就算了，不能拖慢使用者；加起來也不超過 HOOK_BUDGET。body：放不進網址的（一整段文字）。"""
+    """hook 用：兩秒內沒回（總覽見 OVERVIEW_WAIT）就算了，不能拖慢使用者；加起來也不超過 HOOK_BUDGET。body：放不進網址的（一整段文字）。"""
     url = BASE + path + "?" + urllib.parse.urlencode(params)
-    wait = 2.0
+    wait = _call_wait
     if _hook_deadline is not None:
-        wait = min(wait, _hook_deadline - time.monotonic())
+        wait = min(OVERVIEW_WAIT if path == "/api/overview" else wait, _hook_deadline - time.monotonic())
         if wait <= 0.05:
             return None
     try:
-        with urllib.request.urlopen(urllib.request.Request(
+        with _at_most(wait), urllib.request.urlopen(urllib.request.Request(
                 url, data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body else None, method=method,
                 headers={"Content-Type": "application/json"} if body else {}), timeout=wait) as resp:
             i18n.heard(getattr(resp, "headers", None))
@@ -1262,6 +1329,25 @@ def _quick(method, path, params, body=None):
     except Exception:
         return None
     return payload.get("result") if payload.get("ok") else None
+
+
+@contextlib.contextmanager
+def _at_most(seconds):
+    """整段最多 seconds 秒。urlopen 的 timeout 只管每一次讀取，總覽有一兩 MB、核心忙的時候分很多次才送完，加起來會遠超過。
+    只有有時限的 hook 用：計時器只能設在主執行緒，其他情況照 urlopen 的 timeout。"""
+    if _hook_deadline is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(*_):
+        raise _TooSlow()
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def show(result):
@@ -1856,7 +1942,7 @@ def main(argv=None):
         sys.exit(tr("--session 和 --user 只能選一個"))
     actor = USER if a.as_user else a.session
     if a.cmd == "hook":
-        return hook()
+        return hook(process_age())
     if a.cmd == "local":
         from rooms import local
         return local.serve()

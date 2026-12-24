@@ -804,6 +804,12 @@ def make_handler(core, remote=False):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    # 標準庫只排 5 個：一有新事件，幾十條長輪詢同時回來重連就滿了，多的那幾個要等系統 1 秒、3 秒後重試才連得上
+    request_queue_size = 128
+    daemon_threads = True
+
+
 def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
     auto = remote_port == "auto"
     remote_port = 0 if auto else int(remote_port or 0)
@@ -816,12 +822,10 @@ def serve(data_dir, host="127.0.0.1", port=8775, remote_port=0):
         except Exception:
             print("Friends disabled: check local configuration, relay binding and libraries", file=sys.stderr, flush=True)
     if auto or remote_port:
-        remote = ThreadingHTTPServer((host, remote_port), make_handler(core, remote=True))
-        remote.daemon_threads = True
+        remote = Server((host, remote_port), make_handler(core, remote=True))
         threading.Thread(target=remote.serve_forever, daemon=True).start()
         print(f"agent-rooms remote entry (key required) on http://{host}:{remote.server_port}", flush=True)
-    server = ThreadingHTTPServer((host, port), make_handler(core))
-    server.daemon_threads = True
+    server = Server((host, port), make_handler(core))
     print(f"agent-rooms core on http://{host}:{server.server_port}  data={data_dir}", flush=True)
     server.serve_forever()
 

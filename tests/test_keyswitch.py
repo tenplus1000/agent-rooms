@@ -473,7 +473,7 @@ class JudgeKeyRefused(LiveServer):
 
     def test_core_wires_itself_to_the_judge(self):
         with mock.patch.object(judge, "on_key_refused", None, create=True), \
-                mock.patch("rooms.server.ThreadingHTTPServer") as server, tempfile.TemporaryDirectory() as tmp:
+                mock.patch("rooms.server.Server") as server, tempfile.TemporaryDirectory() as tmp:
             serve(tmp)
             self.assertTrue(server.return_value.serve_forever.called)
             self.assertEqual(judge.on_key_refused.__name__, "judge_key_refused")
