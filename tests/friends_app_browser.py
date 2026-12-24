@@ -90,6 +90,9 @@ def check():
         expect(b.locator("[data-mecard]")).not_to_contain_text("朋友")
         click(right, "自己回覆")
         right.locator("#letter").fill("好，週六下午三點見。")
+        b.wait_for_function("document.querySelector('#appPage iframe').typed")
+        b.evaluate("openPushedRoom('friends')")
+        assert right.locator("#letter").input_value() == "好，週六下午三點見。", "點通知弄丟寫到一半的信"
         click(right, "預覽全文")
         click(right, "確認送出這一則")
         expect(left.locator(".letter")).to_have_count(2)

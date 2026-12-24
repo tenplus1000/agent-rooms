@@ -3987,7 +3987,7 @@ def _():
 
     check("App：地圖不擋通知", js("!!apk && mobileLayout() && dmInFront()") and viewing())
     js("openToolPane({id:'test', name:'測試工具', url:'about:blank'})")
-    js(f"openPushedRoom('{dm}')")
+    js(f"openWin('{dm}')"); settle()                # 不從通知進（那會先收起面板），直接造出被蓋住的樣子
     check("App：工具頁蓋住維修私訊，通知照跳", visible("#toolpane") and js(f"chatId === '{dm}'") and viewing())
     tap("#toolpane header button:last-child")
     check("App：只擋眼前的維修私訊", visible(".activeChat") and viewing(dm))
@@ -3999,8 +3999,8 @@ def _():
     check("App：返回房間又只擋這間", viewing(r1))
     tap(".activeChat [data-act=manage]")
     check("App：管理面板蓋住房間，通知照跳", visible(".mobilePanel") and viewing())
-    js(f"openPushedRoom('{r2}')")
-    check("App：點通知切房仍被面板蓋住，通知照跳", visible(".mobilePanel") and js(f"chatId === '{r2}'") and viewing())
+    js(f"openWin('{r2}')"); settle()
+    check("App：底下換了房仍被面板蓋住，通知照跳", visible(".mobilePanel") and js(f"chatId === '{r2}'") and viewing())
     js(f"closeWin('{r2}'); closeTop()"); settle()
     tap(".activeChat header > button:last-child")
     check("App：關房後回到私訊，只擋私訊", viewing(dm))
@@ -4014,6 +4014,112 @@ def _():
     check("App：上滑進常駐私訊，只擋常駐私訊", viewing(resident))
     gesture((*center(".activeChat header .t"), 0, 130))
     check("App：下滑回地圖，常駐私訊也照跳", not visible(".win") and viewing())
+
+
+# 會蓋在對話上的畫面：怎麼打開、打開後看得到什麼
+COVERS = [
+    ("待辦看板", "store.set('todoLayer','board'); mePanel('todo')", ".mep .plan-stage"),
+    ("記事本", "store.set('todoLayer','note'); mePanel('todo')", ".mep textarea.notebook"),
+    ("行程", "mePanel('cal')", ".mep .me-cal"),
+    ("公告", "mePanel('notice')", ".mep .announcements"),
+    ("設定", "openSettings()", ".mobilePanel"),
+    ("左欄", "mobileDrawer(true)", "#drawerShade"),
+    ("白板", "showBoard('{room}')", ".layer .dialog textarea"),
+    ("管理", "mobileManage('{room}')", ".mobilePanel"),
+    ("資料夾", "mobileFolder('{room}')", ".mobilePanel"),
+    ("本機工具", "openToolPane({id:'test', name:'測試工具', url:'about:blank'})", "#toolpane header"),
+    ("說明", "helpPanel()", "#helpPanel"),
+    ("導覽", "tourStart([TOUR_TOPICS.find(t => t.id === 'top')])", ".driver-popover, .layer .dialog"),
+]
+OVER = ".layer, .pop, #toolpane header, .driver-popover, body.drawer #drawerShade"
+
+
+@section("通知收面板", 65)
+def _():
+    dm = call("POST", "/api/dm", session="m")["room_id"]
+
+    def push_to(rid):
+        js(f"openPushedRoom('{rid}'); 0"); until(f"!!S.wins['{rid}'] && !document.querySelector('.layer')"); settle()
+
+    def front(rid):
+        """畫面正中央就是這個對話，上面沒有東西蓋著。"""
+        return js("document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.win')?.dataset.win") == rid and not visible(OVER)
+
+    for name in ("手機", "App"):
+        device(True) if name == "手機" else load_apk()
+        # 照使用者的走法：左欄 → 個人 → 待辦看板的畫布 → 點通知
+        js("store.set('meTab','todo'); store.set('todoLayer','board'); store.set('boardMode','canvas')")
+        tap("#mobileMenu"); tap("#quota [data-mecard]"); until("!!document.querySelector('.mep .plan-stage.canvas')")
+        opened = visible(".mep .plan-stage.canvas")
+        push_to(dm); shot(f"通知收面板-{name}")
+        check(f"{name}：開著待辦畫布點通知，畫布和左欄收起、停在私訊", opened and front(dm))
+        check(f"{name}：瀏覽器的返回只剩私訊這一層", js("history.state?.roomsDepth === layerDepth() && S.layers.at(-1).id") == js(f"S.wins['{dm}'].layer"))
+        js("mePanel('todo')"); settle()
+        tap(".mep .me-close")
+        check(f"{name}：在私訊上再開個人、按關閉，還在私訊", front(dm))
+        js("mePanel('todo')"); settle(); push_to(dm)
+        check(f"{name}：私訊本來就開著，點同一則私訊的通知也收起畫布", front(dm))
+        js(f"openWin('{r1}'); mePanel('todo')"); settle(); push_to(dm)
+        check(f"{name}：先開著別間房和畫布，點通知停在私訊", front(dm))
+        back()
+        check(f"{name}：按返回關掉看得見的私訊，回到底下那間房", front(r1))
+        js(f"closeWin('{r1}')"); settle()
+
+    for mobile in (True, False):
+        device(mobile); size = "手機" if mobile else "電腦"
+        for name, opener, shown in COVERS:
+            if not mobile and name in ("左欄", "管理", "資料夾", "本機工具"):
+                continue                      # 電腦沒有這幾層，或是開在旁邊不蓋住對話
+            js(opener.replace("{room}", r1) + "; 0"); until(f"!!document.querySelector({json.dumps(shown)})")
+            opened = visible(shown)
+            push_to(dm); until(f"!document.querySelector({json.dumps(shown)})", 2)
+            check(f"{size}：開著{name}點通知，收起來、停在私訊", opened and visible(f'.win[data-win="{dm}"]') and not visible(OVER) and js("S.layers.at(-1).id") == js(f"S.wins['{dm}'].layer"))
+            js(f"closeWin('{dm}')"); settle()
+            check(f"{size}：{name}收起後關私訊，沒有殘留的層", js("S.layers.length") == 0 and js("!history.state?.roomsDepth"))
+
+    # 面板裡有還沒存的字：點通知時留著面板，對話開在後面，收掉面板就到
+    for mobile in (True, False):
+        device(mobile); size = "手機" if mobile else "電腦"
+        press = tap if mobile else (lambda sel: (click(*center(sel)), settle()))
+        field = ".layer textarea.board-edit"
+
+        def board(text):
+            js(f"openWin('{r1}'); 0"); until(f"!!S.wins['{r1}']")
+            js(f"showBoard('{r1}'); 0"); until(f"!!document.querySelector('{field}')")
+            press(field)
+            if text:
+                type_text(text); settle(0.3)
+
+        def pushed():
+            js(f"openPushedRoom('{dm}'); 0"); until(f"!!S.wins['{dm}']"); settle()
+
+        def top():
+            return js(f"document.querySelector('.layer') === null && S.layers.at(-1).id === S.wins['{dm}']?.layer")
+
+        board("寫到一半的規矩"); pushed(); shot(f"白板沒存點通知-{size}")
+        check(f"{size}：白板打字沒存點通知，白板和字都還在", visible(field) and "寫到一半的規矩" in js(f"document.querySelector('{field}').value"))
+        press(".layer .dialog .row button:last-child"); until("!document.querySelector('.layer')")
+        check(f"{size}：按存檔後真的存好，畫面停在通知的私訊", top() and "寫到一半的規矩" in json.dumps(call("GET", f"/api/rooms/{r1}/whiteboard"), ensure_ascii=False))
+        js(f"closeWin('{dm}')"); settle()
+        board("不要的字"); pushed(); back()
+        check(f"{size}：按返回先收看得見的白板，不是後面的私訊", top())
+        js(f"closeWin('{dm}')"); settle()
+        board(""); pushed()
+        check(f"{size}：白板只點進去沒改字，照樣收起", top())
+        js(f"closeWin('{dm}'); closeWin('{r1}')"); settle()
+        js("mePanel('notice'); 0"); until("!!document.querySelector('.announcements textarea')")
+        press(".announcements textarea"); type_text("還沒送的公告"); pushed()
+        check(f"{size}：公告寫到一半點通知，字也還在", js("document.querySelector('.announcements textarea')?.value") == "還沒送的公告")
+        press(".mep .me-close")
+        check(f"{size}：再按關閉只關個人面板，停在私訊", top())
+        js(f"closeWin('{dm}')"); settle()
+
+    # 對話裡的搜尋、電腦旁邊的工具窄窗不是蓋在上面的東西，照舊留著
+    device(False)
+    js("openToolPane({id:'test', name:'測試工具', url:'about:blank'}); 0"); settle()
+    js(f"openWin('{r1}'); 0"); until(f"!!S.wins['{r1}']"); js(f"openFind('{r1}')"); settle()
+    push_to(dm)
+    check("電腦：點通知不收旁邊的工具窄窗和別間房的搜尋", visible("#toolpane header") and visible(f'.win[data-win="{r1}"] .find'))
 
 
 @section("@ 名單", 10)

@@ -19,6 +19,7 @@ addEventListener('message',e=>{
  }
  call=data=>request('mail',data)
  copy=text=>request('copy',text)
+ wrote=()=>port.postMessage({action:'typed',data:!!$('letter').value})
  invited=e.data.invitation||''
  refresh()
 },{once:true})

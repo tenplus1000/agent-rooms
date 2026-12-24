@@ -95,9 +95,9 @@ function ask(text,value){
 }
 function btn(text,fn,cls=''){const n=el('button',text,cls);n.onclick=fn;return n}
 let invited='',state,current='',reply='',last='',busy=false
-let call,copy,simulation=()=>{}
+let call,copy,simulation=()=>{},wrote=()=>{}
 function error(msg=''){$('error').hidden=!msg;$('error').textContent=msg}
-function reset(){reply='';$('letter').value='';$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
+function reset(){reply='';$('letter').value='';wrote();$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
 function select(id){if(current!==id)reset();current=id;render()}
 function focusArticle(){if(innerWidth<=720)$('page').scrollIntoView({block:'start'})}
 async function act(op,args={}){
@@ -161,6 +161,7 @@ $('save').onclick=()=>act('settings',{contacts:['agent','backup','third'].map(id
  limit:+$('limit').value,hours:+$('hours').value,wakes:+$('wakes').value,rounds:+$('rounds').value,approval:$('approval').value})
 $('load').onclick=()=>act('members')
 $('owner').ontoggle=()=>{if($('owner').open)act('members')}
+$('letter').oninput=()=>wrote()
 $('review').onclick=()=>act('draft',{fid:current,text:$('letter').value,reply})
 $('ask').onclick=()=>act('delegate',{fid:current,agent:state.agent,reply,note:$('letter').value})
 $('reset').onclick=reset

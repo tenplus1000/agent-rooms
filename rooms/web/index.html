@@ -1783,12 +1783,12 @@ function syncChat() {
   hideSuggest(); fitInput(); drawAttach(); drawReply(S.attach); updateTarget(); mobileDrawer(false); dmSync();
 }
 
-function mobilePanel(title, afterClose) {
+function mobilePanel(title) {
   const box = el("div", { class: "dialog mobilePanel", role: "dialog", "aria-label": title },
     el("h3", {}, document.createTextNode(title), el("button", { text: "關閉", on: { click: closeTop } })));
   const layer = el("div", { class: "layer", on: { click: e => { if (e.target === layer) closeTop(); } } }, box);
   document.body.append(layer);
-  pushLayer(() => { layer.remove(); afterClose?.(); });
+  pushLayer(() => layer.remove());
   return box;
 }
 async function mobileFolder(roomId) {
@@ -4086,7 +4086,7 @@ async function openFind(roomId) {
     el("button", { text: "↑", title: "往前一則（Enter）", on: { click: () => go(-1) } }),
     el("button", { text: "↓", title: "往後一則（Shift+Enter）", on: { click: () => go(1) } }),
     el("button", { text: "✕", title: "關掉搜尋（Esc）", on: { click: () => f.close() } }));
-  const id = pushLayer(() => f.close());
+  const id = f.layer = pushLayer(() => f.close());
   f.close = () => {
     removeLayer(id);
     bar.remove(); delete w.find;
@@ -5050,7 +5050,7 @@ function calTab(host) {
   async function add() {
     try { await api("POST", "/api/calendar", { date: date.value, time: time.value.trim(), title: title.value, note: note.value }); }
     catch (e) { return toast("沒成功：" + e.message); }
-    title.value = time.value = note.value = ""; await reload(); if (!mobileLayout()) title.focus();
+    title.value = time.value = note.value = ""; fieldWas.delete(date); await reload(); if (!mobileLayout()) title.focus();
   }
   async function remove(e) {
     if (!await dialog({ title: "刪除這個行程？", text: `${e.date} ${e.time || ""} ${e.title}`, ok: "刪除", danger: true })) return;
@@ -6159,7 +6159,7 @@ function openCores() {
   draw();
 }
 function openSettings() {
-  const box = mobilePanel("設定", () => { if (apk) apk.settingsLayer = null; });
+  const box = mobilePanel("設定");
   box.parentElement.classList.add("topForm");
   notifySettings(box);
   box.append(el("div", { class: "line" },
@@ -6183,7 +6183,6 @@ function openSettings() {
       el("small", { text: location.origin }));
     box.append(el("div", { class: "line" }, label, coreButton()));
   }
-  if (apk) apk.settingsLayer = S.layers.at(-1)?.id;
   clipboardSettings(box);
   languageSettings(box);
   contextSettings(box);
@@ -6868,6 +6867,29 @@ function toggleLayer(id, open, close) {
   else if (!S.layers.some(l => l.id === id)) pushLayer(close, id);
 }
 function closeTop() { closeLayer(S.layers.at(-1)?.id); }
+function underChat() {
+  const under = new Set(["selection", "page"]);
+  for (const w of Object.values(S.wins)) under.add(w.layer).add(w.find?.layer);
+  if (!mobileLayout()) under.add(S.pane?.layer);
+  return under;
+}
+// 從通知進對話前，先收起蓋在對話上的每一層（從最上面收起）。留著的話，新開的對話登記在它們後面、畫面上卻被蓋住，
+// 按關閉或返回會先關掉看不見的對話。只留對話本身、對話裡的搜尋，和對話底下的選取與手機首頁；電腦的工具窄窗在旁邊，也不收。
+// 面板裡有還沒存的字就整疊留著，回傳 false。
+function closeCovers() {
+  if (unsaved()) return false;
+  const under = underChat();
+  for (const l of S.layers.slice().reverse()) if (!under.has(l.id)) closeLayer(l.id);
+  return true;
+}
+// 面板裡他自己打的字：點進去時記下原本的內容，現在不一樣就是還沒存。記事本關掉時自己會存；搜尋、日期和密碼不算。
+const fieldWas = new WeakMap();
+addEventListener("focusin", e => { if (e.target.matches?.("textarea, input:not([type])") && !fieldWas.has(e.target)) fieldWas.set(e.target, e.target.value); });
+function unsaved() {
+  return [...document.querySelectorAll(".layer, .pop")].some(box =>
+    [...box.querySelectorAll("textarea:not(.notebook), input:not([type])")].some(f => fieldWas.has(f) && f.value !== fieldWas.get(f)) ||
+    [...box.querySelectorAll("iframe")].some(f => f.typed));
+}
 
 // history 只記深度，不寫房號、草稿或鑰匙。導覽裡示範開的面板隨導覽一起收。
 function layerDepth() {
@@ -7611,6 +7633,7 @@ function friendsBox(host, invitation, denied) {
     // arbitrary endpoint, resident identity or room API is exposed to it.
     port1.onmessage = async ({ data: { id, action, data } }) => {
       if (!frame.isConnected) return;
+      if (action === "typed") { frame.typed = data === true; return; }      // 信寫到一半：點通知時別把它收掉
       try {
         let result;
         if (action === "copy" && typeof data === "string" && data.startsWith("agentrooms://friends/#invite="))
@@ -7843,16 +7866,23 @@ if (pwa.secure) {
 }
 // 點通知進來：網址帶 ?room=R…（App 沒開時）或 service worker 傳訊息（App 開著時）
 async function openPushedRoom(roomId) {
+  const clear = closeCovers(), covers = S.layers.slice();
   if (roomId === "friends" || /^friends#invite=[A-Za-z0-9_-]{1,4000}={0,2}$/.test(roomId)) {
     if (!S.ov) await refresh();
+    if (!clear && appPage?.mailbox && roomId === "friends") return;      // 正在寫信，收件箱自己會更新
     return openFriends(roomId.slice(7));
   }
-  closeLayer("appPage");
-  if (apk) { closeLayer(apk.settingsLayer); mobileDrawer(false); }
   if (!S.ov || (apk && !roomOf(roomId))) await refresh();
   if (!S.ov || !roomOf(roomId)) { toast("找不到這間房：" + roomId); return; }
   hiddenSeq[roomId] = 0; store.set("hidden", hiddenSeq);
-  return openWin(roomId);
+  const opening = openWin(roomId);
+  // 面板還留著：對話開在它們後面，層的順序也排在後面。關閉和返回先收看得見的面板，收完就是這個對話。
+  if (!clear) {
+    const w = S.wins[roomId], own = S.layers.findIndex(l => l.id === w?.layer);
+    const first = S.layers.findIndex(l => covers.includes(l) && !underChat().has(l.id));
+    if (first >= 0 && own > first) S.layers.splice(first, 0, ...S.layers.splice(own, 1));
+  }
+  return opening;
 }
 function openRoomFromUrl() {
   const q = new URLSearchParams(location.search), room = q.get("room");
