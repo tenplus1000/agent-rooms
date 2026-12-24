@@ -557,7 +557,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .msg .meta { color: var(--dim); font-size: 11px; }
 .msg .meta b { color: var(--text); }
 .replyBtn { opacity: 0; margin-left: 8px; padding: 0 5px; color: var(--accent); font-size: 12px; }
-.msg:hover .replyBtn, .replyBtn:focus-visible { opacity: 1; }
+.msg:hover .replyBtn, .replyBtn:is(:focus-visible, .driver-active-element) { opacity: 1; }
 .replyQuote, .replyDraft { display: flex; align-items: center; max-width: 100%; box-sizing: border-box; text-align: left;
   padding: 5px 9px; border: 0; border-left: 3px solid var(--accent); border-radius: 5px; background: rgba(110,160,190,.13); }
 .replyQuote { margin: 4px 0 6px; }
@@ -6691,6 +6691,11 @@ const TOUR_TOPICS = [
       text: "<p>你發的訊息會標「手機」、「電腦」或「電腦視窗」，成員也看得到。你在手機上時，要在電腦做的事它會先自己做完。</p><p>成員轉述你說過的話時，訊息下面標「✓ 原話查到」（附在哪、什麼時候）或「✗ 查無」。標查無的那句，先別當成你說的。</p>" },
     { desk: false, sel: () => [...document.querySelectorAll(".win.activeChat .msg .copymsg")].at(-1), where: "（這間房還沒有訊息）", demo: { win: true }, title: "複製整則訊息",
       text: "每則訊息標題列最後的小圖示：點一下，整則文字就進剪貼簿。只要其中一段，就長按文字自己選，選取不會跑到別則去。" },
+    { sel: () => [...document.querySelectorAll(".win .msg .replyBtn")].at(-1), where: "（這間房還沒有訊息）", demo: { win: true }, side: "right", title: "回覆某一則",
+      text: "滑鼠移到訊息上，時間旁邊會出現「回覆」。按了以後，輸入框上方寫著你在回哪一則，按 × 取消；打好的字會留著。送出後點引用，就跳回原文並標出來。私訊也一樣。",
+      phone: { sel: () => [...document.querySelectorAll(".win.activeChat .msg:has(.meta) .body")].at(-1), text: "手指放在訊息上往左拉，箭頭變色再放開。輸入框上方會寫著你在回哪一則，按 × 取消；打好的字會留著。送出後點引用，就跳回原文並標出來。私訊也一樣。" } },
+    { sel: () => [...document.querySelectorAll((mobileLayout() ? ".win.activeChat" : ".win") + " .msg .msgref")].at(-1), where: "（這間房的訊息還沒有寫到哪房第幾則）", demo: { win: true }, side: "right", title: "訊息裡的「R10 #1124」",
+      text: "訊息寫到哪房第幾則時可以點，會跳到那間房的那一則並標出來。只寫「#1124」就是同一間房的。那則不在了、或房間已封存，會告訴你。每則的編號寫在訊息時間旁邊。" },
     { title: "附件、圖片和排版",
       text: "<p>附件按「下載」，存下來是原本的檔名。</p><p>點圖片放大看：滾輪或點一下放大（手機用兩指、點兩下），拖曳移動；原大小時左右滑換張。</p><p>訊息支援簡單的 Markdown：粗體、清單、標題、連結、程式碼、表格。表格太寬時，在表格上左右捲。</p>" },
   ] },

@@ -3619,7 +3619,7 @@ def tour_fixture():
     tool = call("POST", "/api/tools", name="導覽工具", category="dashboard", url=BASE + "/")["id"]
     call("POST", "/api/tools/link", id=tool, room_id=room)
     call("POST", f"/api/rooms/{room}/post", text="第一則")
-    call("POST", f"/api/rooms/{room}/post", text="@user 這裡等你回", **{"as": "tw"})
+    call("POST", f"/api/rooms/{room}/post", text=f"@user 這裡等你回，背景在 {room} #1", **{"as": "tw"})
     dm = call("POST", "/api/dm", session="tw")["room_id"]
     call("POST", f"/api/rooms/{dm}/post", text="好了嗎")
     call("POST", "/api/ack", session="tw", room_id=dm, seq=call("GET", f"/api/rooms/{dm}/history")[-1]["seq"])
@@ -3701,7 +3701,7 @@ def check_tour(mobile, room):
             print("   ", bad[-1], got["box"]); shot(device + "導覽有問題-" + str(len(seen)))
         elif os.environ.get("TOUR_SHOTS"):
             shot(f"{device}導覽-{len(seen):02d}-{got['title'].replace('/', '')[:16]}")
-        elif mobile and got["title"] in ("附檔", "開通知", "維修與常駐：兩個職位鈕", "直接翻到常駐私訊", "切換核心"):
+        elif mobile and got["title"] in ("附檔", "開通知", "維修與常駐：兩個職位鈕", "直接翻到常駐私訊", "切換核心", "回覆某一則", "訊息裡的「R10 #1124」"):
             shot("手機導覽：" + got["title"].split("：")[0])
         was = js("document.querySelector('.driver-popover-progress-text').textContent")
         press(".driver-popover-next-btn")
@@ -5769,7 +5769,7 @@ def _():
     check("電腦「？」有私訊、通知與設定、手機與 App 三個主題", js("['dm', 'settings', 'phone'].every(id => document.querySelector(`#helpPanel [data-topic=\\\"${id}\\\"]`))"))
     key("Escape"); settle(0.3)
     for tid, words in (("dm", ("輸入框左邊這顆", "按「私訊」", "訊息標題列的名字", "背景成員和遠端成員", "小泡泡", "小紅點", "主動私訊", "正在回答…", "立刻送", "不能立刻送", "成員自己的視窗")),
-                       ("talk", ("輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
+                       ("talk", ("時間旁邊會出現「回覆」", "跳到那間房的那一則", "輸入框貼上截圖", "把檔案拖進視窗", "程式碼、表格", "電腦視窗", "原話查到", "查無", "原本的檔名", "負責人排第一")),
                        ("view", ("點空白處取消選取",)), ("member", ("做事中先不打擾",)), ("join", ("--worktree", "room merge", "沒合的東西")),
                        ("pending", ("超過三條",)),
                        ("settings", ("記下名稱和網址", "正開著那個對話", "送一則測試", "@ 別人", "語言", "成員上下文", "有新版本", "重新載入", "連線中斷", "上面「設定」、下面「?」", "密碼管理程式標成機密的不送", "狀態通知上的「傳到電腦」", "這台裝置現在開著還是關著")),
