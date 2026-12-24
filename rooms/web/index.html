@@ -1680,7 +1680,9 @@ function mobileHelp() {
       "頂列的職位鈕要按住 0.6 秒拿起來再拖，短按和滑過都不會帶走他。",
       "在房裡輸入 @ 選人。點管理可以換" + OWNER() + "、移房、上下線和暫停房間。",
       "@ 名單先列這間房的人，再來是維修、常駐，分隔線下面是其他房的人。",
-      "點個人，再到待辦裡看記事本和看板。"]],
+      "點個人，再到待辦裡看記事本和看板。",
+      "「個人」的「公告」寫一段有期限的話，各房主持醒來時會看到，不會叫醒誰。",
+      "接了朋友中繼時，「個人」多一個「朋友」分頁：收信、回覆、邀請。"]],
     ["dm", "私訊", [
       "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
       "點成員再按「私訊」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
@@ -6940,6 +6942,8 @@ const TOUR_TOPICS = [
       text: "判斷層（本機的 acc 和判官）提出、但掛不到畫面上任何一個點的建議，例如過期的記憶條目、或不在畫面上的對話。點開逐則看原因和依據，每一則按「接受」或「拒絕」，決定後馬上執行。屬於某個成員的建議在那個成員的 acc 裡看。要本機小幫手開著才有。導覽不會按任何一顆。" },
     { sel: () => document.querySelector(".dialog.mep") || document.querySelector("[data-mecard]"), where: "（登入畫面後，左邊會有「個人」）", demo: { panel: "cal" }, title: "個人：行程與待辦", wide: true,
       text: "「個人」下方顯示待辦、近期行程和未讀朋友信的數量。數量是 0 的那項會省略。<p><b>行程</b>分頁可以新增或刪除行程。新增時填日期和名稱，時間、備註可省略。全域角色看得到全部，標了房間的行程也會讓那間房的成員看到。</p><p><b>待辦</b>分成「記事本」和「看板」。記事本只有你能編輯，打字停一下就自動存。停 30 秒後，看板管理者（預設常駐）會收到通知來整理成專案卡。你可以回記事本修改文字。</p>" },
+    { sel: ".mep .announcements form", demo: { panel: "notice" }, title: "個人裡的公告",
+      text: "在「個人」的「公告」分頁寫一段有期限的話，例如這兩天哪個帳號可以多用。到期前，各房主持和全域角色每次因為別的事醒來都會看到，不會特地叫醒誰，也不會貼到房間。到期時間是台北時間，下面的清單可以刪除。" },
     { available: () => S.ov?.friends, sel: ".mep [data-metab=friends]", demo: { panel: "cal" }, title: "個人裡的朋友",
       where: "（核心設好朋友中繼後才有這個分頁）", text: "在「個人」的「朋友」分頁收信、回覆和邀請朋友。「個人」下方的「朋友 1」表示有一封未讀信。" },
     { sel: () => document.querySelector(".dialog.mep .plan-card:not(.behind) [data-cardstatus]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, title: "看板的狀態與分工",
@@ -6956,7 +6960,7 @@ const TOUR_TOPICS = [
       text: "點帳號卡出選單：「改」（資料夾、提醒線）和「拿掉」（只是不在這裡顯示，帳號本身不受影響）；最下面「＋ 加帳號」新增；標題旁 ↻ 現在重查、◂ 把整欄收成一個「額度 ▸」小標籤。帳號設定存在這台電腦，每台機器各自一份。" },
   ] },
   { id: "settings", name: "通知與設定", steps: [
-    { sel: "#deskSettings", side: "bottom", phone: { sel: "#mobileSettings", text: "右上角「設定」，在「？」上面：通知、重新載入、震動、剪貼簿同步、語言、成員上下文。" }, title: "設定",
+    { sel: "#deskSettings", side: "bottom", phone: { sel: "#mobileSettings", text: "右上角「設定」，在「？」上面：通知、加到主畫面、重新載入、震動、成員站位、剪貼簿同步、語言、成員上下文。" }, title: "設定",
       text: "右上角兩顆上下排：上面「設定」、下面「?」。「設定」裡有通知、重新載入、剪貼簿同步、語言和成員上下文。用鑰匙登入的頁面還有「這台的鑰匙」。" },
     { sel: ".mobilePanel [data-notifyset]", demo: { panel: "settings" }, title: "開通知",
       text: () => apk ? "按「設定」打開「連線與通知」：開「常駐連線」，選「一般」或「跳出式（緊急）」，按「儲存」並允許通知。"
@@ -6973,6 +6977,8 @@ const TOUR_TOPICS = [
     { sel: () => document.querySelector(".mobilePanel [data-cores]")?.closest(".line"), where: "（用 https 網址打開，或用安卓 App 時才有）", demo: { panel: "settings" }, title: "切換核心",
       text: () => apk ? "有好幾套房間（例如筆電一套、雲端一套）時用這裡換。App 記著每套的名稱、網址和鑰匙，點名稱就切過去。連不上時，提示旁邊也有這顆。"
         : "有好幾套房間（例如筆電一套、雲端一套）時用這裡換：記下名稱和網址，點名稱就打開那一套。鑰匙和通知每個網址各自設定，第一次過去要在那裡輸入鑰匙。連不上時，提示旁邊也有這顆。" },
+    { sel: () => document.querySelector(".mobilePanel [data-member-layout]")?.closest(".line"), demo: { panel: "settings" }, title: "成員站位",
+      text: "地圖上房裡的人怎麼站。「分散」每層五個人、名字不疊，人多時點屋頂的箭頭換層。「集中」全部排在地板中央，不分層，人多時名字會疊在一起。按了馬上重畫，所有裝置共用。" },
     { sel: () => document.querySelector(".mobilePanel [data-names]")?.closest(".line"), demo: { panel: "settings" }, title: "地圖房名固定大小",
       text: "預設關，房名跟著地圖一起縮放。開了之後，地圖縮小房名也看得清楚。只存在這台裝置。" },
     { sel: () => document.querySelector(".mobilePanel [data-reload]")?.closest(".line"), demo: { panel: "settings" }, title: "重新載入與新版本",
@@ -7060,7 +7066,7 @@ const tourDemo = {
     return r ? r.room_id : null;
   },
   state() { return this.st = this.st || { prev: null, opened: null, winId: null, panel: null, layers: [], typed: null, typedWas: "",
-    view: { ...S.view }, fitted: S.fitted, screen: { map: document.body.classList.contains("mobileMap"), page: mobilePage } }; },
+    view: { ...S.view }, fitted: S.fitted, meTab: store.get("meTab", "cal"), screen: { map: document.body.classList.contains("mobileMap"), page: mobilePage } }; },
   apply(d = {}) {
     if (typeof d === "function") d = d();
     const st = this.state();
@@ -7143,6 +7149,7 @@ const tourDemo = {
     else if (name === "tidy") { if (!S.tidyClose) tidyPanel(); }
     else if (name === "cal") mePanel("cal");
     else if (name === "todo") mePanel("todo");
+    else if (name === "notice") mePanel("notice");
     else if (name === "loose") { if ((S.loose || []).length) loosePanel(); }
     else if (name === "settings") openSettings();
     else if (name === "drawer") mobileDrawer(true);
@@ -7151,7 +7158,6 @@ const tourDemo = {
     else if (name === "folder") mobileFolder(this.roomId());
     else if (name === "manage") mobileManage(this.roomId());
     else if (name === "rolePick") dialog(assignDialog("maintainer", rolePool()));      // 只示範長相：導覽一走開就關，不會指定
-    else if (name === "manage") { this.select(); const id = this.roomId(); if (id) mobileManage(id); }
     else if (name === "dot" || name === "dotMore") {
       const dot = tourDot(), room = dot && roomOf(dot.closest("[data-room]")?.dataset.room);
       const m = room?.members.find(x => x.session === dot.dataset.session);
@@ -7171,11 +7177,11 @@ const tourDemo = {
   },
   restore() {
     if (!this.st) return;
-    const { view, fitted, screen } = this.st;
+    const { view, fitted, meTab, screen } = this.st;
     this.apply({});
     if (mobileLayout()) this.screen(screen.map, screen.page);
     this.st = null;
-    S.view = view; S.fitted = fitted; applyView(); placeRoombar();
+    S.view = view; S.fitted = fitted; store.set("meTab", meTab); applyView(); placeRoombar();
     hideSuggest();
   },
 };
