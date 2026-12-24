@@ -39,6 +39,49 @@ class HostingTest(unittest.TestCase):
         with open(d / "t.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"who": "user", "session": session, "at": at, "text": text}, ensure_ascii=False) + "\n")
 
+    # ── 純狀態通知：記下來、不叫醒 ──
+
+    def catch_up(self, session):
+        """把累積的都收完，之後只剩新發生的。"""
+        while self.core.listen(session, wait=0)["events"]:
+            pass
+
+    def test_status_notices_do_not_wake_but_ride_along_with_the_next_call(self):
+        for s in ("s-a", "s-b", "s-g"):
+            self.catch_up(s)
+        start = self.core.history(USER, self.r1)[-1]["seq"]
+        self.core.register("s-c", "claude", "丙")
+        self.core.move(USER, "s-c", self.r1)
+        self.core.set_off(USER, "s-c", True)
+        self.core.set_off(USER, "s-c", False)
+        self.core.rename_room(USER, self.r1, "一號新名")
+        self.core.move(USER, "s-c", None)
+        kinds = ["join", "off", "on", "room_renamed", "leave"]
+        self.assertEqual([e["type"] for e in self.core.history(USER, self.r1) if e["seq"] > start], kinds)
+        for s in ("s-a", "s-b", "s-g"):                      # Claude、Codex、全域角色都是同一個監聽
+            self.assertEqual(self.core.listen(s, wait=0, triggers_only=True, consume=False)["events"], [], s)
+        self.core.post(USER, self.r1, "@甲 看一下")
+        got = self.core.listen("s-a", wait=0, triggers_only=True)["events"]
+        self.assertEqual([e["type"] for e in got], kinds + ["post"])
+
+    def test_owner_change_wakes_nobody_and_both_owners_see_it_later(self):
+        self.core.move(USER, "s-b", self.r2)                 # 新負責人人在別間
+        for s in ("s-a", "s-b", "s-g"):
+            self.catch_up(s)
+        self.core.set_owner(USER, self.r1, "s-b")
+        for s in ("s-a", "s-b", "s-g"):
+            self.assertEqual(self.core.listen(s, wait=0, triggers_only=True, consume=False)["events"], [], s)
+        self.core.post(USER, self.r1, "@甲 交接一下")
+        got = self.core.listen("s-a", wait=0, triggers_only=True)["events"]
+        self.assertEqual([e["type"] for e in got], ["owner", "post"])
+        self.core.post(USER, self.r2, "@乙 開始")
+        got = self.core.listen("s-b", wait=0, triggers_only=True)["events"]
+        self.assertEqual(sorted((e["room_id"], e["type"]) for e in got), [(self.r1, "owner"), (self.r2, "post")])
+        from rooms.cli import line_for
+        line = line_for(next(e for e in got if e["type"] == "owner"), "一號", "s-b", here=self.r2)
+        self.assertIn("不是你現在所在的房", line)
+        self.assertEqual(self.core.listen("s-b", wait=0)["events"], [])       # 收過就不再送
+
     # ── 移房不動負責人 ──
 
     def test_moving_never_changes_the_owner(self):

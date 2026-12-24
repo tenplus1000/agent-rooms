@@ -892,14 +892,16 @@ class Core:
             return self._room_view(room_id)
 
     def _assign_owner(self, actor, room_id, session, **extra):
-        """換負責人並記事件（拿著鎖時呼叫）。session 是 agent 時，他其他負責的房交還使用者。"""
+        """換負責人並記事件（拿著鎖時呼叫）。session 是 agent 時，他其他負責的房交還使用者。
+        換人只是狀態，不叫醒任何人；記在 tell，新舊負責人下次因為別的事醒來時看得到
+        （新負責人在別間也送得到；舊的已經不負責，人在別間就不送，跟以前一樣）。"""
         room = self.state["rooms"][room_id]
         before = room["owner"]
         released = self._release_hosting(actor, session, keep=room_id) if session != USER else []
         room["owner"] = session
-        wake = [s for s in (session, before) if s not in (actor, USER) and s in self.state["agents"]]
+        tell = [s for s in (session, before) if s not in (actor, USER) and s in self.state["agents"]]
         self._emit(room_id, "owner", actor, owner=session, owner_name=self.name_of(session),
-                   before_name=self.name_of(before), released=released, wake=list(dict.fromkeys(wake)), **extra)
+                   before_name=self.name_of(before), released=released, wake=[], tell=list(dict.fromkeys(tell)), **extra)
 
     def _release_hosting(self, actor, session, keep=None):
         """session 負責的房（keep 那間除外、專屬管道除外）交還使用者，回房號清單（拿著鎖時呼叫）。"""
@@ -3261,17 +3263,22 @@ class Core:
             for other in elsewhere:
                 events = self.events.get(other, [])
                 cursor = agent["cursor"].get(other, 0)
-                rows += [e for e in events if e["seq"] > cursor and session in e.get("wake", ())]
+                rows += [e for e in events if e["seq"] > cursor and self._for_him(session, e)]
         return room_id, rows
 
     @staticmethod
-    def _fit(session, rows, limit):
+    def _for_him(session, event):
+        """這則是給他的：要叫醒他（wake），或不叫醒、只要他下次醒來時看得到（tell）。叫不叫醒只看 wake。"""
+        return session in event.get("wake", ()) or session in event.get("tell", ())
+
+    @classmethod
+    def _fit(cls, session, rows, limit):
         """一次送不完時（例如剛進房、房裡已經有幾百則）：找他的事件一定送，其餘留最新的，
         前面省略的換成一則「還有幾則較早的紀錄」。依時間順序切會把派工埋在後面幾批，他回完第一批就說沒看到指派。
         省略的照樣看得到（read），游標照樣推到最後：不會一批一批補送舊的。"""
         if len(rows) <= limit:
             return rows
-        keep = {e["seq"] for e in rows if session in e.get("wake", ())}
+        keep = {e["seq"] for e in rows if cls._for_him(session, e)}
         for e in reversed(rows):
             if len(keep) >= limit - 1:
                 break

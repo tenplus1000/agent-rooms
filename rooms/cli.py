@@ -286,7 +286,7 @@ def line_for(event, room_name, me=None, here=None, codex=False, slack=False):
     kind = event["type"]
     if kind == "post" and event.get("dm"):
         head = dm_head(event, tr(DM_NOTE_SLACK if slack else DM_NOTE, USER_NAME))
-    elif here and event["room_id"] != here and me in (event.get("wake") or ()):
+    elif here and event["room_id"] != here and me in [*(event.get("wake") or ()), *(event.get("tell") or ())]:
         head += tr("〔不是你現在所在的房，回這間要{0}〕", tr('帶 room_id=') + event['room_id'] if codex else tr('加 --room ') + event['room_id'])
     if kind == "notice":
         return head + event["text"]
