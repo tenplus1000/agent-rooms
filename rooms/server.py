@@ -405,11 +405,15 @@ def make_handler(core, remote=False):
             return self.headers.get("X-Rooms-Sent-From") or ""
 
         @staticmethod
-        def _explain_dm(got):
-            """遠端成員自己讀事件、沒有成員規則可附：使用者的私訊在那一則的文字前面寫明是私訊、怎麼回。"""
-            from rooms.cli import dm_head_remote
-            return dict(got, events=[dict(e, text=dm_head_remote(e) + e["text"]) if e.get("dm") and e["type"] == "post" else e
-                                     for e in got["events"]])
+        def _explain_posts(got):
+            """遠端成員直接讀事件，文字前面也要有私訊規則與回覆的原文摘要。"""
+            from rooms.cli import dm_head_remote, reply_mark
+            def explain(e):
+                if e["type"] != "post" or not (e.get("dm") or e.get("reply_preview")):
+                    return e
+                head = dm_head_remote(e) if e.get("dm") else ""
+                return dict(e, text=head + reply_mark(e) + e["text"])
+            return dict(got, events=[explain(e) for e in got["events"]])
 
         @staticmethod
         def _quotes(given):
@@ -585,7 +589,7 @@ def make_handler(core, remote=False):
                 got = core.listen(a["session"], float(a.get("wait", 50)), int(a.get("limit", 200)),
                                    triggers_only=flag("triggers_only", "0"), consume=flag("consume", "1"),
                                    heartbeat=flag("heartbeat", "1"), now_only=flag("now_only", "0"), dm_alone=remote)
-                return self._explain_dm(got) if remote else got
+                return self._explain_posts(got) if remote else got
             if method == "POST" and path == "/api/send_now":
                 return core.send_now(actor, a["session"])
             if method == "POST" and path == "/api/not_now":

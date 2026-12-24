@@ -263,6 +263,13 @@ def sent_from_mark(event):
         else tr("〔{0} 從電腦視窗〕", USER_NAME) if where == "window" else ""
 
 
+def reply_mark(event):
+    preview = event.get("reply_preview")
+    if not preview:
+        return ""
+    return tr("〔回覆 #{0}：{1}「{2}」〕\n", event["reply_to"], preview["from_name"], preview["text"])
+
+
 def line_for(event, room_name, me=None, here=None, codex=False, slack=False):
     """room_name 可以是一個名字，或 {房號: 名字}（維修一次收到好幾間房的事件）。
     me：收到這則的人。這則 @ 了別人、判官順帶叫醒他時（event["fyi"]），前面標明只是讓他知道。
@@ -284,7 +291,7 @@ def line_for(event, room_name, me=None, here=None, codex=False, slack=False):
         if me and me in (event.get("fyi") or ()):
             head += tr(FYI_NOTE)
         quoted = "".join(tr("\n〔原話〕「{0}」{1}", q["text"], quote_mark(q)) for q in event.get("quotes") or [])
-        return head + sent_from_mark(event) + event["text"] + quoted + "".join(tr("\n〔附件〕{0}：{1}", f.get('name'), file_path(f['rel'])) for f in event.get("files") or [])
+        return head + reply_mark(event) + sent_from_mark(event) + event["text"] + quoted + "".join(tr("\n〔附件〕{0}：{1}", f.get('name'), file_path(f['rel'])) for f in event.get("files") or [])
     if kind == "task":
         note = tr("：{0}", event['note']) if event.get("note") else ""
         return head + tr("任務 {0} {1}（{2}）{3}{4}", event['task_id'], event['action'], event['status'], event['objective'], note)

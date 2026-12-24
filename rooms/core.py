@@ -1782,13 +1782,31 @@ class Core:
         """使用者那則訊息要記的來源；別人發的、沒帶、不認得的都不記（舊訊息也沒有這一欄）。"""
         return {"sent_from": given} if actor == USER and given in self.SENT_FROM else {}
 
+    def _reply_fields(self, room_id, seq):
+        """在持鎖、確認能看這間房後查原文。只摘這一層，舊頁不在畫面上也能顯示。"""
+        if seq is None:
+            return {}
+        if isinstance(seq, str) and re.fullmatch(r"[0-9]{1,16}", seq):
+            seq = int(seq)
+        # read_jsonl 可能跳過損壞的行，不能把陣列位置當成訊息序號。
+        rows = self.events.get(room_id, ())
+        original = next((e for e in reversed(rows) if e["seq"] == seq), None) if type(seq) is int else None
+        if not original or original["type"] != "post":
+            raise RoomError(tr("只能回覆這段對話裡已有的訊息"), 403)
+        text = original["text"].strip()
+        if not text and original.get("files"):
+            text = "📎 " + str(original["files"][0].get("name") or "")
+        excerpt = " ".join(text.split())
+        return {"reply_to": seq, "reply_preview": {"from_name": original["from_name"],
+                "text": excerpt[:160] + ("…" if len(excerpt) > 160 else "")}}
+
     def post(self, actor, room_id, text, judged=None, files=None, in_turn=False, via="page", quotes=None, sent_from="",
              stand_in=False, reply_to=None):
         """quotes：轉述的使用者原話，逐句比對後標在這則上（見 mark_quotes）。
         via：使用者身分的發言從哪裡發（server._via）。不是房間網頁的，發言者標成「<使用者>（經由 …）」，
         也不算使用者親自回到房裡（不解除暫停、不把互相 @ 的次數歸零）。
         sent_from：使用者人在哪送的（phone／desktop），成員看了知道他在不在電腦前。跟 via 是兩回事：via 是哪個程式發的。
-        reply_to：成員對話裡，這則在回使用者的第幾則（Slack 一則一串，分得出來）；沒給就是前面送到的都回了。
+        reply_to：這段對話裡的原訊息序號。成員回私訊時也用它指明回使用者的第幾則（Slack 一則一串，分得出來）；沒給就是前面送到的都回了。
         stand_in：轉送程式替沒回話的成員代貼的（見 dispatch.relay_if_silent）。記在事件上：這則是回答，收到的人不欠它回話。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
@@ -1801,12 +1819,13 @@ class Core:
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
+            reply = self._reply_fields(room_id, reply_to)
             if room.get("dm"):
                 if actor != USER:
                     if not self._dm_replying(room, reply_to):
                         self._require_dm_start(actor)      # 本機成員的回答走 dm_answer；自己開口的才經過這裡
                     self._dm_replied(room, reply_to)
-                return self._post_dm(room, actor, text, files, via, quotes, sent_from)
+                return self._post_dm(room, actor, text, files, via, quotes, sent_from, reply=reply)
             if room.get("desk") != actor:
                 self._require_perm(actor, "cross_room")      # 受限的職位只能在自己的專屬管道講話
             named_all = self._resolve_mentions(room_id, text)
@@ -1898,7 +1917,7 @@ class Core:
             held = bool(room.get("paused")) and actor != USER
             quoted = {**({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from),
                       **({"stand_in": True} if stand_in else {})}   # 送到別房的那份也要帶
-            extra = {**({"judged": judged} if judged else {}), **quoted}
+            extra = {**({"judged": judged} if judged else {}), **quoted, **reply}  # 回覆只留在原房
             if held and held_wake:
                 extra["held_wake"] = held_wake
             if self_call and not held:
@@ -2119,10 +2138,10 @@ class Core:
                 if any(not w.get("typed") for w in room.get("dm_wait") or ()) else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False):
+    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False, reply=None):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。
         push：要不要通知；給文字就是通知裡要顯示的那段（分成好幾則貼時，通知要從頭開始）。seen：他在視窗裡看得到的回答，不算未讀。"""
-        extra = {"dm": True, **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
+        extra = {"dm": True, **(reply or {}), **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":

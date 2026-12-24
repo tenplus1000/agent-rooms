@@ -3842,6 +3842,198 @@ def _():
         check_download(mobile, "本機入口")
 
 
+@section("滑動回覆", 28)
+def _():
+    def swipe(sel, dx, dy=0, cancel=False):
+        x, y = center(sel)
+        ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[dict(x=x, y=y)])
+        for step in range(1, 5):
+            ws.cdp("Input.dispatchTouchEvent", type="touchMove", touchPoints=[dict(x=x-dx*step/4, y=y+dy*step/4)])
+        ready = js("!!document.querySelector('.msg.pulling.ready')")
+        ws.cdp("Input.dispatchTouchEvent", type="touchCancel" if cancel else "touchEnd", touchPoints=[])
+        settle()
+        return ready
+
+    for mobile in (True, False):
+        device(mobile)
+        label = "手機 412" if mobile else "電腦 1400"
+        who = "a1" if mobile else "r"
+        dm = call("POST", "/api/dm", session=who)["room_id"]
+        call("POST", "/api/windows", sessions=[who], windows=[who])
+        for rid in (r1, dm):
+            name = label + (" 房間" if rid == r1 else " 私訊")
+            win = f"[data-win={rid}]"
+            form = "#bar" if mobile else win + " .wform"
+            box = "#input" if mobile else form + " textarea"
+            draft = form + " .replyDraft"
+            text = "封面用第一張還是第二張？" if rid == r1 else "明早九點可以先看初稿嗎？"
+            answer = "第二張，保留左側的留白。" if rid == r1 else "好，我會先看前兩章。"
+            source = call("POST", f"/api/rooms/{rid}/post", text=text, **{"as": who})
+            msg = win + f' .msg[data-seq="{source["seq"]}"]'
+            body = msg + " .body"
+            sync()
+            js(f"openWin('{rid}')"); settle()
+            if mobile:
+                if rid == r1:
+                    swipe(body, 39)
+                    check(name + "：未達門檻不回覆", not visible(draft))
+                    swipe(body, 90, cancel=True)
+                    check(name + "：中斷後回彈且不回覆", not visible(draft) and not visible(".pulling"))
+                check(name + "：左滑通過門檻，放開後回彈", swipe(body, 90) and not visible(".pulling"))
+            else:
+                opacity = f"getComputedStyle(document.querySelector('{msg} .replyBtn')).opacity"
+                hidden = js(opacity) == "0"
+                mouse("mouseMoved", *center(body)); settle()
+                check(name + "：滑鼠移入出現回覆鈕", hidden and js(opacity) == "1")
+                shot(name + "回覆鈕")
+                click(*center(msg + " .replyBtn")); settle()
+            check(name + "：引用條顯示名字和原文，輸入框有焦點", visible(draft) and
+                  js(f"document.querySelector('{draft} b').textContent.includes('{source['from_name']}') && "
+                     f"document.querySelector('{draft} span span').textContent === '{text}' && document.activeElement.matches('{box}')"))
+            check(name + "：引用在輸入框上方，寬度足夠", js(f"""(() => {{
+                const bar = document.querySelector('{draft}').getBoundingClientRect();
+                const input = document.querySelector('{box}').getBoundingClientRect();
+                return bar.bottom <= input.top && bar.width >= input.width && input.width >= 220;
+            }})()"""))
+            ws.cdp("Input.insertText", text=answer); settle()
+            if mobile and rid == r1:
+                js(f"openWin('{r2}')"); settle()
+                clear = not visible(draft) and js("!$('input').value")
+                js(f"closeWin('{r2}')"); settle()
+                check(name + "：換房分開，回來仍有引用與草稿", clear and visible(draft) and js(f"$('input').value === '{answer}'"))
+                tap(draft + " button")
+                check(name + "：按 × 只取消引用", not visible(draft) and js(f"$('input').value === '{answer}'"))
+                swipe(body, 90)
+            shot(name + "引用條")
+            if mobile:
+                tap("#send")
+            else:
+                click(*center(form + " button")); settle()
+            sync()
+            event = call("GET", f"/api/rooms/{rid}/history", limit=1)[0]
+            quote = win + f' .msg[data-seq="{event["seq"]}"] .replyQuote'
+            check(name + "：送出正文與 reply_to，清掉引用條", event["text"] == answer and event.get("reply_to") == source["seq"]
+                  and not visible(draft) and visible(quote))
+            shot(name + "回覆")
+            if mobile:
+                tap(quote)
+            else:
+                click(*center(quote)); settle()
+            check(name + "：點引用跳回原文並標亮", visible(msg + ".refhit"))
+            shot(name + "原文")
+            js(f"closeWin('{rid}')"); settle()
+
+            if mobile and rid == dm:
+                # 原文掉到前一頁。重開窗仍有摘要，點引用才補歷史紀錄。
+                for i in range(151):
+                    call("POST", f"/api/rooms/{dm}/post", text=f"第 {i+1} 張圖已經校對。", **{"as": who})
+                call("POST", f"/api/rooms/{dm}/post", text="先看最後一章。", reply_to=source["seq"])
+                js(f"openWin('{dm}')"); settle()
+                last = win + " .msg:last-child .replyQuote"
+                check("手機：原文還沒載入，引用也有摘要", not visible(msg) and
+                      js(f"document.querySelector('{last}').textContent.includes('{text}')"))
+                tap(last)
+                check("手機：跳到前一頁的原文，捲到畫面內並標亮", visible(msg + ".refhit") and
+                      js(f"""(() => {{ const m = document.querySelector('{msg}');
+                        const b = m.getBoundingClientRect(), log = m.closest('.log').getBoundingClientRect();
+                        return b.top >= log.top && b.bottom <= log.bottom;
+                      }})()"""))
+                swipe(body, 20, -100)
+                check("手機：直向滑動仍可捲動，不觸發回覆", js(f"S.wins.{dm}.log.scrollTop > 0") and not visible(draft))
+                js(f"S.wins.{dm}.log.scrollTop = 0"); settle()
+                js(f"getSelection().selectAllChildren(document.querySelector('{body}'))"); settle()
+                swipe(body, 90)
+                check("手機：選字中不搶左滑", not visible(draft))
+                js(f"getSelection().removeAllRanges(); closeWin('{dm}')"); settle()
+
+
+@section("訊息連結", 22)
+def _():
+    gone = call("POST", "/api/rooms", name="已結案的專案")["room_id"]
+    dm = call("POST", "/api/dm", session="a3")["room_id"]
+    here = call("POST", f"/api/rooms/{r1}/post", text="圖說的日期統一用西元年。", **{"as": "a1"})["seq"]
+    old = call("POST", f"/api/rooms/{r2}/post", text="原稿和圖表都放好了，請從第一章開始校對。")["seq"]
+    for i in range(366):   # 首頁 150 則以外還要往前翻兩頁
+        chapter, step = divmod(i, 3)
+        line = ("圖說已校對，附註的頁碼也更新了。", "請再核對一下引用來源。", "已核對，和原稿一致。")[step]
+        call("POST", f"/api/rooms/{r2}/post", text=f"第 {chapter+1} 章{line}", **{"as": "user" if step == 1 else "c1"})
+    for i in range(16):
+        call("POST", f"/api/rooms/{r1}/post", text=f"第 {i+1} 章的照片已經補上。", **{"as": "a2"})
+    sample = (f"日期見 **#{here}**，校對順序見 {r2} 的 #{old}。\n"
+              f"舊版 {gone} #1，待確認 #99999。\n"
+              f"行內 `{r2} #3`、[範例 #4](https://example.org/#5)、https://example.org/#6\n"
+              f"```\n{r2} #7\n```")
+    call("POST", f"/api/rooms/{r1}/post", text=sample, **{"as": "a1"})
+    call("POST", f"/api/rooms/{r1}/post", text=f"@user 請看 #{here} 的日期格式。", **{"as": "a2"})
+    call("POST", f"/api/rooms/{dm}/post", text=f"請參考 {r1} #{here}。這裡單寫 #{here} 不指定房間。")
+    call("POST", f"/api/rooms/{gone}/delete")
+    sync()
+    for mobile in (False, True):
+        device(mobile)
+        label = "手機 412" if mobile else "電腦 1400"
+        if mobile:
+            ws.cdp("Page.enable")
+            fake = ws.cdp("Page.addScriptToEvaluateOnNewDocument", source="window.roomsAndroid = {version: 1}")["identifier"]
+            ws.cdp("Page.reload"); wait_load()
+            ws.cdp("Page.removeScriptToEvaluateOnNewDocument", identifier=fake)
+        def press(sel):
+            js(f"document.querySelector({json.dumps(sel)}).scrollIntoView({{block:'center'}})"); settle()
+            if mobile:
+                tap(sel)
+            else:
+                click(*center(sel))
+            settle()
+
+        def hit(rid, seq):
+            sel = f'[data-win={rid}] .msg.refhit[data-seq="{seq}"]'
+            return js(f"""(() => {{
+                const m = document.querySelector('{sel}'); if (!m) return false;
+                const b = m.getBoundingClientRect(), log = m.closest('.log').getBoundingClientRect();
+                return b.top >= log.top && b.bottom <= log.bottom &&
+                    m.contains(document.elementFromPoint(b.left + b.width/2, b.top + b.height/2));
+            }})()""")
+
+        js(f"openWin('{r1}')"); settle()
+        body = f"[data-win={r1}] .body:has(pre)"
+        check(label + "：同房與跨房連結保留原字，略過網址、連結和程式碼",
+              js(f"[...document.querySelectorAll('{body} .msgref')].map(n => n.textContent)") ==
+              [f"#{here}", f"{r2} 的 #{old}", f"{gone} #1", "#99999"])
+        check(label + "：系統通知內文也能連，程式碼和網址保持原樣",
+              js(f"""msgEl({{type:'notice', room_id:'{r1}', text:'#{here} `#4` https://example.org/#5'}})
+                    .querySelectorAll('.msgref').length""") == 1)
+        shot(label + "訊息連結")
+        press(body + " strong .msgref")
+        check(label + "：同房跳回上方那則並標亮", hit(r1, here))
+        js(f"S.wins.{r1}.log.scrollTop = S.wins.{r1}.log.scrollHeight")
+        press(f"[data-win={r1}] .notes .x .msgref")
+        check(label + "：待處理內文跳回原訊息且不展開提醒", hit(r1, here) and not visible(".notes .x.open"))
+        press(body + f' [title="{gone} #1"]')
+        check(label + "：房間已封存有提示，留在原房", js(f"$('toast').innerText.includes('{gone} 已封存') && !S.wins.{gone}"))
+        # 已經過了核心時間戳的精度（一秒），同一個房號、同樣有 #1，不能跳到新房的開房紀錄。
+        reused = call("POST", "/api/rooms", name="新專案")["room_id"]
+        sync()
+        js("$('toast').style.display = 'none'")
+        press(body + f' [title="{gone} #1"]')
+        check(label + "：房號重用後舊連結仍提示封存", reused == gone and visible("#toast")
+              and js(f"$('toast').innerText.includes('{gone} 已封存') && !S.wins.{gone}"))
+        call("POST", f"/api/rooms/{reused}/delete")
+        sync()
+        press(body + f' [title="{r1} #99999"]')
+        check(label + "：訊息不存在有提示", js("$('toast').innerText.includes('#99999 已刪除或不存在')"))
+        until("!$('toast').offsetHeight && !document.querySelector('.refhit')")
+        check(label + "：標亮會消失", not visible(".refhit"))
+        press(body + f' [title="{r2} #{old}"]')
+        check(label + "：跨房補載兩頁舊訊息並捲到目標", hit(r2, old)
+              and js(f"S.wins.{r2}.log.querySelectorAll('.msg').length > 350"))
+        shot(label + "跳到舊訊息")
+        js(f"openWin('{dm}')"); settle()
+        private = f"[data-win={dm}] .body .msgref"
+        check(label + "：私訊只連寫了房號的那一處", js(f"document.querySelectorAll('{private}').length") == 1)
+        press(private)
+        check(label + "：私訊點回已開的房間，目標在前景", hit(r1, here) and (not mobile or js("!!apk")))
+        js("Object.keys(S.wins).forEach(closeWin)"); settle()
+
+
 @section("排版", 56)
 def _():
     md_room = call("POST", "/api/rooms", name="排版樣本")["room_id"]

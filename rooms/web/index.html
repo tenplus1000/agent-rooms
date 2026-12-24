@@ -547,10 +547,25 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: rgba(127,127,127,.18);
   padding: 1px 5px; border-radius: 4px; }
 .md pre code { background: none; padding: 0; font-size: inherit; }
-.md a { color: var(--accent); text-decoration: underline; }
+.win .notes .nr button.msgref, .win button.msgref {
+  display: inline; padding: 0; min-height: 0; border: 0; background: none; font: inherit; touch-action: manipulation;
+}
+.msg.refhit { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 4px; background: rgba(240,183,47,.15); }
+.md a, .win button.msgref { color: var(--accent); text-decoration: underline; }
 .md strong { font-weight: 700; }
 .msg .meta { color: var(--dim); font-size: 11px; }
 .msg .meta b { color: var(--text); }
+.replyBtn { opacity: 0; margin-left: 8px; padding: 0 5px; color: var(--accent); font-size: 12px; }
+.msg:hover .replyBtn, .replyBtn:focus-visible { opacity: 1; }
+.replyQuote, .replyDraft { display: flex; align-items: center; max-width: 100%; box-sizing: border-box; text-align: left;
+  padding: 5px 9px; border: 0; border-left: 3px solid var(--accent); border-radius: 5px; background: rgba(110,160,190,.13); }
+.replyQuote { margin: 4px 0 6px; }
+.replyQuote:hover { background: rgba(110,160,190,.23); }
+.replyDraft { flex: 0 0 100%; order: -3; gap: 6px; min-width: 0; padding-right: 4px; }
+.replyText { flex: 1; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--dim); }
+.replyText b { display: block; color: var(--accent); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.replyText span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.replyDraft button { flex: none; border: 0; background: none; width: 38px; height: 38px; font-size: 20px; padding: 0; }
 .msg.sys { color: var(--dim); font-size: 12px; }
 .win .older { color: var(--accent); font-size: 12px; text-align: center; cursor: pointer; margin-bottom: 8px; }
 .msg.mine .meta b { color: var(--accent); }
@@ -808,6 +823,11 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .win header > button:last-child::before { content: "←"; font-size: 20px; }
   .win .log { background: var(--bg); font-size: 15px; padding: 12px 14px; overscroll-behavior: contain; }
   .win .msg { margin-bottom: 14px; }
+  .msg.returning { transition: transform .16s ease-out; }
+  .msg.pulling { position: relative; }
+  .msg.pulling::after { content: "↩"; position: absolute; left: 100%; top: var(--pull-y); margin-left: 5px;
+    transform: translateY(-50%); color: var(--dim); font-size: 23px; pointer-events: none; }
+  .msg.pulling.ready::after { color: var(--accent); }
   .win .msg .meta { margin-bottom: 3px; font-size: 12px; }
   /* 名字要讓手指點得到：行距拉開（上下用負邊距收回），外圍加看不見的感應區；只接 click，捲動和長按照舊 */
   .win .msg .meta:has(.mname, .copymsg) { line-height: 32px; margin: -7px 0 -4px; }
@@ -858,6 +878,10 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   /* 滿版對話：送到的就是正在看的這間，收件人那行不用選（2026-12-22）；地圖上照舊選 */
   body:has(.activeChat) #bar { grid-template-areas: "clip input send"; }
   body:has(.activeChat) #target { display: none; }
+  body:has(.activeChat) #bar:has(.replyDraft) { grid-template-areas: "reply reply reply" "clip input send"; }
+  #bar .replyDraft { grid-area: reply; }
+  #bar .replyText span { -webkit-line-clamp: 1; }
+  #bar .replyDraft button { width: 44px; height: 44px; }
   body.shortViewport .win .notes { max-height: 20%; padding: 0; }
   #attach, #suggest { left: 8px; right: 8px; bottom: calc(var(--above-bar) + 4px) !important;
     max-height: min(320px, max(0px, var(--visible-h) - var(--mobile-dock-height, 96px) - var(--mobile-attach-height, 0px) - 8px)); overflow: auto; }
@@ -1709,14 +1733,14 @@ function syncChat() {
   const next = mobileLayout() ? Object.keys(S.wins).at(-1) || null : null;
   if (next === chatId) return;
   const input = $("input");
-  if (input.value || S.attach.length) mobileDrafts.set(chatId, { text: input.value, files: S.attach });
+  if (input.value || S.attach.length || S.attach.reply) mobileDrafts.set(chatId, { text: input.value, files: S.attach });
   chatId = next;
   for (const [id, w] of Object.entries(S.wins)) w.el.classList.toggle("activeChat", id === next);
   const draft = mobileDrafts.get(next);
   mobileDrafts.delete(next);
   input.value = draft?.text || "";
   S.attach = draft?.files || [];
-  hideSuggest(); fitInput(); drawAttach(); updateTarget(); mobileDrawer(false); dmSync();
+  hideSuggest(); fitInput(); drawAttach(); drawReply(S.attach); updateTarget(); mobileDrawer(false); dmSync();
 }
 
 function mobilePanel(title, afterClose) {
@@ -3009,15 +3033,18 @@ async function fillNotes(roomId) {
   for (const t of mine)
     w.notes.append(el("div", { class: "nr" },
       el("span", { class: "k", text: NOTE_KIND[t.kind] || t.kind }),
-      el("span", { class: "x" + (w.notesExp.has(t.id) ? " open" : ""), title: "點一下展開／收回", text: String(t.text || "").replace(/\s+/g, " "),
+      messageRefs(el("span", { class: "x" + (w.notesExp.has(t.id) ? " open" : ""), title: "點一下展開／收回", text: t.text || "",
         on: { click: e => { const o = e.currentTarget.classList.toggle("open"); o ? w.notesExp.add(t.id) : w.notesExp.delete(t.id); } } }),
+        roomId, t.updated || t.opened),
       el("span", { class: "when", text: when(t.updated || t.opened) }),
       el("button", { text: "知道了", on: { click: () => close([t.id]) } })));
 }
 async function openWin(roomId) {
+  // 前景只留一扇：從已置頂的視窗點進別房（新開或已開）都要看得到。
+  for (const w of Object.values(S.wins)) w.el.style.zIndex = "";
   if (S.wins[roomId]) {
     const w = S.wins[roomId];
-    w.el.style.zIndex = 31 + Object.keys(S.wins).length;
+    w.el.style.zIndex = 31;
     if (mobileLayout() && chatId !== roomId) {
       // 點回已開啟的房間，將它移到最上層，其他對話的捲動位置和草稿照舊。
       delete S.wins[roomId]; S.wins[roomId] = w;
@@ -3042,6 +3069,7 @@ async function openWin(roomId) {
       el("button", { text: "✕", title: "關掉（變回泡泡）", on: { click: () => closeWin(roomId) } })),
     notes, log, r.dm ? el("div", { class: "dmdo", tabindex: "0", hidden: "" }) : null, r.dm ? el("div", { class: "dmbar", role: "status" }) : null, winForm(roomId));
   document.body.append(win);
+  bindReplySwipe(log, roomId);
   dragWin(win, roomId);
   dropFiles(win, () => formFiles(win));
   const g0 = winGeo(roomId); if (g0) placeWin(win, g0);
@@ -3049,7 +3077,7 @@ async function openWin(roomId) {
   // 鍵盤或多行輸入讓對話變矮：原本就在最底下才跟著往下，不搶正在翻舊訊息的捲動位置。
   let previousHeight = log.clientHeight;
   w.resize = new ResizeObserver(() => {
-    if (chatId === roomId && log.scrollHeight - log.scrollTop <= previousHeight + 2) log.scrollTop = log.scrollHeight;
+    if ((chatId === roomId || !mobileLayout()) && log.scrollHeight - log.scrollTop <= previousHeight + 2) log.scrollTop = log.scrollHeight;
     previousHeight = log.clientHeight;
   });
   w.resize.observe(log);
@@ -3081,15 +3109,16 @@ function olderBar(roomId) {
     w.log.prepend(b);
   }
 }
-async function loadOlder(roomId, all) {
+async function loadOlder(roomId, all, target = 0) {
   const w = S.wins[roomId]; if (!w) return;
   if (w.initial) await w.initial;
   while (w.loading) {
-    if (!all) return;
+    if (!all && !target) return;
     await w.loading;
   }
-  if (w !== S.wins[roomId] || w.first <= 1) return;
-  // 捲動仍補 200 則；搜尋一次補多頁，命中時直接跳到結果，省掉整份紀錄標記前的排版。
+  if (w !== S.wins[roomId] || w.first <= Math.max(1, target)) return;
+  // 捲動補一頁，連結補到目標頁，搜尋補到最早。三種共用同一條分頁游標。
+  const revision = jumpRevision;
   w.loading = (async () => {
     let first = w.first;
     // 窄版視窗跟著螢幕換行，保留自然高度，避免以估高定位造成捲動誤差。
@@ -3098,6 +3127,7 @@ async function loadOlder(roomId, all) {
     do {
       const rows = await api("GET", `/api/rooms/${roomId}/history`, { before: first, limit: all ? 1000 : 200 });
       if (w !== S.wins[roomId] || (all && !w.find?.input.value.trim())) return;
+      if (target && (revision !== jumpRevision || (mobileLayout() && chatId !== roomId))) return;
       if (!rows.length) { first = 1; break; }
       const page = document.createDocumentFragment();
       // 只延後整房搜尋補進的舊頁排版；仍保留全文、所有命中與原生搜尋。
@@ -3113,7 +3143,7 @@ async function loadOlder(roomId, all) {
       }
       frag.prepend(page);
       first = rows[0].seq;
-    } while (all && first > 1);
+    } while (all ? first > 1 : target && first > target);
     const h = w.log.scrollHeight, top = w.log.scrollTop;
     w.first = first;
     w.log.prepend(frag);
@@ -3123,7 +3153,7 @@ async function loadOlder(roomId, all) {
     restore();
   })().finally(() => { w.loading = null; });
   try { return await w.loading; }
-  catch (e) { if (all) throw e; toast(e.message); }
+  catch (e) { if (all || target) throw e; toast(e.message); }
 }
 function closeWin(roomId) {
   const w = S.wins[roomId]; if (!w) return;
@@ -3555,10 +3585,76 @@ document.addEventListener("copy", e => {
   e.clipboardData.setData("text/plain", text);
   e.preventDefault();
 });
-function msgBody(text) {
+// 一般訊息只在 Markdown 留下的文字節點找，提醒和系統通知保留純文字排版。
+function messageRefs(root, roomId, at) {
+  if (!root.textContent.includes("#")) return root;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
+  for (let n; (n = walker.nextNode()); ) {
+    if (n.data.includes("#") && !n.parentElement.closest("a, code, pre")) nodes.push(n);
+  }
+  // 純文字也略過程式碼、網址和 Markdown 連結。房號只認 R，私訊 D 不補房號。
+  const re = /(```|~~~)[\s\S]*?(?:\1|$)|`[^`\n]*`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s，。！？、）]+|(?<![\w/#])(?:(R[1-9]\d*)[ \t]*(?:的[ \t]*)?)?#([1-9]\d*)(?!\w)/gi;
+  for (const n of nodes) {
+    const frag = document.createDocumentFragment();
+    let start = 0;
+    for (const m of n.data.matchAll(re)) {
+      if (!m[3]) continue;
+      const id = m[2]?.toUpperCase() || roomId;
+      if (!/^R\d+$/.test(id)) continue;
+      const seq = Number(m[3]);
+      if (!Number.isSafeInteger(seq)) continue;
+      frag.append(n.data.slice(start, m.index), el("button", { class: "msgref", role: "link", type: "button",
+        text: m[0], title: `${id} #${seq}`, on: { click: ev => {
+          ev.stopPropagation();   // 提醒內的連結不切換展開／收合
+          jumpMessage(id, seq, at);
+        } } }));
+      start = m.index + m[0].length;
+    }
+    if (start) { frag.append(n.data.slice(start)); n.replaceWith(frag); }
+  }
+  return root;
+}
+
+let jumpRevision = 0;
+async function jumpMessage(roomId, seq, at) {
+  const revision = ++jumpRevision;
+  const showError = text => mobileLayout() && S.wins[chatId]?.find
+    ? dialog({ title: `${roomId} #${seq}`, text, cancel: null }) : toast(text);
+  const missing = () => showError(`${roomId} 已封存或不存在`);
+  try {
+    if (!roomOf(roomId)) await refresh();
+    if (revision !== jumpRevision) return;
+    const room = roomOf(roomId);
+    // 封存後房號會再分配，舊訊息不能指向後來才建立的同號房。
+    if (!room || Date.parse(room.created_at) > Date.parse(at)) return missing();
+    await openWin(roomId);
+    const w = S.wins[roomId];
+    const current = () => revision === jumpRevision && S.wins[roomId] === w && (!mobileLayout() || chatId === roomId);
+    if (!w || !current()) return;
+    if (w.initial) await w.initial;   // 點到剛開啟、還在等第一頁的視窗
+    while (current() && seq > w.last) {
+      const last = w.last;
+      await refreshWin(roomId);
+      if (w.last === last) break;
+    }
+    if (!current() || !w.last) return;   // 第一頁失敗時 openWin 已提示
+    if (seq < w.first || w.loading) await loadOlder(roomId, false, seq);
+    if (!current()) return;
+    const hit = w.log.querySelector(`.msg[data-seq="${seq}"]`);
+    if (!hit) return showError(`${roomId} #${seq} 已刪除或不存在`);
+    w.log.querySelector(".refhit")?.classList.remove("refhit");
+    hit.classList.add("refhit");
+    hit.scrollIntoView({ block: hit.offsetHeight > w.log.clientHeight ? "start" : "center" });
+    clearTimeout(w.refTimer);
+    w.refTimer = setTimeout(() => hit.classList.remove("refhit"), 2400);
+  } catch (e) {
+    if (revision === jumpRevision) roomOf(roomId) ? showError(e.message) : missing();
+  }
+}
+function msgBody(text, roomId, at) {
   const body = el("div", { class: "body md", "data-raw": String(text ?? "") });
   mdRender(body, text);
-  return body;
+  return messageRefs(body, roomId, at);
 }
 const bubbleTail = () => el("svg", { class: "tail", viewBox: "0 0 14 10", "aria-hidden": "true" },
   el("path", { d: "M0 0H13.5V9.5C9.5 5 5 1.5 0 .5Z", fill: "var(--bg)" }),
@@ -3600,20 +3696,102 @@ function copyBtn(text) {
   bindTypingControl(b, async () => toast(await copyText(text) ? "已複製這則訊息" : "複製不了：長按文字自己選"));
   return b;
 }
+function replyText(seq, preview) {
+  return el("span", { class: "replyText" }, el("b", { text: preview.from_name + "　#" + seq }), el("span", { text: preview.text }));
+}
+function replyQuote(e) {
+  if (!e.reply_preview) return null;
+  const { room_id, reply_to, at } = e;
+  return el("button", { class: "replyQuote", type: "button", on: { click: () => jumpMessage(room_id, reply_to, at) } },
+    replyText(reply_to, e.reply_preview));
+}
+// 引用跟著草稿走。上傳中換房、改回別則，送完都不能清到新的引用。
+function drawReply(draft) {
+  const form = draft.box?.parentElement || (draft === S.attach ? $("bar") : null);
+  if (!form) return;
+  form.querySelector(".replyDraft")?.remove();
+  if (!draft.reply) return;
+  const cancel = el("button", { type: "button", text: "×", title: "取消回覆", "aria-label": "取消回覆" });
+  bindTypingControl(cancel, () => { delete draft.reply; drawReply(draft); });
+  form.append(el("div", { class: "replyDraft", role: "status" }, replyText(draft.reply.seq, draft.reply), cancel));
+}
+function startReply(msg) {
+  const win = msg.closest(".win"), mobile = mobileLayout();
+  if (!win || (mobile && win.dataset.win !== chatId)) return;
+  const draft = mobile ? S.attach : formFiles(win);
+  const input = mobile ? $("input") : win.querySelector(".wform textarea");
+  const { seq, from_name, text } = msg.replySource;
+  const excerpt = Array.from(text.trim().replace(/\s+/g, " ").slice(0, 322));
+  draft.reply = { seq, from_name, text: excerpt.slice(0, 160).join("") + (excerpt.length > 160 ? "…" : "") };
+  drawReply(draft);
+  input.focus({ preventScroll: true });
+}
+function bindReplySwipe(log, roomId) {
+  let pull = null;
+  function reset() {
+    if (pull?.moving) {
+      const m = pull.msg;
+      m.classList.remove("pulling", "ready");
+      m.classList.add("returning");
+      m.style.transform = "";
+      m.style.removeProperty("--pull-y");
+    }
+    pull = null;
+  }
+  log.addEventListener("touchstart", e => {
+    reset();
+    if (chatId !== roomId || e.touches.length !== 1 || !getSelection().isCollapsed ||
+        e.target.closest("button, a, .mname, .att, pre, .mdt, .picked")) return;
+    const msg = e.target.closest(".msg");
+    if (!msg?.replySource) return;
+    const t = e.touches[0];
+    pull = { msg, x: t.clientX, y: t.clientY, start: e.timeStamp };
+  }, { passive: true });
+  log.addEventListener("touchmove", e => {
+    if (!pull) return;
+    if (e.touches.length !== 1 || !getSelection().isCollapsed || !e.cancelable) return reset();
+    const t = e.touches[0], dx = pull.x - t.clientX, dy = Math.abs(pull.y - t.clientY);
+    if (!pull.moving) {
+      // 一開始就往左才接手。長按留給選字，上下捲和常駐私訊翻頁交給原來的處理。
+      if (e.timeStamp - pull.start > 450) return reset();
+      if (Math.max(Math.abs(dx), dy) < 8) return;
+      if (dx <= 1.5 * dy) return reset();
+      pull.moving = true;
+      pull.msg.classList.remove("returning");
+      pull.msg.classList.add("pulling");
+      pull.msg.style.setProperty("--pull-y", (pull.y - pull.msg.getBoundingClientRect().top) + "px");
+    }
+    e.preventDefault();
+    pull.ready = dx >= 60 && dx > dy * 1.5;
+    pull.msg.classList.toggle("ready", pull.ready);
+    pull.msg.style.transform = "translateX(" + -Math.min(64, Math.max(0, dx * .65)) + "px)";
+  }, { passive: false });
+  log.addEventListener("touchcancel", reset);
+  log.addEventListener("touchend", e => {
+    const msg = pull?.ready && pull.msg;
+    reset();
+    if (!msg || e.touches.length || !getSelection().isCollapsed) return;
+    if (e.cancelable) e.preventDefault();
+    startReply(msg);
+  }, { passive: false });
+}
 const SENT_FROM = { phone: "手機", desktop: "電腦", window: "電腦視窗" };
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
   if (e.type === "post") {
     const woke = e.dm ? [] : e.wake || [];      // 私訊只有一個對象，不用寫叫醒誰
-    const content = [msgBody(e.text), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
-    return el("div", { class: "msg" + (mine ? " mine" : ""), "data-seq": e.seq },
+    const content = [replyQuote(e), msgBody(e.text, e.room_id, e.at), ...(e.quotes || []).map(quoteEl), (e.files || []).length ? el("div", { class: "att" }, ...e.files.map(fileEl)) : null];
+    const msg = el("div", { class: "msg" + (mine ? " mine" : ""), "data-seq": e.seq },
       el("div", { class: "meta" }, nameEl("b", e.from, e.from_name), document.createTextNode(`　${at}　#${e.seq}`),
         e.sent_from ? el("span", { class: "sentFrom", text: `　${SENT_FROM[e.sent_from] || "電腦"}` }) : null,
         woke.length ? el("span", { class: "wake" }, document.createTextNode("　叫醒 "),
           ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid, nameOf(sid))])) : null,
-        e.text ? copyBtn(e.text) : null),
+        e.text ? copyBtn(e.text) : null,
+        el("button", { class: "deskonly replyBtn", type: "button", text: "回覆", on: { click: () => startReply(msg) } })),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
+    msg.replySource = { seq: e.seq, from_name: e.from_name, text: e.text?.trim() || "📎 " + (e.files?.[0]?.name || "") };
+    return msg;
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
     room_created: "開了這間房", hidden: "把這間房從圖上收起來了（照常運作）", shown: "把這間房顯示回圖上", resumed: "啟用了這間房（暫停時找人的訊息會補送）",
@@ -3622,7 +3800,9 @@ function msgEl(e) {
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
     notice: e.text, tool_linked: `把本機工具 ${e.tool_name} 接到這間房`, tool_unlinked: `把本機工具 ${e.tool_name} 從這間房拿掉`,
     paused: e.text, released: e.text, delivery: `${e.action === "no_reply" ? "〔沒回應〕" : "〔送不到〕"}${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
-  return el("div", { class: "msg sys" }, el("span", { class: "body", text: `${at}　${e.from_name} ${words[e.type] || e.type}` }));
+  const body = el("span", { class: "body" }, document.createTextNode(`${at}　${e.from_name} `),
+    messageRefs(el("span", { text: words[e.type] || e.type }), e.room_id, e.at));
+  return el("div", { class: "msg sys", "data-seq": e.seq }, body);
 }
 
 // 搜尋對話（像 LINE）：打字就標出所有符合的訊息，從最新一則開始；Enter 往前一則、Shift+Enter 往後一則
@@ -6226,11 +6406,12 @@ async function deliver(here, text, draft = [], attachments = draft.slice()) {
     const a = agents().find(x => x.name === n);
     if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
   }
-  const attach = attachments.length;
+  const attach = attachments.length, reply = draft.reply;
   const sent = [];
-  if (!foreign.size || local.length || attach) {
+  if (!foreign.size || local.length || attach || reply) {
     const files = attach ? await uploadAll(here, attachments) : undefined;
-    await api("POST", `/api/rooms/${here}/post`, { text, files }); sent.push(hereName);
+    await api("POST", `/api/rooms/${here}/post`, { text, files, reply_to: reply?.seq }); sent.push(hereName);
+    if (reply && draft.reply === reply) { delete draft.reply; drawReply(draft); }
     if (attach) {
       for (const a of attachments) {
         if (a.url) URL.revokeObjectURL(a.url);

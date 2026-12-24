@@ -355,6 +355,8 @@
 "保管區沒有這個檔": "This file is not in the vault",
 "沒有這個版本": "No such version",
 "沒有這個檔案：{0}": "No such file: {0}",
+"只能回覆這段對話裡已有的訊息": "You can only reply to an existing message in this conversation",
+"〔回覆 #{0}：{1}「{2}」〕\n": "[Reply to #{0}: {1} “{2}”]\n",
 "訊息不能是空的": "The message can't be empty",
 "發言": "spoke",
 "〔從 {0}（{1}）{2} 傳來〕": "[From {2} in {0} ({1})] ",

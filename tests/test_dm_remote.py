@@ -76,6 +76,17 @@ class SignedMemberTest(test_sigauth.Remote):
         self.assertTrue(self.listen()["events"][0]["text"].endswith("第二件"))
         self.assertEqual(view(self.core, "m1")["dm"]["state"], "answering")
 
+    def test_reply_context_in_remote_listen(self):
+        dm = self.core.open_dm(USER, "m1")["room_id"]
+        source = self.core.post(USER, dm, "第一題")
+        self.listen()
+        self.core.post(USER, dm, "再補充", reply_to=source["seq"])
+        event = self.listen()["events"][0]
+        self.assertIn(f"回覆 #{source['seq']}：", event["text"])
+        self.assertIn("第一題", event["text"])
+        self.assertTrue(event["text"].endswith("再補充"))
+        self.assertEqual(posts(self.core, dm)[-1], (USER, "再補充"))
+
     def test_can_answer_but_not_start(self):
         self.assertEqual(self.signed("POST", "/api/dm", session="m1")[0], 403)
         dm = self.core.open_dm(USER, "m1")["room_id"]
