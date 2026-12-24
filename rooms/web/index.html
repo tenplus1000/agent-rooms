@@ -674,6 +674,10 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
 .mobilePanel h3 { position: sticky; top: -16px; background: var(--panel); padding: 8px 0; display: flex; align-items: center; gap: 8px; }
 .mobilePanel h3 button { margin-left: auto; flex: none; }
 .mobilePanel { max-height: 90vh; overflow: auto; overflow-wrap: anywhere; }
+.managePanel { display: flex; flex-direction: column; }
+.managePanel > :not(.manageMembers) { flex: none; }
+.manageMembers { overflow-y: auto; max-height: 50vh; }
+.manageMembers:not(:empty) { min-height: 4em; }  /* 矮螢幕至少留一列，按鈕太多時面板仍能捲動 */
 .mobilePanel button:disabled { opacity: .45; cursor: not-allowed; }
 #roombar.deskActions { flex-wrap: wrap; max-width: min(620px, 100vw - 16px); }
 #roombar.deskActions button { white-space: nowrap; }
@@ -1790,16 +1794,12 @@ function mobileMember(m, id, close = () => {}) {
       close(); act(api("POST", "/api/off", { session: m.session, on: m.off ? 0 : 1 }), m.name + (m.off ? " 回到線上" : " 下線了"));
     } } }));
 }
-// 「管理」面板，手機和電腦同一個：成員、房間設定，專屬管道另有職位。理由見 docs/room-buttons.md
+// 「管理」面板，手機和電腦同一個：先放房間設定和職位（專屬管道），最後放成員。理由見 docs/room-buttons.md
 function mobileManage(id) {
   const r = S.ov.rooms.find(x => x.room_id === id);
   if (!r) return;
   const box = mobilePanel(r.name + "（" + id + "）");
-  box.append(el("div", { class: "sect", text: "成員" }), el("div", { class: "line" },
-    el("span", { text: OWNER() + " " + r.owner_name }),
-    r.desk ? null : el("button", { id: "changeOwner", text: "換" + OWNER(), on: { click: () => { closeTop(); mobileOwner(r); } } })));
-  if (floorMembers(r).length > floorSize) box.append(el("button", { id: "allMembers", text: "全員名單", on: { click: () => { closeTop(); floorList(r); } } }));
-  for (const m of r.members) box.append(mobileMember(m, id, closeTop));
+  box.classList.add("managePanel");
   const group = (groupId, title) => {
     const g = el("div", { id: groupId });
     // 按了先收掉管理面板，讓下拉選單或對話框直接接手；下拉選單照按鈕原本的位置放
@@ -1813,6 +1813,13 @@ function mobileManage(id) {
   roomSettings(group("roomSettings", "房間設定"), r, S.sel === id && !chatId);
   const g = r.desk && globals().find(x => x.sid === r.desk);
   if (g) roleActions(group("roleSettings", "職位"), g, g.kind);
+  box.append(el("div", { class: "sect", text: "成員" }), el("div", { class: "line" },
+    el("span", { text: OWNER() + " " + r.owner_name }),
+    r.desk ? null : el("button", { id: "changeOwner", text: "換" + OWNER(), on: { click: () => { closeTop(); mobileOwner(r); } } })));
+  if (floorMembers(r).length > floorSize) box.append(el("button", { id: "allMembers", text: "全員名單", on: { click: () => { closeTop(); floorList(r); } } }));
+  const list = el("div", { class: "manageMembers" });
+  for (const m of r.members) list.append(mobileMember(m, id, closeTop));
+  box.append(list);
 }
 
 function render() {
@@ -6777,9 +6784,9 @@ const TOUR_TOPICS = [
   ] },
   { id: "roombar", name: "房間按鈕", steps: [
     { sel: "#roombar", where: "（先點一間房的頂面選它，按鈕才會出現在房間下面）", demo: { sel: true }, phone: { text: "導覽替你選了一間房，按鈕就出現在畫面底部。<b>房間對話</b>進房；<b>白板</b>、<b>資料夾</b>、<b>隱藏</b>；維修或常駐當主持的房多一顆<b>私訊主持</b>。其他的都在<b>管理</b>：成員，還有改房名、互相 @ 上限、工具把關、暫停、多選、刪除。" }, title: "選了房間才有的按鈕",
-      text: "導覽替你選了一間房，按鈕就出現在它下面：<b>房間對話</b>、<b>白板</b>、<b>資料夾</b>、<b>隱藏</b>、<b>管理</b>；維修或常駐當主持的房多一顆<b>私訊主持</b>。<b>管理</b>打開一個面板：上面是成員，下面是房間設定（改房名、互相 @ 上限、工具把關、暫停、多選、刪除，房間接在一起時有<b>連同相連的</b>）。導覽結束會把選取還原。" },
+      text: "導覽替你選了一間房，按鈕就出現在它下面：<b>房間對話</b>、<b>白板</b>、<b>資料夾</b>、<b>隱藏</b>、<b>管理</b>；維修或常駐當主持的房多一顆<b>私訊主持</b>。<b>管理</b>面板最上面是房間設定（改房名、互相 @ 上限、工具把關、暫停、多選、刪除，房間接在一起時有<b>連同相連的</b>）。成員清單在最下面。導覽結束會把選取還原。" },
     { sel: ".mobilePanel", where: "（先選一間房，按「管理」才會打開）", demo: { sel: true, panel: "manage" }, title: "管理面板",
-      text: "導覽替你按了「管理」。上面是<b>成員</b>：換負責人、移房、標下線，點名字開選單。下面是<b>房間設定</b>。維修和常駐的專屬管道多一組<b>職位</b>：改職位、改名、卸任。" },
+      text: "導覽替你按了「管理」。最上面是<b>房間設定</b>。維修和常駐的專屬管道接著有<b>職位</b>，可以改職位、改名、卸任。最後是<b>成員</b>，可以換負責人、移房、標下線，點名字開選單。清單可以單獨捲動。" },
     { sel: ".mobilePanel [data-gate]", where: "（先選一間房，按「管理」，面板裡才有工具把關）", demo: { sel: true, panel: "manage" }, title: "工具把關",
       text: "這間房的對話用工具之前，要不要先給決策模型審。<b>關</b>：不送審。<b>觀察</b>：送審、只記錄。<b>開</b>：判不該做的就攔，驗收前標未就緒。" },
     { sel: "#roombar", where: "（先點「常駐」或「維修」，按鈕才會出現在它的底下）", demo: { role: "maintainer" }, title: "常駐與維修的按鈕",

@@ -1692,6 +1692,7 @@ def check_buttons(mobile):
     device = "手機" if mobile else "電腦"
     texts = lambda box: js(f"[...document.querySelectorAll({json.dumps(box + ' button')})].map(b => b.textContent.split('：')[0])") or []
     has = lambda sel: js(f"!!document.querySelector({json.dumps(sel)})")
+    sections = lambda: js("[...document.querySelectorAll('.mobilePanel .sect')].map(n => n.textContent)")
     press = lambda sel: (js(f"document.querySelector({json.dumps(sel)})?.click()"), settle(.6))
     def fits(sel):
         return js(f"""(() => {{ const r = document.querySelector({json.dumps(sel)})?.getBoundingClientRect();
@@ -1715,10 +1716,34 @@ def check_buttons(mobile):
     shot(f"按鈕整理-{device}-點房間")
     press("#roomManage")
     check(f"{device}：管理面板的房間設定一顆不少", texts("#roomSettings") == ["改房名", "互相 @ 上限", "工具把關", "暫停", "多選", "刪除"])
-    check(f"{device}：管理面板上面是成員、有換主持", has(f".mobilePanel [data-member={who}]") and has("#changeOwner") and not has("#roleSettings"))
+    check(f"{device}：管理先放房間設定，成員在最後、有換主持", sections() == ["房間設定", "成員"]
+          and has(f".mobilePanel [data-member={who}]") and has("#changeOwner") and not has("#roleSettings"))
     shot(f"按鈕整理-{device}-管理面板")
     press("#roomSettings [data-gate]")
     check(f"{device}：一般房的工具把關點開直接選模式", len(texts(".menu-pop")) == 3 and not has(".mobilePanel"))
+    # 只在開面板時換成 30 人，避免測試核心的其他清單也多出 29 人。
+    select(one)
+    js("""(() => {
+        const r = roomOf(S.sel), saved = r.members;
+        r.members = Array.from({length:30}, (_, i) => ({...saved[0], session:'many'+i, name:'成員 '+(i+1)}));
+        try { $('roomManage').click(); } finally { r.members = saved; }
+    })()"""); settle()
+    check(f"{device}：30 人房打開管理，不用捲動就看見所有房間設定按鈕", fits("#roomSettings") and js("""(() => {
+        const box = $('roomSettings');
+        return !box.closest('.mobilePanel').scrollTop && document.querySelectorAll('.mobilePanel [data-member]').length === 30
+            && [...box.querySelectorAll('button')].every(b => {
+                const r = b.getBoundingClientRect();
+                return b.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+            });
+    })()"""))
+    shot(f"按鈕整理-{device}-30人管理面板")
+    check(f"{device}：清單可捲到第 30 人，房間設定留在原位", js("""(() => {
+        const list = document.querySelector('.mobilePanel [data-member]').parentElement;
+        const top = $('roomSettings').getBoundingClientRect().top;
+        list.scrollTop = list.scrollHeight;
+        return list.scrollTop > 0 && list.lastElementChild.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1
+            && $('roomSettings').getBoundingClientRect().top === top;
+    })()"""))
     select(one); press("#roomManage"); press("#roomPause"); sync()
     paused = bool(call("GET", f"/api/rooms/{one}").get("paused"))
     select(one); press("#roomManage")
@@ -1754,7 +1779,8 @@ def check_buttons(mobile):
     check(f"{device}：點維修外面只有這幾顆", texts("#roombar") == ["房間對話", host, "白板", "資料夾", "管理"] and fits("#roombar"))
     shot(f"按鈕整理-{device}-點維修")
     press("#roomManage")
-    check(f"{device}：專屬管道的管理有房間設定和職位", texts("#roomSettings") == ["改房名", "互相 @ 上限", "工具把關", "暫停"]
+    check(f"{device}：專屬管道依序是房間設定、職位、成員", sections() == ["房間設定", "職位", "成員"]
+          and texts("#roomSettings") == ["改房名", "互相 @ 上限", "工具把關", "暫停"]
           and texts("#roleSettings") == ["改職位", "改名", "卸任"])
     shot(f"按鈕整理-{device}-維修管理面板")
     press("#roomSettings [data-gate]")
@@ -3834,7 +3860,7 @@ def _():
     check_role_dm(True)
 
 
-@section("按鈕", 34, slow=True)
+@section("按鈕", 38, slow=True)
 def _():
     for mobile in (False, True):
         device(mobile)
