@@ -738,6 +738,14 @@ def turn_parts(payload, session, last, ended):
         return [], None, []
 
 
+def mention_first(name, text):
+    """派工訊息開頭標成員：交代本身已經用 @名字 開頭就不再加一次（不然畫面上像標了兩次）。"""
+    lead, rest = f"@{name}", text.lstrip()
+    if rest.startswith(lead) and rest[len(lead):len(lead) + 1] in ("", " ", "\n", "\t", "\u3000"):
+        return text
+    return f"{lead} {text}"
+
+
 def answer_dm(payload, session, ended):
     """這一輪做完了：把這一輪寫的文字交給核心，有使用者的話在等才會貼進對話頻道（要不要貼由核心看紀錄決定）。
     ended：這一輪結束的時間；之後才送進去的私訊不是這一輪回答的。
@@ -1592,7 +1600,7 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
         raise
     call("POST", "/api/role", actor, session=thread_id, role=role)
     # 派工的交代常寫「做完 @我 回報」：派工的人正在這一輪裡，寫到自己的名字不是要叫醒自己（同 say）
-    posted = call("POST", f"/api/rooms/{room_id}/post", actor, text=f"@{name} {text}",
+    posted = call("POST", f"/api/rooms/{room_id}/post", actor, text=mention_first(name, text),
                   in_turn="1" if _busy(actor) else None)
     attach = dispatch.claude_member_hint(thread_id, dispatch.claude_member(thread_id)) if claude else dispatch.resume_hint(thread_id, home)
     acc = account if claude else dispatch.account_name(home)
