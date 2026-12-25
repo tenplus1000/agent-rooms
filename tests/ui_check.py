@@ -507,6 +507,76 @@ def check_deadlines(mobile):
     sync()
 
 
+def check_split(mobile):
+    """照狀態分欄：同一張卡依細項的狀態分成幾份，各欄只列那個狀態的列；改哪一份都是改同一張卡。"""
+    device = "手機" if mobile else "電腦"
+    def press(sel):                                  # 手機一欄接一欄往下排，後面的欄要先捲到
+        js(f"document.querySelector('{sel}').scrollIntoView({{block: 'center'}})"); settle(.3)
+        tap(sel) if mobile else (click(*center(sel)), settle())
+    new = lambda title, status, rows: (lambda cid: ([call("POST", f"/api/plan/{cid}/rows", text=f"{title}第 {i} 項", room=r1, status=st)
+        for i, st in enumerate(rows, 1)], call("POST", f"/api/plan/{cid}", status=status), cid)[-1])(call("POST", "/api/plan", title=title, rooms=[r1])["id"])
+    mix = new("手機版", "doing", ["done"] * 3 + ["ready"] * 2 + ["done", "ready", "doing", "done"])
+    same = new("同一狀態", "todo", ["doing", "doing"])
+    bare = new("沒有細項", "blocked", [])
+    wait = new("等結案", "ready", ["done", "done"])
+    shut = new("整張結案", "done", ["done", "todo"])
+    ids = [mix, same, bare, wait, shut]
+    # 每張卡在哪幾欄、各列哪幾號
+    def where(cid):
+        return js(f"""Object.fromEntries([...document.querySelectorAll('.plan-col')].flatMap(col => [...col.querySelectorAll('[data-card="{cid}"]')]
+            .map(n => [col.dataset.col, [...n.querySelectorAll('[data-row]')].map(r => +r.dataset.row.split(':')[1])])))""")
+    def goes(cid, want):
+        until(f"document.querySelectorAll('[data-card=\"{cid}\"]').length === {len(want)}", 8)
+        end = awake.now + 8
+        while where(cid) != want and awake.now < end:
+            time.sleep(.2)
+        return where(cid) == want
+    archive = lambda: press("[data-planarchive]")
+    js("store.set('todoLayer','board'); store.set('boardGroup','status'); store.set('boardMode','cols'); mePanel('todo')")
+    until(f"""!!document.querySelector('[data-card="{mix}"]')""")
+    check(device + "：混合狀態的卡每欄一份，只列那個狀態的列、列號不變", goes(mix, {"doing": [8], "ready": [4, 5, 7]}))
+    check(device + "：每一份的卡名、優先、卡狀態都一樣", js(f"""new Set([...document.querySelectorAll('[data-card="{mix}"]')]
+        .map(n => ['.ptitle', '.pranks', '[data-cardstatus]'].map(q => n.querySelector(q).textContent).join('|'))).size""") == 1)
+    check(device + "：細項同一狀態、沒有細項、細項全結案等結案的都只有一份",
+          [where(c) for c in (same, bare, wait)] == [{"doing": [1, 2]}, {"blocked": []}, {"ready": [1, 2]}])
+    check(device + "：整張結案的卡不在看板上，「已結案」算進還開著的那一份", where(shut) == {} and "已結案 2" in js("document.querySelector('[data-planarchive]').textContent"))
+    shot(f"看板拆份-{device}")
+    archive()
+    check(device + "：已結案那邊有同一張卡、只列結案的列；整張結案的列全部",
+          where(mix) == {"done": [1, 2, 3, 6, 9]} and where(shut) == {"done": [1, 2]} and where(wait) == {})
+    shot(f"看板拆份已結案-{device}")
+    archive()
+    press(f'[data-col="ready"] [data-rowapprove="{mix}:5"]')
+    until(f"""document.querySelector('[data-rowapprove="{mix}:5"]').classList.contains('on')""", 8)
+    check(device + "：在其中一份勾同意，記在同一張卡的那一列", [i for i, r in enumerate(card_of(mix)["rows"], 1) if r.get("approved")] == [5])
+    press(f'[data-rowstatus="{mix}:4"]'); press("[data-pickstatus=done]")
+    check(device + "：列改成已結案就移走", goes(mix, {"doing": [8], "ready": [5, 7]}) and card_of(mix)["rows"][3]["status"] == "done")
+    archive()
+    check(device + "：移進已結案那一份", where(mix) == {"done": [1, 2, 3, 4, 6, 9]})
+    archive()
+    if not mobile:
+        title = f'[data-col="ready"] [data-card="{mix}"] .ptitle'
+        x, y = center(title)
+        drag((x, y), (x + 8, y + 40)); settle(1)
+        check("放回原本那欄不改卡狀態", card_of(mix)["status"] == "doing")
+        drag(center(title), js("(() => { const b = document.querySelector('[data-col=\"blocked\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + 60]; })()")); settle(1)
+        check("拖其中一份是改整張卡的狀態，細項不動", card_of(mix)["status"] == "blocked"
+              and [r["status"] for r in card_of(mix)["rows"]].count("ready") == 2 and goes(mix, {"doing": [8], "ready": [5, 7]}))
+        check("卡沒有出現在放下的那欄時有說明", "細項照各自的狀態分欄" in js("document.body.innerText"))
+        for g in ("room", "rank"):
+            js(f"store.set('boardGroup','{g}'); closeTop(); mePanel('todo')")
+            until(f"""!!document.querySelector('.by-{g} [data-card="{mix}"]')""")
+            check(f"照{'房間' if g == 'room' else '優先'}分還是一張、列全部的細項", [len(v) for v in where(mix).values()] == [9])
+        js("store.set('boardMode','canvas'); closeTop(); mePanel('todo')")
+        until(f"""!!document.querySelector('.plan-world [data-card="{mix}"]')""")
+        check("畫布還是一張、列全部的細項，已結案只算整張結案的", js(f"""document.querySelectorAll('[data-card="{mix}"]').length === 1
+            && document.querySelectorAll('[data-card="{mix}"] [data-row]').length === 9""") and "已結案 1" in js("document.querySelector('[data-planarchive]').textContent"))
+    js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardGroup','status'); store.set('boardMode','canvas')")
+    for cid in ids:
+        call("POST", f"/api/plan/{cid}/delete")
+    sync()
+
+
 def check_approve(mobile):
     """看板列的「同意」：本人點一下就勾、再點取消；代勾的看得到誰勾的、依據哪句，取消前先問。"""
     device = "手機" if mobile else "電腦"
@@ -4683,6 +4753,13 @@ def _():
         check_approve(mobile)
 
 
+@section("看板照狀態拆份", 22)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_split(mobile)
+
+
 @section("截止日", 23)
 def _():
     for mobile in (False, True):
@@ -6014,9 +6091,11 @@ def _():
     check("分欄沒有縮放按鈕", not js("!!document.querySelector('[data-zoom]')"))
     check("依狀態分欄：四欄（已結案的平常不佔看板）", js("[...document.querySelectorAll('.plan-col .pcolh b')].map(b => b.textContent).join()") == "還沒開始,進行中,卡住,可以結案")
     check("按鈕寫現在的分法、旁邊有換成畫布", js("document.querySelector('[data-boardgroup]').textContent") == "分類：狀態 ▾" and js("document.querySelector('[data-boardmode]').textContent") == "換成畫布")
-    check("分欄裡卡片在自己狀態那欄", js(f"!!document.querySelector('[data-col=\"doing\"] [data-card=\"{p1}\"]')") and js(f"!!document.querySelector('[data-col=\"todo\"] [data-card=\"{p3}\"]')"))
+    check("分欄裡有細項的照細項狀態、沒細項的照卡狀態", card_of(p1)["status"] == "doing"
+          and js(f"[...document.querySelectorAll('.plan-col')].filter(c => c.querySelector('[data-card=\"{p1}\"]')).map(c => c.dataset.col).join()")
+          == ",".join(st for st in ("todo", "doing", "blocked", "ready") if st in [r["status"] for r in card_of(p1)["rows"]]) and js(f"!!document.querySelector('[data-col=\"todo\"] [data-card=\"{p3}\"]')"))
     cards = call("GET", "/api/plan")["cards"]
-    want = [c["id"] for c in sorted((c for c in cards if c["status"] == "todo"), key=lambda c: (min(c["rank"].values()), int(c["id"][1:])))]
+    want = [c["id"] for c in sorted((c for c in cards if "todo" in ([r["status"] for r in c["rows"]] or [c["status"]])), key=lambda c: (min(c["rank"].values()), int(c["id"][1:])))]
     check("狀態欄內照卡的最好名次排", js("[...document.querySelectorAll('[data-col=\"todo\"] [data-card]')].map(n => n.dataset.card).join()") == ",".join(want))
     target = js("(() => { const b = document.querySelector('[data-col=\"blocked\"]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + 60]; })()")
     drag(center(f'[data-card="{p3}"] .ptitle'), target); settle(1)

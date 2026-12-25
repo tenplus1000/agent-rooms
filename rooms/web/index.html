@@ -5201,6 +5201,13 @@ function boardView(host) {
   const mode = () => store.get("boardMode", "canvas") === "cols" ? "cols" : "canvas";
   // 分欄時用什麼分：狀態、房間（每間房一欄＋沒有房間）、優先（第 1 優先一欄、第 2 一欄……）。記在這台瀏覽器
   const group = () => PLAN_GROUPS[store.get("boardGroup", "status")] ? store.get("boardGroup", "status") : "status";
+  const byStatus = () => mode() === "cols" && group() === "status";
+  // 照狀態分欄時，這張卡出現在哪幾欄：細項有幾種狀態就幾欄。照卡狀態只放一欄的有三種：沒有細項、
+  // 整張卡已結案（剩下的細項不再冒回看板）、細項全結案但卡還沒結案（收進已結案就沒人看到它在等結案）
+  function placesOf(c) {
+    const has = PLAN_ST.filter(st => (c.rows || []).some(r => r.status === st));
+    return c.status === "done" || !has.length || has.join() === "done" ? [c.status] : has;
+  }
   const zoomLabel = () => (zoom < .01 ? "<1" : Math.round(zoom * 100)) + "%";
   // 卡上的按鈕：按下去不能變成拖卡（拖卡在卡片的 pointerdown 開始）
   function tap(tag, attrs, fn, ...kids) {
@@ -5211,8 +5218,10 @@ function boardView(host) {
   }
   function head() {
     const keeper = plan ? roleTitle(plan.keeper) : "";
-    const doneN = plan ? plan.cards.filter(c => c.status === "done").length : 0;
-    const kids = [el("span", { text: plan ? `${plan.cards.length - doneN} 張卡・看板管理者：${keeper}（記事本改了會叫它整理；要改文字回記事本）` : "讀取中…" }),
+    const openN = plan ? plan.cards.filter(c => c.status !== "done").length : 0;
+    // 照狀態分欄時，還開著的卡也可能有一份在已結案欄
+    const doneN = plan ? plan.cards.filter(c => (byStatus() ? placesOf(c) : [c.status]).includes("done")).length : 0;
+    const kids = [el("span", { text: plan ? `${openN} 張卡・看板管理者：${keeper}（記事本改了會叫它整理；要改文字回記事本）` : "讀取中…" }),
       plan && (doneN || archive) ? el("button", { class: "plan-archive" + (archive ? " on" : ""), "data-planarchive": "1",
         text: archive ? "回到看板" : `已結案 ${doneN}`, on: { click: () => { archive = !archive; opened = false; draw(); } } }) : null];
     if (mode() === "canvas") kids.push(el("span", { class: "pzoom" },
@@ -5385,7 +5394,8 @@ function boardView(host) {
       send(path, { settings: { days: days.map(d => d.valueAsNumber), colors: colors.map(c => c.value) } });
     });
   }
-  function cardEl(c, focus) {
+  // only：只列這個狀態的細項（照狀態分欄時的其中一份）；列號照整張卡的算，改哪一份都是改同一張卡
+  function cardEl(c, focus, only) {
     const chip = statusChip(c.id, 0, c);
     const folded = isFolded(c.id);
     const fold = tap("button", { class: "pfold", "data-cardfold": c.id, title: folded ? "展開" : "收合成一行", text: folded ? "▶" : "▼" }, () => toggleFold(c.id));
@@ -5396,6 +5406,7 @@ function boardView(host) {
         !c.after && c.freed ? el("span", { class: "pwaits freed", "data-cardfreed": c.id, title: `${c.freed.after} 已結案`, text: "可以動了" }) : null,
         tally(c), chip), peek);
     const rows = (c.rows || []).map((r, i) => {
+      if (only && r.status !== only) return null;
       const n = i + 1, key = `${c.id}:${n}`;
       return el("li", { class: "prow", "data-row": key },
         el("span", { class: "pdot st-" + r.status, title: PLAN_LABEL[r.status] || r.status }),
@@ -5408,7 +5419,7 @@ function boardView(host) {
             approveChip(c.id, n, r),
             tap("button", { class: "pgo", "data-rowstart": key, title: "開始做這一列：送到它的房間", text: "▶ 開始做" }, () => start(c.id, n)))),
         statusChip(c.id, n, r));
-    });
+    }).filter(Boolean);
     const last = (c.sent || []).slice(-1)[0];
     const tags = (c.rooms || []).length ? c.rooms.map(r => el("span", { class: "ptag", text: r + " " + roomName(r) }))
       : [el("span", { class: "ptag none", text: "還沒有房間" })];
@@ -5670,7 +5681,7 @@ function boardView(host) {
     addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
   });
   // 分欄：每欄一組 [欄號, 標題, 卡片清單]；卡片清單每項 [卡, 這一欄看的是哪一組排名]
-  // 已結案的卡平常不佔看板；按上方「已結案 N」只看它們，再按回來
+  // 已結案的卡（照狀態分時還有已結案的細項）平常不佔看板；按上方「已結案 N」只看它們，再按回來
   function shown() { return plan.cards.filter(c => archive ? c.status === "done" : c.status !== "done"); }
   function columns() {
     const g = group();
@@ -5692,7 +5703,7 @@ function boardView(host) {
     // 狀態：欄內照卡在各房的最好名次排，同名次照卡號
     const best = c => Math.min(...planGroups(c).map(x => rankOf(c, x)));
     return PLAN_ST.filter(st => archive ? st === "done" : st !== "done").map(st => [st, PLAN_LABEL[st],
-      shown().filter(c => c.status === st).sort((x, y) => best(x) - best(y) || x.id.slice(1) - y.id.slice(1)).map(c => [c, null])]);
+      plan.cards.filter(c => placesOf(c).includes(st)).sort((x, y) => best(x) - best(y) || x.id.slice(1) - y.id.slice(1)).map(c => [c, null])]);
   }
   // 分欄：同一欄裡，接在後面的卡縮排排在它等的那張下方（等的那張在別欄就照原本的位置，卡上寫等誰）
   function nest(mine) {
@@ -5712,9 +5723,9 @@ function boardView(host) {
         el("div", { class: "pcolh" }, group() === "status" ? el("span", { class: "pdot st-" + key }) : null,
           el("b", { text: title }), el("small", { text: String(mine.length) })));
       for (const [c, g, depth] of nest(mine)) {
-        const n = cardEl(c, g);
+        const n = cardEl(c, g, group() === "status" && placesOf(c).length > 1 ? key : null);
         if (depth) { n.classList.add("pafter"); n.style.setProperty("--depth", depth); }
-        col.append(n); grab(n, c, g);
+        col.append(n); grab(n, c, group() === "status" ? key : g);
       }
       cols.append(col);
     }
@@ -5723,7 +5734,12 @@ function boardView(host) {
   // 分欄時放到哪一欄：狀態＝改狀態；優先＝改它在這一組的名次；房間＝同一欄照放下的位置排，別欄就是換房（排在放下的位置）
   function dropCols(c, from, hit, y) {
     const g = group(), to = hit.dataset.col;
-    if (g === "status") { if (to !== c.status) setCard(c.id, { status: to }); return; }
+    if (g === "status") {
+      if (to === from) return;      // 放回原本那一欄：這一份的欄不一定是卡狀態，不能當成要改
+      if (!placesOf({ ...c, status: to }).includes(to)) toast(`${c.id} 的卡狀態改成「${PLAN_LABEL[to]}」。細項照各自的狀態分欄，要移動細項請改那一列的狀態`);
+      if (to !== c.status) setCard(c.id, { status: to });
+      return;
+    }
     if (g === "rank") { if (to !== String((c.rank || {})[from])) setCard(c.id, { rank: +to, rank_room: from }); return; }
     const others = [...hit.querySelectorAll(".plan-card")].filter(x => !(x.dataset.card === c.id));
     const at = others.filter(x => { const b = x.getBoundingClientRect(); return b.top + b.height / 2 < y; }).length + 1;
@@ -7286,7 +7302,7 @@ const TOUR_TOPICS = [
     { available: () => S.ov?.friends, sel: ".mep [data-metab=friends]", demo: { panel: "cal" }, title: "個人裡的朋友",
       where: "（核心設好朋友中繼後才有這個分頁）", text: "在「個人」的「朋友」分頁收信、回覆和邀請朋友。「個人」下方的「朋友 1」表示有一封未讀信。" },
     { sel: () => document.querySelector(".dialog.mep .plan-card:not(.behind) [data-cardstatus]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, title: "看板的狀態與分工",
-      text: "點卡片或列上的狀態，從五種狀態直接選。列全部結案時，卡會自動標成「可以結案」。整張卡結案後會從看板收起，按上方「已結案 N」只看已結案的卡，再按「回到看板」切回。<p>使用者和全域角色可點房間標籤改房，或點排名調整優先順序（「R2 #1」是 R2 的第一優先）。按「開始做」並確認後，會用你的身分把整張卡或那一列送進房間，沒有連房就交給看板管理者。</p><p>卡派到某間房後，該房成員可新增列，也能編輯自己房或沒標房的列的文字、狀態、備註和任務。新增與修改會記在卡上，包含誰在何時改了什麼。刪列限使用者和全域角色。卡連到的房的主持也能改整張卡的狀態，限還沒開始、進行中、可以結案；改成卡住或已結案留給你和全域角色。</p>" },
+      text: "點卡片或列上的狀態，從五種狀態直接選。列全部結案時，卡會自動標成「可以結案」。整張卡結案後會從看板收起，按上方「已結案 N」只看已結案的，再按「回到看板」切回。照狀態分欄時，同一張卡會依細項的狀態分成幾份，各欄只列那個狀態的細項；已結案的細項收進「已結案 N」。<p>使用者和全域角色可點房間標籤改房，或點排名調整優先順序（「R2 #1」是 R2 的第一優先）。按「開始做」並確認後，會用你的身分把整張卡或那一列送進房間，沒有連房就交給看板管理者。</p><p>卡派到某間房後，該房成員可新增列，也能編輯自己房或沒標房的列的文字、狀態、備註和任務。新增與修改會記在卡上，包含誰在何時改了什麼。刪列限使用者和全域角色。卡連到的房的主持也能改整張卡的狀態，限還沒開始、進行中、可以結案；改成卡住或已結案留給你和全域角色。</p>" },
     { sel: () => document.querySelector(".dialog.mep .plan-stage.canvas") || document.querySelector(".dialog.mep [data-boardgroup]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, phone: { text: "手機預設分欄，按「分類」可以照狀態、房間或優先排；按住卡片標題拖到別欄，就改狀態、換房或調整排名。點標題左邊的 ▼ 收成一行，再點 ▶ 展開。<p>按「換成畫布」是自由擺放：單指拖空白處移動，兩指縮放，「⤢ 全部」把卡都放回畫面。把一張卡拖到另一張上，會疊在後面等它；前一張結案時自動拆開並標「可以動了」。</p>" }, title: "移動畫布、收合與疊卡",
       text: "畫布上可拖卡改位置，用滾輪或右上的 −／＋ 縮放。在任何縮放比例下，按住空白處往任一方向拖，都能移動整張畫布。按「⤢ 全部」把所有卡放回畫面。<p>點卡片標題左邊的 ▼ 收成一行，再點 ▶ 展開。</p><p>在畫布把一張卡拖到另一張上，等「放開」提示出現再放手，就會疊在後面等它。點露出的邊把後面的卡翻到前面，按「拆開」分開。前一張結案時，直接接在後面的卡會自動拆開並標「可以動了」。</p><p>右上的「分類」可按狀態、房間或優先分欄。拖卡可改狀態、換房或調整排名。按「換成畫布」切回。</p>" },
     { sel: () => document.querySelector("[data-keycard]") || document.querySelector("[data-keytoggle]"), where: "（本機小幫手開著、而且設定了 OpenRouter key 時，左邊才有這張卡）", phone: { demo: { panel: "drawer" } }, title: "OpenRouter key：切換",
