@@ -1424,5 +1424,15 @@
 "取消放行": "Stop allowing it",
 "改檔關著也照常放行這支程式（完整路徑），例如常駐自己的記憶工具": "Allow this program (full path) even while editing is off, e.g. the resident's own memory tool",
 "放行的程式要寫完整路徑（/ 開頭）": "Allowed programs must be full paths (starting with /)",
-"；另外放行：{0}": "; also allowed: {0}"
+"；另外放行：{0}": "; also allowed: {0}",
+"--isolated 只給 Claude 成員用": "--isolated is only for Claude members",
+"Claude 成員的隔離開法：只吃工作資料夾的設定，不吃使用者層的 CLAUDE.md、記憶、hook、MCP；房間 hook 要先用 room isolate-hooks 裝進那個資料夾": "Claude member, isolated: it loads only the working folder's settings, not the user-level CLAUDE.md, memory, hooks or MCP; first put the room hooks in that folder with room isolate-hooks",
+"Claude：打開隔離開法（見 spawn --isolated）；兩個都沒寫就照原本的設定": "Claude: turn isolation on (see spawn --isolated); with neither flag the current setting stays",
+"Claude：關掉隔離開法": "Claude: turn isolation off",
+"把房間 hook 寫進這個工作資料夾的 .claude/settings.json（給隔離的 Claude 成員用；原有的 hook 都留著）": "write the room hooks into this working folder's .claude/settings.json (for isolated Claude members; existing hooks are kept)",
+"成員的工作資料夾": "the member's working folder",
+"{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3}（在 {4}）": "{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3} (in {4})",
+"⚠ 工作資料夾在家目錄 {0} 底下，隔離不完整：Claude Code 會把上層的 CLAUDE.md 和 .claude/CLAUDE.md 當成專案檔讀進來。要乾淨就把資料夾放到家目錄外面": "⚠ The working folder is under the home folder {0}, so isolation is incomplete: Claude Code reads CLAUDE.md and .claude/CLAUDE.md from the folders above it as project files. For a clean start, put the folder outside the home folder",
+"⚠ 工作資料夾還沒接上房間 hook（缺 {0}）：隔離時不載入使用者層的 hook，職位權限的把關和視窗的叫醒都不會動。跑 room isolate-hooks {1}": "⚠ The working folder does not have the room hooks yet (missing {0}): isolated members do not load user-level hooks, so role permission checks and waking an open window will not work. Run room isolate-hooks {1}",
+"{0} 的格式讀不懂，沒有改它：{1}": "Could not read the format of {0}, left it unchanged: {1}"
 }

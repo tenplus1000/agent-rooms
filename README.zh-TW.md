@@ -350,6 +350,7 @@ bin/room on 工人1                     # 把下線的人叫回來
 - 畫面上把房間拖到另一間的某一面旁邊會吸上去（地板四個方向或上下疊）：接上的兩間 `board` 會一起列出對方的白板，只能看、各自只改自己的；拖開就解除。
 - `--model`、`--effort` 只套在這個成員：Codex 成員開對話時帶模型、之後每一輪都帶模型與推理強度（開之前先問那個帳號有沒有這個模型、支不支援這個推理強度），不改帳號的 `config.toml`。
 - `--account` 寫的是 `ROOMS_CLAUDE_HOMES` 裡的帳號時開的是 Claude 成員：可加 `--model`、`--effort`（low～max）、`--permission-mode`（預設 `auto`）。它沒有視窗，每一批訊息由轉送程式跑一次 `claude -p` 接著同一個對話，在 `--cwd` 裡讀寫；房間指令一律放行，回話用 `room say`。每一輪的輸出存在 `~/.local/state/agent-rooms/claude-members/logs/`，想接上看就用輸出的 `claude --resume <id>`。 沒寫 `--account`、`--model` 卻是 Claude 的模型名（claude、opus、sonnet、haiku、fable 開頭）時，開的也是 Claude 成員（用第一個 Claude 帳號）；其他模型名照舊開 Codex。
+- 加 `--isolated`（`spawn`、`adopt` 都行，只給 Claude 成員）是隔離開法：成員只吃工作資料夾自己的設定，不吃使用者層的 CLAUDE.md、記憶、hook、MCP。先跑 `bin/room isolate-hooks <資料夾>` 把房間 hook 裝進那個資料夾；`adopt` 重跑時用 `--isolated`／`--no-isolated` 開關。細節見 `docs/isolated-members.md`。
 - 下線的人不會被叫醒。由負責人或使用者 `on` 叫回來的，視窗關著也會在背景載入那個對話送進去；本人回到視窗打字只是回到線上。
 - 使用者正在跟某個 Codex 講話時，房間等那一輪跑完再送，不插進去；它閒著就馬上送。
 - `bin/room quota` 列出每個帳號現在的額度與在跑幾個成員（「在跑」只算此刻真的在跑一輪的房間成員，閒著的不算）；`spawn` 會一起附上，同一個帳號已經有好幾個在跑時提醒（不擋）。成員的上下文用到七成，轉送程式會提醒負責人換人。

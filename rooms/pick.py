@@ -298,13 +298,14 @@ def resume(row, home, execute=os.execvpe, out=print):
         out(tr("「{0}」已經有程式開著了，不另外開（先關掉那個視窗再接回）。", row.get('name') or session))
         return 1
     got = dispatch.prepare_resume(row["path"], home, session)
-    args = [dispatch.CLAUDE_BIN, "--resume", session] + (["--remote-control"] if got["remote_control"] else [])
-    env = dict(os.environ)
+    cwd = row.get("cwd")
+    alone, alone_env = dispatch.isolation(session, cwd or os.getcwd())
+    args = [dispatch.CLAUDE_BIN, "--resume", session] + alone + (["--remote-control"] if got["remote_control"] else [])
+    env = dict(os.environ, **alone_env)
     if os.path.realpath(home) != os.path.realpath(dispatch.CLAUDE_HOME):
         env["CLAUDE_CONFIG_DIR"] = home
     else:
         env.pop("CLAUDE_CONFIG_DIR", None)
-    cwd = row.get("cwd")
     if cwd and os.path.isdir(cwd) and os.path.realpath(cwd) != os.path.realpath(os.getcwd()):
         os.chdir(cwd)                                  # claude --resume 照目前資料夾找對話：換到它原本的資料夾
         out(tr("切到 {0}", cwd))

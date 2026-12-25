@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import claude_run, i18n, paths, perms, procs, ptyshell, turntext, worktree
+from rooms import claude_run, i18n, isolate, paths, perms, procs, ptyshell, turntext, worktree
 from rooms.i18n import tr
 from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
@@ -920,10 +920,10 @@ def codex_dm_answers(agents, now=None):
             book["size"] = book["next"]               # 這份看完了；還有太新的就下一圈再看
 
 
-def spawn_claude(cwd, account, model=None, effort=None, mode=None):
+def spawn_claude(cwd, account, model=None, effort=None, mode=None, isolated=False):
     """房間開的 Claude 成員：沒有視窗，每一批訊息由轉送程式跑一次 `claude -p` 接著同一個對話。
 
-    這裡只記下設定（帳號、模型、推理強度、權限、工作資料夾），第一則訊息送進去時才真的開出對話。
+    這裡只記下設定（帳號、模型、推理強度、權限、工作資料夾、要不要隔離），第一則訊息送進去時才真的開出對話。
     回 (session id, 帳號資料夾)。"""
     import uuid
     if account not in CLAUDE_NAMES:
@@ -931,7 +931,7 @@ def spawn_claude(cwd, account, model=None, effort=None, mode=None):
     session = str(uuid.uuid4())
     os.makedirs(CLAUDE_MEMBERS, exist_ok=True)
     member = {"account": account, "home": CLAUDE_NAMES[account], "cwd": cwd, "model": model, "effort": effort,
-              "mode": mode or "auto", "started": False}
+              "mode": mode or "auto", "isolated": bool(isolated), "started": False}
     with open(os.path.join(CLAUDE_MEMBERS, session + ".json"), "w", encoding="utf-8") as fh:
         json.dump(member, fh, ensure_ascii=False, indent=1)
     return session, CLAUDE_NAMES[account]
@@ -945,7 +945,18 @@ def claude_member(session):
         return None
 
 
+def isolation(session, cwd):
+    """這個成員設成隔離時，在 cwd 開 claude 要多帶的 (參數, 環境變數)；沒設就都是空的。"""
+    if not (claude_member(session) or {}).get("isolated"):
+        return [], {}
+    return isolate.args(cwd), dict(isolate.ENV)
+
+
 def claude_member_hint(session, member):
+    args, env = isolation(session, member["cwd"])
+    if args:
+        return tr("{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3}（在 {4}）", " ".join(f"{k}={v}" for k, v in env.items()),
+                  member['home'], session, shlex.join(args), member['cwd'])
     return tr("CLAUDE_CONFIG_DIR={0} claude --resume {1}（在 {2}）", member['home'], session, member['cwd'])
 
 
@@ -1319,13 +1330,15 @@ def open_claude(session, name, cwd, mode, home=None, prompt=REOPEN_PROMPT):
         from rooms.cli import mark_woke
         mark_woke(session)          # 送進去的這句也會更新 acc 的 last_seen：記下來，插話判斷才不會當成使用者打字
     script = os.path.join(state, f"reopen-{session}.sh")
-    args = [CLAUDE_BIN, "--resume", session] + (["--permission-mode", mode] if mode else []) \
+    alone, alone_env = isolation(session, cwd)
+    args = [CLAUDE_BIN, "--resume", session] + alone + (["--permission-mode", mode] if mode else []) \
         + (["--remote-control"] if remote else []) + ([prompt] if prompt else [])
     with open(script, "w", encoding="utf-8") as fh:
         # shell 的引號用 shlex：json.dumps 會把中文資料夾寫成 \uXXXX，bash 看不懂，cd 失敗就退回家目錄
         fh.write(tr("#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\n"
                  "cd {0} || cd ~\n", shlex.quote(cwd))
                  + (f"export CLAUDE_CONFIG_DIR={shlex.quote(home)}\n" if home and home != CLAUDE_HOME else "")
+                 + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in alone_env.items())
                  + window_exec(args))
     os.chmod(script, 0o700)
     return launch_window(script, name)
@@ -1852,6 +1865,8 @@ class HeadlessClaudeWorker(Worker):
         # 輸入也用 stream-json：stdin 開著，使用者按「立刻送」時送得進去（見 claude_run.py）
         args = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", member["mode"],
                 "--allowedTools", f"Bash({room_cmd}:*)"]
+        alone, alone_env = isolation(self.session, member["cwd"])
+        args += alone
         is_56 = claude_is_56(member)
         if is_56:
             args += ["--settings", self.NO_MODEL_SWITCH]
@@ -1871,7 +1886,7 @@ class HeadlessClaudeWorker(Worker):
             args += ["--effort", member["effort"]]
         if edit_blocked(self.session):
             args += ["--disallowedTools", " ".join(sorted(perms.EDIT_TOOLS))]   # shell 寫檔仍由 PreToolUse hook 擋
-        env = dict(os.environ, ROOMS_DISPATCHED="1")
+        env = dict(os.environ, ROOMS_DISPATCHED="1", **alone_env)
         remember_claude_home(self.session, member["home"])
         env.pop("CLAUDE_CONFIG_DIR", None)
         if os.path.realpath(member["home"]) != os.path.realpath(os.path.expanduser("~/.claude")):
@@ -2317,7 +2332,7 @@ def context_usage(session, kind, cfg=None):
     """這個成員最近一次呼叫用掉多少上下文：{"pct", "used", "window"}；讀不到回 None。
     Codex：rollout 最後一則 token_count 的 last_token_usage.input_tokens／model_context_window。
     Claude：對話紀錄最後一則回應的輸入（含快取）。分母：設成固定就用固定的；自動就依序取
-    帳號資料夾 settings.json 的 autoCompactWindow → 模型名帶 [1m]（100 萬）→ 20 萬（用量已超過就至少當成 100 萬）。"""
+    帳號資料夾（隔離的成員是工作資料夾的 .claude）settings.json 的 autoCompactWindow → 模型名帶 [1m]（100 萬）→ 20 萬（用量已超過就至少當成 100 萬）。"""
     cfg = cfg or context_config()
     if kind == "codex":
         found = glob.glob(os.path.join(WSL_SESSIONS, "*", "*", "*", f"*{session}*.jsonl"))
@@ -2336,7 +2351,8 @@ def context_usage(session, kind, cfg=None):
             if cfg["mode"] == "fixed":
                 window = cfg["window"]
             else:
-                window = (account_compact_window(found[1]) or model_window(msg.get("model")) or DEFAULT_WINDOW)
+                member = claude_member(session) or {}       # 隔離的成員不載入帳號的設定，看它工作資料夾的
+                window = (account_compact_window(os.path.join(member["cwd"], ".claude") if member.get("isolated") else found[1]) or model_window(msg.get("model")) or DEFAULT_WINDOW)
                 if used > window:
                     window = max(window, 1_000_000)
             return {"pct": 100 * used / window, "used": used, "window": window}

@@ -1436,15 +1436,17 @@ def spawn_notes(room, name, account, home, claude, model):
     return notes
 
 
-def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, effort=None, mode=None, role=None):
+def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, effort=None, mode=None, role=None, isolated=None):
     """把一段已經存在的 Claude／Codex 對話叫進房間，當成背景成員（沒有視窗，被 @ 時房間用指定的帳號接著跑一輪）。
 
     一次做完：記下帳號、工作資料夾、模型（轉送程式照這個叫醒它）→ 登記 → 進房 → 標成「沒有視窗也叫醒」。
     重跑一次就是換設定：Claude 換帳號時把對話檔複製到新帳號底下（房間正在替它跑時不換）；Codex 兩個帳號共用對話紀錄。
+    isolated：Claude 的隔離開法（見 rooms/isolate.py）開或關；None 是照原本的設定。
     只有使用者、全域角色、這間房的負責人能用（跟 spawn 一樣）。"""
     import glob
     import shutil
-    from rooms import dispatch, titles
+    from rooms import dispatch, isolate, titles
+    notes = []
     room = call("GET", f"/api/rooms/{room_id}", actor)
     if actor != USER and room["owner"] != actor and actor not in call("GET", "/api/overview")["globals"]:
         sys.exit(tr("只有使用者、全域角色或房間負責人能把對話叫進房間"))
@@ -1472,7 +1474,10 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
             sys.exit(tr("要給 --cwd（這段對話的工作資料夾）"))
         member = {"account": account, "home": home, "cwd": os.path.abspath(cwd),
                   "model": model or old.get("model"), "effort": effort or old.get("effort"),
-                  "mode": mode or old.get("mode") or "auto", "started": True}
+                  "mode": mode or old.get("mode") or "auto",
+                  "isolated": bool(old.get("isolated") if isolated is None else isolated), "started": True}
+        if member["isolated"]:
+            notes = isolate.warnings(member["cwd"])
         os.makedirs(dispatch.CLAUDE_MEMBERS, exist_ok=True)
         with open(os.path.join(dispatch.CLAUDE_MEMBERS, session + ".json"), "w", encoding="utf-8") as fh:
             json.dump(member, fh, ensure_ascii=False, indent=1)
@@ -1480,6 +1485,8 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
         kind, home = "codex", codex_homes[account]
         if mode:
             sys.exit(tr("--permission-mode 只給 Claude 成員用"))
+        if isolated is not None:
+            sys.exit(tr("--isolated 只給 Claude 成員用"))
         if not glob.glob(os.path.join(dispatch.WSL_SESSIONS, "*", "*", "*", f"*{session}*.jsonl")):
             sys.exit(tr("這台找不到這段 Codex 對話：{0}", session))
         old = dispatch.codex_member(session)
@@ -1503,7 +1510,7 @@ def adopt(actor, room_id, session, account, name=None, cwd=None, model=None, eff
     if role:
         call("POST", "/api/role", actor, session=session, role=role)
     result = {"adopted": session, "kind": kind, "account": account, "room": room_id,
-              "name": name or agents.get(session, {}).get("name")}
+              "name": name or agents.get(session, {}).get("name"), **({"notes": notes} if notes else {})}
     show(result)
     return result
 
@@ -1565,11 +1572,12 @@ def _busy(actor):
 CLAUDE_MODEL = re.compile(r"^(claude|opus|sonnet|haiku|fable)\b", re.I)
 
 
-def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None, split=False):
+def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effort=None, mode=None, split=False, isolated=False):
     """開新的 Codex 對話（帳號是 Claude 帳號就開 Claude 成員） → 登記成房間開的成員 → 進房 → 寫在做什麼 → @ 他發第一則訊息。
 
     第一則由轉送程式送進去（帶房間規則），跟其他成員收訊息走同一條路。
     split：開在獨立的程式碼副本（git worktree，見 rooms/worktree.py）；沒指定就跟以前一樣開在 cwd。
+    isolated：Claude 成員不吃使用者層的 CLAUDE.md、記憶、hook、MCP（見 rooms/isolate.py）。
     """
     room = spawn_allowed(actor, room_id)
     if not os.path.isdir(cwd):
@@ -1580,14 +1588,16 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     claude = account in dispatch.CLAUDE_NAMES
     if mode and not claude:
         sys.exit(tr("--permission-mode 只給 Claude 成員用（Codex 成員一律完整權限 danger-full-access、核准 never；職位不准改檔的唯讀）"))
-    from rooms import worktree
+    if isolated and not claude:
+        sys.exit(tr("--isolated 只給 Claude 成員用"))
+    from rooms import isolate, worktree
     copy = None
     try:
         if split:
             copy = worktree.create(os.path.abspath(cwd), name)
             cwd = copy["cwd"]
         if claude:
-            thread_id, home = dispatch.spawn_claude(os.path.abspath(cwd), account, model, effort, mode)
+            thread_id, home = dispatch.spawn_claude(os.path.abspath(cwd), account, model, effort, mode, isolated)
         else:
             thread_id, home = dispatch.spawn(os.path.abspath(cwd), account, model, effort)
         if copy:
@@ -1611,6 +1621,8 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
         notes = spawn_notes(room, name, acc, home, claude, model)
     except Exception as error:               # 讀不到額度不影響開成員
         notes = [tr("（讀不到帳號額度：{0}）", error)]
+    if isolated:
+        notes = isolate.warnings(os.path.abspath(cwd)) + notes
     if copy:
         notes.insert(0, worktree.opened_note(copy))
     result = {"spawned": thread_id, "name": name, "account": acc,
@@ -1941,6 +1953,9 @@ def main(argv=None):
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"],
                    help=tr("Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）"))
     s.add_argument("--worktree", action="store_true", help=tr("開在獨立的程式碼副本（git worktree，自己的分支），做完用 room merge 合回來；不加就開在同一個資料夾"))
+    s.add_argument("--isolated", action="store_true",
+                   help=tr("Claude 成員的隔離開法：只吃工作資料夾的設定，不吃使用者層的 CLAUDE.md、記憶、hook、MCP；"
+                           "房間 hook 要先用 room isolate-hooks 裝進那個資料夾"))
     s = sub.add_parser("merge", help=tr("負責人把開在獨立副本（spawn --worktree）的成員合回主線、清掉副本；有衝突就停下來列出檔案。不寫名字就列出這間房還在的副本"))
     s.add_argument("target", nargs="?", help=tr("成員名字或 session"))
     s.add_argument("-m", "--message", help=tr("合併 commit 的訊息（主線沒有往前走過時直接接上，不會多一個 commit）"))
@@ -1955,6 +1970,12 @@ def main(argv=None):
     s.add_argument("--model", default=None); s.add_argument("--effort", default=None)
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"])
     s.add_argument("--role", default=None, help=tr("一句話：他在做什麼"))
+    alone = s.add_mutually_exclusive_group()
+    alone.add_argument("--isolated", dest="isolated", action="store_const", const=True, default=None,
+                       help=tr("Claude：打開隔離開法（見 spawn --isolated）；兩個都沒寫就照原本的設定"))
+    alone.add_argument("--no-isolated", dest="isolated", action="store_const", const=False, help=tr("Claude：關掉隔離開法"))
+    s = sub.add_parser("isolate-hooks", help=tr("把房間 hook 寫進這個工作資料夾的 .claude/settings.json（給隔離的 Claude 成員用；原有的 hook 都留著）"))
+    s.add_argument("folder", help=tr("成員的工作資料夾"))
     s = sub.add_parser("role", help=tr("寫成員在做什麼（一句話）：沒 @ 的訊息由判官照這個判在找誰"))
     s.add_argument("target"); s.add_argument("text")
     s = sub.add_parser("dnd"); s.add_argument("state", choices=["on", "off"]); s.add_argument("--target")
@@ -2150,10 +2171,17 @@ def main(argv=None):
         return set_model(actor, current_room(actor, a.room), agent_of(a.target), a.model, a.effort)
     if a.cmd == "adopt":
         return adopt(actor, current_room(actor, a.room), a.target_session, a.account, a.name, a.cwd, a.model,
-                     a.effort, a.mode, a.role)
+                     a.effort, a.mode, a.role, a.isolated)
+    if a.cmd == "isolate-hooks":
+        from rooms import isolate
+        require_perm(actor, "edit")
+        try:
+            return print(isolate.install(a.folder))
+        except (RuntimeError, OSError) as error:
+            sys.exit(tr("錯誤：{0}", error))
     if a.cmd == "spawn":
         return spawn(actor, current_room(actor, a.room), a.name, a.role, a.text, a.cwd or os.getcwd(), a.account,
-                     a.model, a.effort, a.mode, a.worktree)
+                     a.model, a.effort, a.mode, a.worktree, a.isolated)
     if a.cmd == "merge":
         room = a.room or (None if actor == USER and a.target else current_room(actor))
         return merge_copy(actor, room, agent_of(a.target), a.discard, a.message) if a.target else show(copies(actor, room))
