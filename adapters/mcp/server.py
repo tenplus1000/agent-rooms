@@ -80,6 +80,11 @@ TOOLS = [
          '有事要單獨跟他講才用，房間的事照常用 room_say。', {'text': TEXT, 'files': FILES}, ('text',)),
     tool('room_dm_read', '讀使用者跟某個成員的私訊全文（只有使用者自己的常駐能用）。內容只用來判斷，不貼進房間、不轉給別人。',
          {'target': TARGET, 'since': field('integer', '第幾則之後；不填是最新的。'), 'limit': field('integer', '最多幾則，預設 50。')}, ('target',)),
+    tool('room_wake_at', '常駐排時間叫醒自己（只有常駐能用）：到時間由叫醒檢查叫醒，附上備註；正在跑一輪就等那輪結束。',
+         {'at': field('string', '14:00（今天過了就是明天）或 2026-12-26T09:00；沒帶時區就照使用者的時區。'),
+          'note': field('string', '叫醒時附給自己看的備註。')}, ('at', 'note')),
+    tool('room_wake_at_list', '列出自己排了、還沒到的叫醒（只有常駐能用）。'),
+    tool('room_wake_at_cancel', '取消自己排的叫醒（只有常駐能用）。', {'id': field('string', '編號，例如 W1。')}, ('id',)),
     tool('room_whiteboard_get', '讀取白板。', {'room_id': ROOM}),
     tool('room_whiteboard_set', '設定白板。', {'room_id': ROOM, 'text': TEXT}, ('text',)),
     tool('room_neighbor_boards', '讀取畫面上跟這間接上的房的白板（只能看，不能改）。', {'room_id': ROOM}),
@@ -163,7 +168,8 @@ TOOLS = [
 ]
 # 改到別人、或替別人開對話的工具：只認 Codex 帶來的身分
 ADMIN = {'room_spawn', 'room_merge', 'room_adopt', 'room_create', 'room_host_assign', 'room_move', 'room_off', 'room_on',
-         'room_role', 'room_resume', 'room_hops', 'room_dm_read'}
+         'room_role', 'room_resume', 'room_hops', 'room_dm_read',
+         'room_wake_at', 'room_wake_at_list', 'room_wake_at_cancel'}
 BY_NAME = {t['name']: t for t in TOOLS}
 ROOM_ROUTES = {
     'room_who': ('GET', ''), 'room_read': ('GET', '/history'),
@@ -485,6 +491,12 @@ def _admin(cli, name, params, actor):
     if name == 'room_dm_read':
         return cli.call('GET', '/api/dm/read', actor, session=cli.agent_of(params['target']), since=params.get('since', 0),
                         limit=params.get('limit', 50))
+    if name == 'room_wake_at':
+        return cli.call('POST', '/api/wake_at', actor, at=params['at'], note=params['note'])
+    if name == 'room_wake_at_list':
+        return cli.call('GET', '/api/wake_at', actor)
+    if name == 'room_wake_at_cancel':
+        return cli.call('POST', '/api/wake_at/cancel', actor, id=params['id'])
     if name == 'room_resume':
         return cli.call('POST', room + '/resume', actor)
     if name == 'room_hops':

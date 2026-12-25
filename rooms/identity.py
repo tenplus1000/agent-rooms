@@ -43,17 +43,23 @@ def squash(text):
     return "".join(str(text or "").split())
 
 
+def in_user_zone(moment):
+    """換成使用者所在時區（ROOMS_TZ，沒設或寫錯就用系統時區）；沒帶時區的當成就是那個時區的時間。"""
+    zone = os.environ.get("ROOMS_TZ", "").strip()
+    if zone:
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(zone)
+            return moment.replace(tzinfo=zone) if moment.tzinfo is None else moment.astimezone(zone)
+        except Exception:
+            pass
+    return moment.astimezone()
+
+
 def local_time(iso, fmt="%m-%d %H:%M"):
     """資料裡的 UTC 時間 → 使用者所在時區（ROOMS_TZ，沒設就用系統時區）。冬令、夏令照時區規則自己換。"""
     try:
         moment = datetime.datetime.fromisoformat(iso)
     except (TypeError, ValueError):
         return iso or ""
-    zone = os.environ.get("ROOMS_TZ", "").strip()
-    if zone:
-        try:
-            from zoneinfo import ZoneInfo
-            return moment.astimezone(ZoneInfo(zone)).strftime(fmt)
-        except Exception:
-            pass
-    return moment.astimezone().strftime(fmt)
+    return in_user_zone(moment.astimezone()).strftime(fmt)

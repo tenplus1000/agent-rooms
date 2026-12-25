@@ -659,6 +659,10 @@ def make_handler(core, remote=False):
                 return core.dm_viewing(actor, a["session"], str(a.get("client", ""))[:64],
                                        a.get("on") in (True, "1", "true", 1), int(a.get("seen") or 0),
                                        n=int(a.get("n") or 0), sent_from=self._sent_from())
+            if path == "/api/wake_at":               # 常駐自己排的叫醒
+                return core.wake_at(actor, a.get("at"), a.get("note")) if method == "POST" else core.wake_at_list(actor)
+            if method == "POST" and path == "/api/wake_at/cancel":
+                return core.wake_at_cancel(actor, a.get("id"))
             if method == "GET" and path == "/api/dm/read":
                 return core.dm_read(actor, a.get("session", ""), int(a.get("since") or 0), int(a.get("limit") or 50),
                                     int(a["before"]) if a.get("before") else None)

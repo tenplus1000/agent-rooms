@@ -224,6 +224,9 @@ class McpAdminTest(unittest.TestCase):
                                  ("room_hops", {"room_id": "R1", "limit": 0}, "/api/rooms/R1/hops"),
                                  ("room_resume", {"room_id": "R1"}, "/api/rooms/R1/resume"),
                                  ("room_dm_read", {"target": "m1"}, "/api/dm/read"),
+                                 ("room_wake_at", {"at": "14:00", "note": "看結果"}, "/api/wake_at"),
+                                 ("room_wake_at_list", {}, "/api/wake_at"),
+                                 ("room_wake_at_cancel", {"id": "W1"}, "/api/wake_at/cancel"),
                                  ("room_host_assign", {"room_id": "R1", "target": "m1"}, "/api/rooms/R1/owner")):
             self.core.calls.clear()
             _, error = self.call(name, args, meta())

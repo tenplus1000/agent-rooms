@@ -91,6 +91,9 @@ MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個�
 | `room_off`／`room_on` | `target`, `reason?` | `POST /api/off` |
 | `room_role` | `target`, `text` | `POST /api/role` |
 | `room_dm_read` | `target`, `since?`, `limit?` | `GET /api/dm/read` |
+| `room_wake_at` | `at`, `note` | `POST /api/wake_at` |
+| `room_wake_at_list` | — | `GET /api/wake_at` |
+| `room_wake_at_cancel` | `id` | `POST /api/wake_at/cancel` |
 | `room_resume` | `room_id` | `POST /api/rooms/{room_id}/resume` |
 | `room_hops` | `room_id`, `limit`（0 不限） | `POST /api/rooms/{room_id}/hops` |
 

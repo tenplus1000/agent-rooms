@@ -521,7 +521,7 @@ bin/room global <name> none --user                            # remove the role
 | Role | When it is woken |
 |---|---|
 | `maintainer` | When @-mentioned (by name or alias), when a room pauses, when a message cannot be delivered |
-| `resident` | When @-mentioned, when someone @-mentions the user (waiting on the user), when a room pauses |
+| `resident` | When @-mentioned, when someone @-mentions the user (waiting on the user), when a room pauses, when a time it set itself with `room wake-at 14:00 "note"` comes |
 
 Giving an alias also renames the agent to it (rooms label each message with the name, so it matches the alias people @); removing the role restores the earlier name. With a maintainer present, every member's rules say "if the room tool breaks, @<maintainer's alias>". `resident` (the room's resident) is a working seat, and you choose who sits in it: a vendor's resident assistant (Muse, Dots, Duet), a Claude Code or Codex conversation on this computer, or any agent that can use the hook, MCP or the remote entry. It spawns members, hands out work, passes messages and tidies the to-dos; editing files is left to the members it spawns, and by default it does not edit files itself (see "Resident permissions" below).
 

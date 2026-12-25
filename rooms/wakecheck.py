@@ -5,18 +5,20 @@
 
 核心管計時、判斷、叫醒和紀錄。對話有沒有在跑、最後什麼時候有輸出、在不在等額度、acc 的 Objective 只有本機看得到，
 由轉送程式在快到時間時收集好送來（dispatch.wake_facts）。沒有轉送程式的核心（例如雲端那套）自己計時，只看核心裡有的紀錄。
+常駐也可以自己排時間叫醒自己（wake_at）：到時間由同一套檢查帶著備註叫醒，不看 A、B。
 任何「立刻叫醒」都經過 Core._emit，在那裡重算計時（_resident_woke）。
 """
 import datetime
 import hashlib
 import json
+import re
 import sys
 import threading
 import time
 from collections import defaultdict
 
 from rooms.i18n import tr
-from rooms.identity import USER, USER_NAME, local_time
+from rooms.identity import USER, USER_NAME, in_user_zone, local_time
 
 DEFAULTS = {"every": 20, "quiet": 30, "silent": 60, "again": 2, "stalled": True}
 RELAYED_EVERY = 60          # 廠商平台上的常駐，叫一次花對方平台的額度：沒設 N 時拉長
@@ -32,6 +34,8 @@ DM_HEAD = 60                # 摘要裡的私訊每則只給開頭這麼多字
 CARD_ROWS = 5
 GREEN, GOAL, CARD, PARKED, YELLOW = range(5)      # B 的先後
 LOG_TAIL = 256 * 1024
+AT_MAX, AT_NOTE = 50, 1000  # 自己排的叫醒：一個常駐最多同時排幾個、備註幾個字
+AT_RETRY = 120              # 到時間它正在跑一輪：隔這麼久再看（每次都要收集本機狀態，不每 30 秒看一次）
 
 
 def epoch(at):
@@ -129,6 +133,91 @@ class WakeCheck:
     def _wake_conf(self, sid):
         return {**DEFAULTS, "every": self._wake_every(sid), **(self.state.get("settings", {}).get("wake_check") or {})}
 
+    # ── 常駐自己排的叫醒 ──
+
+    def _wake_at_time(self, text):
+        """HH:MM（今天過了就是明天）或 ISO 日期時間；沒帶時區的照使用者時區。回時間戳。"""
+        from rooms.core import RoomError
+        text, now = str(text or "").strip(), self.wake_clock()
+        try:
+            if re.fullmatch(r"\d{1,2}:\d{2}", text):
+                hour, minute = map(int, text.split(":"))
+                today = in_user_zone(datetime.datetime.fromtimestamp(now, datetime.timezone.utc)).replace(tzinfo=None)
+                day = today.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                return next(t for n in range(3) if (t := in_user_zone(day + datetime.timedelta(days=n)).timestamp()) > now)
+            if not re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):      # 只寫日期的不猜幾點
+                raise ValueError
+            at = in_user_zone(datetime.datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", text))).timestamp()
+        except (ValueError, OverflowError, OSError):
+            raise RoomError(tr("時間要寫成 14:00，或 2026-12-26T09:00（可以帶時區，沒帶就照使用者的時區）"))
+        if at <= now:
+            raise RoomError(tr("這個時間已經過了：{0}", self._wake_at_text(at)))
+        return at
+
+    @staticmethod
+    def _wake_at_text(at):
+        return in_user_zone(datetime.datetime.fromtimestamp(at, datetime.timezone.utc)).isoformat(timespec="minutes")
+
+    def _wake_at_rows(self, actor):
+        """拿著鎖。這個常駐排的、還沒叫的，照時間排。"""
+        from rooms.core import RoomError
+        if actor not in self._residents():
+            raise RoomError(tr("只有常駐能排叫醒，排的是叫醒自己"), 403)
+        return sorted((r for r in self.state.get("wake_at", ()) if r["session"] == actor), key=lambda r: r["ts"])
+
+    def _wake_at_view(self, row):
+        return {"id": row["id"], "at": self._wake_at_text(row["ts"]), "note": row["note"]}
+
+    def wake_at_list(self, actor):
+        with self.cond:
+            return [self._wake_at_view(r) for r in self._wake_at_rows(actor)]
+
+    def wake_at(self, actor, at, note):
+        from rooms.core import RoomError
+        note = str(note or "").strip()
+        with self.cond:
+            mine = self._wake_at_rows(actor)
+            if not note:
+                raise RoomError(tr("要寫備註：到時間會附在叫醒的內容裡"))
+            if len(note) > AT_NOTE:
+                raise RoomError(tr("備註最多 {0} 個字", AT_NOTE))
+            if len(mine) >= AT_MAX:
+                raise RoomError(tr("最多同時排 {0} 個，先取消幾個", AT_MAX))
+            ts = self._wake_at_time(at)
+            self.state["wake_at_seq"] = self.state.get("wake_at_seq", 0) + 1
+            row = {"id": f"W{self.state['wake_at_seq']}", "session": actor, "ts": ts, "note": note}
+            self.state.setdefault("wake_at", []).append(row)
+            self._commit()
+            return self._wake_at_view(row)
+
+    def wake_at_cancel(self, actor, wake_id):
+        from rooms.core import RoomError
+        with self.cond:
+            hit = next((r for r in self._wake_at_rows(actor) if r["id"] == str(wake_id or "").strip().upper()), None)
+            if not hit:
+                raise RoomError(tr("你沒有排這個叫醒：{0}", wake_id), 404)
+            self.state["wake_at"].remove(hit)
+            self._commit()
+            return self._wake_at_view(hit)
+
+    def _wake_at_due(self, sid, now):
+        """拿著鎖。這個常駐到時間的，照時間排。備註太多一次放不下的（內容有長度上限），留到下一次。"""
+        due = sorted((r for r in self.state.get("wake_at", ()) if r["session"] == sid and r["ts"] <= now), key=lambda r: r["ts"])
+        size = 0
+        return [r for r in due if (size := size + len(r["note"])) <= TEXT_CLIP // 2]
+
+    def _wake_at_ready(self, sid, now, grace=0):
+        """拿著鎖。該為到時間的看一次了嗎（過了 grace 秒才算）。現在叫不了它的（下線、勿擾、上一則還沒送到…）先留著，
+        從叫得了的那一刻起算 grace：要給轉送程式時間回報它是不是正在跑。"""
+        due = self._wake_at_due(sid, now)
+        if not due:
+            return False
+        rec = self._wake_record(sid, now)
+        if self._wake_blocked(sid):
+            rec["retry"] = now
+            return False
+        return now - max(due[0]["ts"], rec.get("retry", 0)) >= grace
+
     # ── 計時 ──
 
     def _residents(self):
@@ -172,18 +261,21 @@ class WakeCheck:
         rec = self._wake_record(sid, now)
         return now - max(rec["woke"], rec["checked"]) - every * 60 if every else None
 
+    def _regular_ready(self, sid, now, grace=0):
+        late = self._wake_overdue(sid, now)
+        return late is not None and late >= grace
+
     def wake_due(self):
         """轉送程式問：到檢查時間了嗎，要收集哪些對話的狀態。別人標下線的（做完了）和收起來的不用看。
         look：一定要看的（常駐本人、跟已同意的列有關的）；其他的有進行中的 Objective 才要看，讀紀錄檔很慢。
         teams：負責人有 Objective 時，他房裡的成員也要看。passive：從什麼時候起只是被順帶通知（見 _woken_by）。"""
         with self.cond:
             now, residents = self.wake_clock(), self._residents()
-            late = {sid: self._wake_overdue(sid, now) for sid in residents}
-            due = [sid for sid, t in late.items() if t is not None and t >= 0]
+            due = [sid for sid in residents if self._regular_ready(sid, now) or self._wake_at_ready(sid, now)]
             if not due:
                 return {"due": False, "sessions": [], "look": [], "teams": {}, "passive": {}}
             sessions, look, teams = set(due), set(due), {}
-            if any(self._wake_conf(sid)["stalled"] for sid in due):
+            if any(self._wake_conf(sid)["stalled"] and self._wake_conf(sid)["every"] for sid in due):
                 sessions |= {sid for sid in self.state["agents"] if not self._finished(sid)}
                 teams = {sid: team for sid in sessions if (team := self._team(sid))}
                 look |= {sid for _, rooms in self._open_cards() for sid in self._room_people(rooms)}
@@ -206,7 +298,7 @@ class WakeCheck:
         grace = 0 if self._dm_relays is None else FACTS_GRACE
         with self.cond:
             now = self.wake_clock()
-            if not any((late := self._wake_overdue(sid, now)) is not None and late >= grace for sid in self._residents()):
+            if not any(self._regular_ready(sid, now, grace) or self._wake_at_ready(sid, now, grace) for sid in self._residents()):
                 return []
         from rooms import quota
         return self.wake_check(None, grace=grace, quota=quota.wake_lines())      # 查額度可能要等幾十秒：不能拿著鎖查
@@ -220,12 +312,21 @@ class WakeCheck:
         with self.cond:
             now = self.wake_clock()
             for sid in self._residents():
-                late = self._wake_overdue(sid, now)
-                if late is None or late < grace:
+                regular = self._regular_ready(sid, now, grace)
+                if not regular and not self._wake_at_ready(sid, now, grace):
                     continue
-                self._wake_record(sid, now)["checked"] = now
+                rec, timed = self._wake_record(sid, now), self._wake_at_due(sid, now)
+                again = not regular and rec.get("held")      # 為同一個到時間的又看一次，它還在跑：不重複記
+                if regular:
+                    rec["checked"] = now
+                got = self._wake_one(sid, now, facts, quota, timed)
+                rec["held"] = got["result"] == "skipped" and bool(timed)
+                if rec["held"]:
+                    rec["retry"] = now + AT_RETRY
+                    if again:
+                        continue
                 row = {"at": local_time(datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat()), "ts": round(now),
-                       "session": sid, "name": self.name_of(sid), **self._wake_one(sid, now, facts, quota)}
+                       "session": sid, "name": self.name_of(sid), **got}
                 with (self.data / "wake_checks.jsonl").open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
                 done.append(row)
@@ -233,36 +334,48 @@ class WakeCheck:
                 self._commit()
         return done
 
-    def _wake_one(self, sid, now, facts, quota=None):
-        agent, conf, rec = self.state["agents"][sid], self._wake_conf(sid), self._wake_record(sid, now)
+    def _wake_blocked(self, sid):
+        """核心自己就看得出現在叫不了它的原因；叫得了是空字串。"""
+        agent = self.state["agents"][sid]
         desk = next((r for r in self.state["rooms"].values() if r.get("desk") == sid), {})
-        why = (tr("它下線了") if agent.get("off") else tr("它開著勿擾") if agent["dnd"]
-               else tr("它的專屬管道暫停中") if desk.get("paused")
-               else tr("它正在跑一輪") if ((facts or {}).get(sid) or {}).get("running")
-               else tr("上一次叫醒它的訊息還沒送到") if any(sid in e.get("wake", ()) for e in self.pending(sid)[1]) else "")
+        return (tr("它下線了") if agent.get("off") else tr("它開著勿擾") if agent["dnd"]
+                else tr("它的專屬管道暫停中") if desk.get("paused")
+                else tr("上一次叫醒它的訊息還沒送到") if any(sid in e.get("wake", ()) for e in self.pending(sid)[1]) else "")
+
+    def _wake_one(self, sid, now, facts, quota=None, timed=()):
+        """timed：它自己排的、到時間的（_wake_at_due）。有就一定叫；定時檢查關著（N 填 0）時不帶 A、B。"""
+        conf, rec = self._wake_conf(sid), self._wake_record(sid, now)
+        why = tr("它正在跑一輪") if ((facts or {}).get(sid) or {}).get("running") else self._wake_blocked(sid)
         if why:
             return {"result": "skipped", "why": why}
-        news = self._wake_news(sid, rec["marks"])
+        watch = bool(conf["every"])
+        news = self._wake_news(sid, rec["marks"]) if watch else {}
         stalled, note = [], ""
-        if not conf["stalled"]:
+        if not watch:
+            note = tr("定時檢查關著")
+        elif not conf["stalled"]:
             note = tr("停擺檢查關著")
         elif facts is None and self._dm_relays is not None:
             note = tr("轉送程式沒有送資料來，這次不看停擺")
         else:
             stalled = self._stalled(sid, now, facts or {}, conf, rec["pushed"])
         count = sum(len(rows) for rows in news.values())
-        if not count and not stalled:
+        if not count and not stalled and not timed:
             return {"result": "quiet", "why": note or tr("沒有新動靜，也沒有停擺的事")}
         room_id, _ = self._desk_room(USER, sid)
         self._emit(room_id, "notice", "", from_name=tr("房間"), wake=[sid], wake_check=True,
-                   text=self._wake_text(sid, self._wake_news(sid, rec["told"]), stalled, conf) + self._wake_extra(quota))
-        rec["told"] = self._last_seqs()
+                   text=self._wake_text(sid, self._wake_news(sid, rec["told"]) if watch else {}, stalled, conf, timed) + self._wake_extra(quota))
+        if watch:
+            rec["told"] = self._last_seqs()
+        if timed:
+            self.state["wake_at"] = [r for r in self.state["wake_at"] if r not in timed]
         rec["pushed"] = {k: p for k, p in rec["pushed"].items() if now - p["at"] < PUSHED_KEEP}
         for s in stalled:
             before = rec["pushed"].get(s["key"]) or {}
             rec["pushed"][s["key"]] = {"at": now, "sig": s["sig"], "n": before.get("n", 1) + 1 if before.get("sig") == s["sig"] else 1}
-        why = tr("、").join(([tr("{0} 則新動靜", count)] if count else []) + ([tr("{0} 件停擺", len(stalled))] if stalled else []))
+        why = tr("、").join(([tr("{0} 個自己排的時間到了", len(timed))] if timed else []) + ([tr("{0} 則新動靜", count)] if count else []) + ([tr("{0} 件停擺", len(stalled))] if stalled else []))
         return {"result": "woke", "why": why + (tr("；{0}", note) if note else ""), "news": count,
+                **({"wake_at": [r["id"] for r in timed]} if timed else {}),
                 "stalled": [{"key": s["key"], "why": s["why"], **({"stale": True} if s["tier"] == YELLOW else {})} for s in stalled]}
 
     # ── A：新動靜 ──
@@ -505,8 +618,11 @@ class WakeCheck:
         first, *rest = s["text"].split("\n")            # 卡有好幾行：原因跟在卡名後面
         return "\n".join([tr("- {0}：{1}", first, s["why"])] + rest)
 
-    def _wake_text(self, me, news, stalled, conf):
+    def _wake_text(self, me, news, stalled, conf, timed=()):
         lines = [tr("〔叫醒檢查〕程式定時檢查後叫醒你，不是有人找你。沒有要處理的就不用回話。")]
+        if timed:
+            lines.append(tr("你自己排的叫醒，時間到了："))
+            lines += [tr("- {0}（{1}）：{2}", r["id"], self._wake_time(r["ts"]), r["note"]) for r in timed]
         heads = {GREEN: tr("{0} 同意了、還沒做完、現在沒人在做的列：", USER_NAME), GOAL: tr("進行中的 Objective，現在沒人在做："),
                  CARD: tr("看板上還沒做完、現在沒人在做的卡："), PARKED: tr("擱置中的 Objective（先看理由，再決定要不要提）："),
                  YELLOW: tr("黃色的列（{0} 同意之後文字被改過，不等於同意現在的內容；先比對再看狀況處理）：", USER_NAME)}

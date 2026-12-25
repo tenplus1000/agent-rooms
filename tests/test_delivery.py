@@ -523,6 +523,14 @@ class RemoteTest(unittest.TestCase):
         self.core.set_resident_vendor(USER, "s-res", True)
         self.assertEqual(read(self.res_key)[0], 403, "改成廠商就讀不到")
 
+    def test_a_resident_sets_its_own_wake_time_with_its_key(self):
+        status, got = self.http("POST", "/api/wake_at", key=self.res_key, at="2099-01-01T09:00", note="看結果")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.http("GET", "/api/wake_at", key=self.res_key)[1]["result"], [got["result"]])
+        boss = self.core.issue_key(USER, "s-boss")["key"]
+        self.assertEqual(self.http("POST", "/api/wake_at", key=boss, at="2099-01-01T09:00", note="x", **{"as": "s-res"})[0], 403)
+        self.assertEqual(self.http("POST", "/api/wake_at/cancel", key=self.res_key, id=got["result"]["id"])[0], 200)
+
     def test_identity_comes_from_the_key_not_as(self):
         status, got = self.http("POST", f"/api/rooms/{self.room}/post", key=self.res_key, text="大家好", **{"as": USER})
         self.assertEqual(status, 200)

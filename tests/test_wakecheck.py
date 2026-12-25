@@ -1,5 +1,7 @@
 """常駐的叫醒檢查（rooms/wakecheck.py）：A 新動靜、B 停擺、計時重算、各種不算、設定、紀錄，以及轉送程式收集的資料。用假時鐘。"""
+import contextlib
 import datetime
+import io
 import json
 import os
 import pathlib
@@ -560,6 +562,121 @@ class Private(Base):
                 self.core.dm_read(who, "work")
 
 
+class WakeAt(Base):
+    """常駐自己排的叫醒：排、列、取消、時間怎麼讀、什麼時候叫。"""
+
+    def soon(self, minutes, note="看結果"):
+        return self.core.wake_at("resi", iso(self.now + minutes * MIN), note)
+
+    def test_wakes_on_time_with_the_note_and_only_once(self):
+        self.soon(5, "菜放涼了\n記得收")
+        self.later(4)
+        self.assertEqual((self.core.wake_due()["due"], self.core.wake_check({})), (False, []))
+        self.later(2)
+        self.assertTrue(self.core.wake_due()["due"], "不等 20 分鐘")
+        row = self.core.wake_check({"resi": self.idle()})[0]
+        self.assertEqual((row["result"], row["wake_at"], row["why"]), ("woke", ["W1"], "1 個自己排的時間到了"))
+        self.assertIn("菜放涼了\n記得收", self.told())
+        self.assertEqual(self.core.wake_at_list("resi"), [])
+        self.assertFalse(self.core.wake_due()["due"])
+
+    def test_news_and_stalled_things_come_along(self):
+        self.core.post("work", self.room, "@host 交了")
+        self.soon(40)
+        self.later(40)
+        row = self.core.wake_check({"host": self.idle(100, objective=self.goal())})[0]
+        self.assertEqual((row["news"], len(row["stalled"])), (1, 1))
+        text = self.told()
+        self.assertTrue("看結果" in text and "交了" in text and "把報表改好" in text)
+
+    def test_running_waits_for_the_next_look_and_is_logged_once(self):
+        self.soon(1)
+        self.later(1)
+        self.assertEqual(self.core.wake_check({"resi": self.idle(running=True)})[0]["result"], "skipped")
+        self.assertFalse(self.core.wake_due()["due"], "隔 2 分鐘再看")
+        self.later(2)
+        self.assertTrue(self.core.wake_due()["due"])
+        self.assertEqual(self.core.wake_check({"resi": self.idle(running=True)}), [])
+        self.assertEqual(self.core.wake_tick(), [], "轉送程式還在回報，核心不自己叫")
+        self.later(2)
+        self.assertEqual(self.core.wake_check({"resi": self.idle()})[0]["result"], "woke")
+        self.assertIn("看結果", self.told())
+
+    def test_regular_check_during_the_retry_gap_brings_the_note(self):
+        self.soon(19)
+        self.later(19)
+        self.core.wake_check({"resi": self.idle(running=True)})
+        self.core.post("work", self.room, "@host 交了")
+        self.later(1)
+        self.assertEqual(self.core.wake_check({"resi": self.idle()})[0]["wake_at"], ["W1"])
+
+    def test_kept_while_it_cannot_be_woken(self):
+        self.soon(1)
+        self.core.set_off(USER, "resi", True)
+        self.later(10)
+        self.assertEqual((self.core.wake_due()["due"], self.core.wake_check({})), (False, []))
+        self.core.set_off(USER, "resi", False)
+        self.assertEqual(self.core.wake_tick(), [], "先等轉送程式說它有沒有在跑")
+        self.assertEqual(self.core.wake_check({})[0]["result"], "woke")
+
+    def test_works_when_the_periodic_check_is_off_and_without_a_dispatcher(self):
+        self.core.set_wake_settings(USER, {"every": 0})
+        self.core._dm_relays = None
+        self.core.post("work", self.room, "@host 交了")
+        self.soon(1)
+        self.later(1)
+        self.assertEqual(self.core.wake_tick()[0]["result"], "woke")
+        text = self.told()
+        self.assertIn("看結果", text)
+        self.assertNotIn("交了", text)
+
+    def test_survives_a_restart(self):
+        self.soon(1)
+        again = Core(self.core.data)
+        self.assertEqual([r["note"] for r in again.wake_at_list("resi")], ["看結果"])
+
+    def test_long_notes_are_split_over_two_wakes_not_cut(self):
+        for n in range(6):
+            self.soon(1, f"第{n}件" + "長" * 990)
+        self.later(1)
+        self.core.wake_check({})
+        first = self.told()
+        self.later(1)
+        self.core.wake_check({})
+        second = self.told()
+        self.assertTrue(all((f"第{n}件" in first) != (f"第{n}件" in second) for n in range(6)))
+
+    def test_only_a_resident_and_only_its_own(self):
+        self.soon(5)
+        self.core.register("other", "claude", "other")
+        self.core.set_global(USER, "other", "maintainer")
+        for who in (USER, "host", "other"):
+            for act in (lambda: self.core.wake_at(who, "09:00", "x"), lambda: self.core.wake_at_list(who), lambda: self.core.wake_at_cancel(who, "W1")):
+                with self.assertRaises(RoomError) as got:
+                    act()
+                self.assertEqual(got.exception.status, 403)
+        self.assertEqual(self.core.wake_at_cancel("resi", "w1")["id"], "W1")
+        with self.assertRaises(RoomError):
+            self.core.wake_at_cancel("resi", "W1")
+        self.later(5)
+        self.assertFalse(self.core.wake_due()["due"])
+
+    def test_times_follow_the_users_zone(self):
+        self.now = datetime.datetime(2026, 12, 25, 4, 0, tzinfo=datetime.timezone.utc).timestamp()      # 台北 12:00
+        with mock.patch.dict(os.environ, {"ROOMS_TZ": "Asia/Taipei"}):
+            at = lambda text: self.core.wake_at("resi", text, "x")["at"]
+            self.assertEqual([at("14:00"), at("9:30"), at("12:00")],
+                             ["2026-12-25T14:00+08:00", "2026-12-26T09:30+08:00", "2026-12-26T12:00+08:00"])
+            self.assertEqual([at("2026-12-26T09:00"), at("2026-12-26 09:00"), at("2026-12-26T01:00Z"), at("2026-12-26T02:00:00+01:00")],
+                             ["2026-12-26T09:00+08:00"] * 4)
+            for bad in ("", None, "明天", "25:00", "2026-12-26", "2026-02-30T10:00", "2026-12-25T11:59"):
+                with self.assertRaises(RoomError, msg=str(bad)):
+                    at(bad)
+        for note in ("", "  ", "長" * 1001):
+            with self.assertRaises(RoomError):
+                self.core.wake_at("resi", "14:00", note)
+
+
 class Settings(Base):
     def test_numbers_are_used_and_only_the_user_sets_them(self):
         self.core.set_wake_settings(USER, {"every": 5, "quiet": 10})
@@ -737,6 +854,29 @@ class Dispatcher(LiveServer):
         self.assertEqual(len(dispatch.calls_for("s-resi", events)), 1, "視窗關著時也要會開")
         self.assertFalse(dispatch.HeadlessClaudeWorker("s-resi").awaits_reply(events[-1]))
         self.assertIn("修好登入", cli.line_for(events[-1], "管道", "s-resi"))
+
+    def test_command_line_sets_lists_cancels_and_the_dispatcher_wakes(self):
+        def room(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.main(["wake-at", *args, "--session", "s-resi"])
+            return out.getvalue()
+        soon = iso(self.now + 120)
+        self.assertEqual(json.loads(room(soon, "看", "結果"))["id"], "W1")
+        room(soon, "不要了")
+        self.assertIn("W2", room("--list"))
+        room("--cancel", "W2")
+        self.assertNotIn("W2", room("--list"))
+        for bad in (["14:00"], ["--list", "14:00"], []):
+            with self.assertRaises(SystemExit):
+                room(*bad)
+        self.assertEqual(dispatch.wake_scan(), [])
+        self.now += 120
+        with mock.patch.object(dispatch, "running_sessions", lambda: {"s-resi"}):
+            self.assertEqual(dispatch.wake_scan()[0]["result"], "skipped")
+        self.now += 120
+        self.assertEqual(dispatch.wake_scan()[0]["wake_at"], ["W1"])
+        self.assertIn("看 結果", self.core.listen("s-resi", wait=0, triggers_only=True)["events"][-1]["text"])
 
     def test_only_what_the_user_typed_counts_as_typed(self):
         t = lambda n: datetime.datetime.fromtimestamp(1_700_000_000 + n, datetime.timezone.utc).isoformat()

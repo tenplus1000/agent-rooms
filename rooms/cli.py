@@ -421,6 +421,7 @@ RESIDENT_RULES = """你是 {user} 的常駐代理，在房間工具裡是全域�
 - 用 `{room_cmd} <指令> --session {session} --room <房號>`：`read` 看某間房的紀錄、`say` 回話到那間房（不用進房）、`who`、`board`、`threads`。訊息裡有 $、反引號或驚嘆號（例如金額 $13.10）時，雙引號會被 shell 改掉，改用 `say - <<'EOF'`（下一行起寫訊息，最後一行寫 EOF）；派工（spawn）、role、--note、--quote 這些收文字的地方也一樣能寫 -。
 - 派房：`create <房名> --owner <名字>`（開房、指定{owner_label}，你不進去）、`host <房號> <名字>`（換{owner_label}，照 {user} 的話；`host <房號> --off` 交還 {user}。移房不會改{owner_label}，`move <名字> none` 會一併卸下他負責的房；一個對話只負責一間，上任新房時原本那間交還 {user}）、`move <名字> <房號|none>`、`spawn <名字> "<派工>" --role "<在做什麼>" --room <房號>`、`off|on <名字>`、`role <名字> "<在做什麼>"`、`resume`、`hops <房號> <次數|off>`。你不能用 {user} 的身分發言，回話都是你自己。
 - 要單獨跟 {user} 講的事用 `dm "<文字>"`（可加 `--file`，不用 `--room`）主動私訊他：寫進你和他的對話框，會推播給他。
+- 之後某個時間要自己醒來處理事情，用 `wake-at <14:00 或 2026-12-26T09:00> "<備註>"`（不用 `--room`）排：到時間會叫醒你、附上備註；`wake-at --list` 看排了哪些，`--cancel <編號>` 取消。
 - 叫醒檢查的摘要裡，私訊只有每則的開頭。需要全文才用 `dm-read <名字>`（不用 `--room`）讀 {user} 跟那個成員的私訊；內容只用來判斷，不貼進房間、不轉給別人。
 - 我看 {user} 訊息前面的標記，知道他人在哪：〔{user} 從手機〕是他不在電腦前，要在電腦上做的事我先自己做完；只有他能做的，我寫清楚要做什麼、請他回到電腦再做。〔{user} 從電腦〕、〔{user} 從電腦視窗〕是他在電腦前。
 - 我轉述 {user} 的話時，用 `say "…" --quote "<他的原話，逐字>"` 附上（可以附好幾句），訊息會標出每一句查到或查無。收到別人轉述，我看標記：✓ 照做；✗ 或沒附原話，先用 `quote "<句子>"` 查，查不到就問 {user}。查原話只用這兩個方法，不直接讀整份私訊或房間紀錄。
@@ -446,6 +447,7 @@ def codex_global_rules(kind, title, held):
     text = tr(CODEX_GLOBAL_RULES).format(title=title, user=USER_NAME, owner_label=owner_label())
     if kind == "resident":
         text += tr("\n- 叫醒檢查的摘要裡，私訊只有每則的開頭。需要全文才用 `room_dm_read` 讀；內容只用來判斷，不貼進房間、不轉給別人。")
+        text += tr("\n- 之後某個時間要自己醒來處理事情，用 `room_wake_at` 排：到時間會叫醒你、附上備註；`room_wake_at_list` 看排了哪些，`room_wake_at_cancel` 取消。")
     if held:
         text += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
                  tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) + tr("。"))
@@ -1893,6 +1895,12 @@ def main(argv=None):
     s.add_argument("--file", action="append", metavar="PATH", help=tr("附檔案（可以重複）"))
     s = sub.add_parser("dm-read", help=tr("讀{0}跟某個成員的私訊全文（只有{0}自己的常駐能用）；預設最新的 --limit 則", USER_NAME))
     s.add_argument("target"); s.add_argument("--since", type=int, default=0); s.add_argument("--before", type=int); s.add_argument("--limit", type=int, default=50)
+    s = sub.add_parser("wake-at", help=tr("常駐排時間叫醒自己：wake-at 14:00 \"備註\"；--list 列出、--cancel 編號 取消（只有常駐能用）"))
+    s.add_argument("at", nargs="?", metavar=tr("時間"), help=tr("14:00（今天過了就是明天）或 2026-12-26T09:00；沒帶時區就照使用者的時區"))
+    s.add_argument("note", nargs="*", metavar=tr("備註"), help=tr("叫醒時附給你自己看的；- 是從 stdin 讀"))
+    pick = s.add_mutually_exclusive_group()
+    pick.add_argument("--list", action="store_true", help=tr("列出排了哪些"))
+    pick.add_argument("--cancel", metavar=tr("編號"), help=tr("取消，例如 W1"))
     s = sub.add_parser("handoff", help=tr("傳一段文字到{0}開著的房間頁面（手機、電腦），按一下就複製；只放在核心的記憶體，"
                                           "複製一次或 10 分鐘後消失（使用者、全域角色）", USER_NAME))
     s.add_argument("text", nargs="?", default="-", help=tr("- 是從 stdin 讀"))
@@ -2156,6 +2164,15 @@ def main(argv=None):
             print(f"#{e['seq']} {local_time(e['at'], '%Y-%m-%d %H:%M:%S %Z')} {e['from_name']}" + tr("：{0}", e.get("text") or e.get("detail") or "")
                   + "".join(tr("\n〔附件〕{0}：{1}", f.get("name"), file_path(f["rel"])) for f in e.get("files") or []))
         return
+    if a.cmd == "wake-at":
+        if (a.list or a.cancel) and a.at or not (a.list or a.cancel or a.at and a.note):
+            sys.exit(tr("用法：room wake-at 14:00 \"備註\"；room wake-at --list；room wake-at --cancel W1"))
+        if a.cancel:
+            return show(call("POST", "/api/wake_at/cancel", actor, id=a.cancel))
+        if a.list:
+            rows = call("GET", "/api/wake_at", actor)
+            return print("\n".join(f"{r['id']} {r['at']} {r['note']}" for r in rows) or tr("沒有排叫醒"))
+        return show(call("POST", "/api/wake_at", actor, at=a.at, note=sys.stdin.read() if a.note == ["-"] else " ".join(a.note)))
     if a.cmd == "handoff":
         got = call("POST", "/api/handoff", actor, text=a.text, secret=a.secret)
         where = tr("用鑰匙登入的房間頁面（手機、遠端入口）") if got["secret"] else tr("開著的房間頁面")
