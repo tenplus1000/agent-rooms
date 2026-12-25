@@ -747,7 +747,7 @@ def mention_first(name, text):
 
 
 def answer_dm(payload, session, ended):
-    """這一輪做完了：把這一輪寫的文字交給核心，有使用者的話在等才會貼進對話頻道（要不要貼由核心看紀錄決定）。
+    """這一輪做完了：把這一輪寫的文字交給核心。有使用者的話在等就貼成回答，有頻道但沒人在等就標成背景貼（核心看紀錄決定）。
     ended：這一輪結束的時間；之後才送進去的私訊不是這一輪回答的。
     Stop hook 在背景跑（asyncRewake），等核心回來不會卡住對話。"""
     text = payload.get("last_assistant_message")

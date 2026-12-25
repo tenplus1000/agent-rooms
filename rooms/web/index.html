@@ -588,6 +588,17 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win .notes .nr button.msgref, .win button.msgref {
   display: inline; padding: 0; min-height: 0; border: 0; background: none; font: inherit; touch-action: manipulation;
 }
+/* 私訊裡的背景：不是在回答你的那幾輪。一則一行，連續好幾則收成一組，點開才看全文 */
+.bgrun { margin: 0 0 8px; }
+.win .msg.bg { margin: 0; }
+.win .msg.bg > :not(.bgline), .bgrun[data-n="1"] > .bghead, .bgrun:not(.open, [data-n="1"]) > .msg.bg { display: none; }
+.win .msg.bg.open > .meta, .win .msg.bg.open > .body { display: block; }
+.win .msg.bg.open { margin-bottom: 10px; }
+.win .msg.bg.open > :not(.bgline) { margin-left: 14px; }
+.bgrun.open:not([data-n="1"]) > .msg.bg { margin-left: 14px; }
+.win :is(.bghead, .bgline) { display: block; width: 100%; min-width: 0; padding: 3px 0; border: 0; background: none; color: var(--dim); font-size: 12px;
+  text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.win :is(.bghead, .bgline):hover { color: var(--text); }
 .msg.refhit { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 4px; background: rgba(240,183,47,.15); }
 .md a, .win button.msgref { color: var(--accent); text-decoration: underline; }
 .md strong { font-weight: 700; }
@@ -866,6 +877,8 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   .win header > button:last-child::before { content: "←"; font-size: 20px; }
   .win .log { background: var(--bg); font-size: 15px; padding: 12px 14px; overscroll-behavior: contain; }
   .win .msg { margin-bottom: 14px; }
+  .bgrun { margin-bottom: 14px; }
+  .win :is(.bghead, .bgline) { min-height: 40px; font-size: 13.5px; touch-action: manipulation; }
   .msg.returning { transition: transform .16s ease-out; }
   .msg.pulling { position: relative; }
   .msg.pulling::after { content: "↩"; position: absolute; left: 100%; top: var(--pull-y); margin-left: 5px;
@@ -3280,9 +3293,15 @@ async function openWin(roomId) {
   log.addEventListener("scroll", () => { if (log.scrollTop < 40 && w.first > 1 && !w.loading) loadOlder(roomId); });
   if (rows) {
     for (const e of rows) { log.append(msgEl(e)); w.last = Math.max(w.last, e.seq); }
+    bgGroup(log);
     w.first = rows.length ? rows[0].seq : 1;
     olderBar(roomId);
     markRead(roomId, w.last);
+    log.scrollTop = log.scrollHeight;
+  }
+  // 整頁幾乎都是收合的背景時，畫面捲不動，往上捲補舊的那條路就不會觸發：先補到捲得動
+  for (let n = 0; w.dm && n < 5 && w === S.wins[roomId] && w.first > 1 && log.clientHeight && log.scrollHeight <= log.clientHeight; n++) {
+    await loadOlder(roomId);
     log.scrollTop = log.scrollHeight;
   }
   nowSync();
@@ -3330,12 +3349,15 @@ async function loadOlder(roomId, all, target = 0) {
         }
         chunk.append(msgEl(e));
       }
+      for (const box of defer ? page.children : []) if (!box.classList.contains("msg")) bgGroup(box);
       frag.prepend(page);
       first = rows[0].seq;
     } while (all ? first > 1 : target && first > target);
     const h = w.log.scrollHeight, top = w.log.scrollTop;
     w.first = first;
     w.log.prepend(frag);
+    w.log.querySelector(".older")?.remove();      // 它夾在新舊兩頁中間，會把同一組背景隔開
+    bgGroup(w.log);
     olderBar(roomId);
     await savedSpeech(roomId, w);
     const restore = () => { w.log.scrollTop = top + w.log.scrollHeight - h; };
@@ -3401,6 +3423,7 @@ async function refreshWin(roomId) {
     w.log.append(m);
     if (w.find && w.find.q && markMsg(m, w.find.q)) { w.find.hits.push(m); w.find.count(); }   // 搜尋開著時新進的也標
   }
+  bgGroup(w.log);
   await savedSpeech(roomId, w);
   markRead(roomId, w.last);
   dmPresence();
@@ -3835,6 +3858,7 @@ async function jumpMessage(roomId, seq, at) {
     const hit = w.log.querySelector(`.msg[data-seq="${seq}"]`);
     if (!hit) return showError(`${roomId} #${seq} 已刪除或不存在`);
     w.log.querySelector(".refhit")?.classList.remove("refhit");
+    bgShow(hit);
     hit.classList.add("refhit");
     hit.scrollIntoView({ block: hit.offsetHeight > w.log.clientHeight ? "start" : "center" });
     clearTimeout(w.refTimer);
@@ -3987,6 +4011,57 @@ function postBody(e) {
   }
   return messageRefs(body, e.room_id, e.at);
 }
+// ── 私訊裡的背景：房間叫醒、成員交件、叫醒檢查這些輪寫的字（核心標 background，cause 是叫醒的原因）──
+const BG = { name: "背景", more: n => `背景 ${n} 則` };
+function bgFlip(node, button, on) {
+  node.classList.toggle("open", on);
+  button.setAttribute("aria-expanded", String(on));
+  button.textContent = (on ? "▾ " : "▸ ") + button.label;
+}
+function bgLine(msg, e) {
+  const plain = String(e.text || "").replace(/```\w*|[*`#>|]/g, "").trim().replace(/\s+/g, " "), chars = Array.from(plain);
+  const line = el("button", { class: "bgline", type: "button", on: { click: () => bgFlip(msg, line, !msg.classList.contains("open")) } });
+  line.label = [BG.name, when(e.at), e.cause, chars.slice(0, 40).join("") + (chars.length > 40 ? "…" : "")].filter(Boolean).join("・");
+  msg.classList.add("bg");
+  msg.dataset.at = when(e.at);
+  msg.prepend(line);
+  bgFlip(msg, line, false);
+}
+// 相鄰的背景收成一組；往上補舊的、底下進新的時，跟原本那組併在一起，展開著的留著
+function bgGroup(box) {
+  let run = null;
+  for (const n of [...box.children]) {
+    const group = n.classList.contains("bgrun");
+    if (!group && !n.classList.contains("bg")) { run = null; continue; }
+    if (!run) {
+      run = n;
+      if (!group) {
+        const head = el("button", { class: "bghead", type: "button", on: { click: () => bgFlip(head.parentElement, head, !head.parentElement.classList.contains("open")) } });
+        run = el("div", { class: "bgrun" }, head);
+        n.replaceWith(run);
+        run.append(n);
+      }
+    } else if (group) {
+      if (n.classList.contains("open")) run.classList.add("open");
+      run.append(...n.querySelectorAll(":scope > .msg"));
+      n.remove();
+    } else run.append(n);
+    const rows = run.querySelectorAll(":scope > .msg"), head = run.firstElementChild;
+    if (run.dataset.n === String(rows.length)) continue;
+    // 單獨一則時已經點開著，後面又來一則：整組跟著開，正在看的不會被收走
+    if (run.dataset.n === "1" && rows[0].classList.contains("open")) run.classList.add("open");
+    run.dataset.n = rows.length;
+    const from = rows[0].dataset.at, to = rows[rows.length - 1].dataset.at;
+    head.label = BG.more(rows.length) + "・" + (from === to ? from : from + "–" + to);
+    bgFlip(run, head, run.classList.contains("open"));
+  }
+}
+function bgShow(msg) {      // 搜尋、訊息連結跳到的那一則收著：連同它那組一起打開
+  if (!msg?.classList.contains("bg")) return;
+  bgFlip(msg, msg.querySelector(".bgline"), true);
+  const run = msg.closest(".bgrun");
+  if (run) bgFlip(run, run.firstElementChild, true);
+}
 function msgEl(e) {
   const at = when(e.at);
   const mine = e.from === S.ov.user.id;
@@ -4002,6 +4077,7 @@ function msgEl(e) {
         el("button", { class: "deskonly replyBtn", type: "button", text: "回覆", on: { click: () => startReply(msg) } })),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
     msg.replySource = { seq: e.seq, from_name: e.from_name, text: e.text?.trim() || "📎 " + (e.files?.[0]?.name || "") };
+    if (e.background) bgLine(msg, e);
     return msg;
   }
   const words = { join: "進了房間", leave: "離開房間", whiteboard: e.neighbor ? `改了隔壁 ${e.neighbor_name} 的白板` : "改了白板", off: "下線了", on: "回到線上",
@@ -4063,6 +4139,7 @@ async function openFind(roomId) {
     if (f.hits[f.cur]) f.hits[f.cur].classList.remove("cur");
     f.cur = (f.cur + d + f.hits.length) % f.hits.length;
     f.hits[f.cur].classList.add("cur");
+    bgShow(f.hits[f.cur]);
     f.hits[f.cur].scrollIntoView({ block: "center" });
     f.count();
   };

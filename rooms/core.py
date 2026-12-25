@@ -293,7 +293,7 @@ class Core(wakecheck.WakeCheck):
         rows.append(event)
         with self._events_path(room_id).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
-        if kind in ("post", "task") and actor in self.state["agents"]:
+        if kind in ("post", "task") and actor in self.state["agents"] and not event.get("background"):
             self.state["agents"][actor].pop("passive", None)      # 他說話了：不是只被順帶通知（見 wakecheck._woken_by）
         self._wake_note(event.get("wake"))
         return event
@@ -2173,18 +2173,19 @@ class Core(wakecheck.WakeCheck):
         他打在視窗裡的不算在等：那一輪跑著的時候頁面照「正在做…」顯示，被他按掉的也不會一直掛著「正在回答」。"""
         rows = [e for e in self.events.get(room["room_id"], ()) if e["type"] == "post"]
         asked = max((e["seq"] for e in rows if e["from"] == USER and not e.get("typed")), default=0)
-        last = rows[-1] if rows else None
-        return {"room_id": room["room_id"], "last_at": last["at"] if last else None, "last_seq": last["seq"] if last else 0,
+        last = next((e for e in reversed(rows) if not e.get("background")), None)      # 背景那幾則不算誰說了話；last_seq 照算，畫面靠它知道有新的
+        return {"room_id": room["room_id"], "last_at": last["at"] if last else None, "last_seq": rows[-1]["seq"] if rows else 0,
                 "last_from": last["from"] if last else "",
                 "open": self._dm_open(room["dm"]), "unread": bool(room.get("dm_unread")),
                 "state": "sent" if asked > max(room.get("dm_seen", 0), room.get("dm_replied", 0)) else "answering"
                 if any(not w.get("typed") for w in room.get("dm_wait") or ()) else "",
                 "waiting": list(room.get("dm_wait") or [])}
 
-    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False, reply=None, progress=None):
+    def _post_dm(self, room, actor, text, files, via, quotes=(), sent_from="", push=True, seen=False, reply=None, progress=None, background=None):
         """成員對話裡的發言（拿著鎖時呼叫）：只在這兩個人之間，@ 誰都不會叫到別人，也沒有判官、暫停、互相 @ 的次數。
-        push：要不要通知；給文字就是通知裡要顯示的那段（分成好幾則貼時，通知要從頭開始）。seen：他在視窗裡看得到的回答，不算未讀。"""
-        extra = {"dm": True, **({"progress": progress} if progress else {}), **(reply or {}), **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
+        push：要不要通知；給文字就是通知裡要顯示的那段（分成好幾則貼時，通知要從頭開始）。seen：他在視窗裡看得到的回答，不算未讀。
+        background：不是在回答使用者的那一輪（見 _post_background），給的是叫醒它的原因，沒有就是空字串。"""
+        extra = {"dm": True, **({"background": True, "cause": background} if background is not None else {}), **({"progress": progress} if progress else {}), **(reply or {}), **({"quotes": quotes} if quotes else {}), **self._sent_from(actor, sent_from)}
         if files:
             extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
         if actor == USER and via != "page":
@@ -2283,10 +2284,32 @@ class Core(wakecheck.WakeCheck):
             self._plain_room(room_id)
             return [e for e in self.progress.get(room_id, ())[max(0, since):] if e["after"] >= first]
 
-    def _finish_progress(self, agent, turn, ended, parts, text, private):
-        """跟私訊共用結束回報。正式回答照舊由 room say／代貼送進房間，這裡只保存中途文字。"""
+    @staticmethod
+    def _room_turn(agent, turn, ended):
+        """剛結束的這一輪是哪一則房間事件叫醒的（見 _room_delivered）；不是房間叫醒的回 None。"""
         pending = agent.get("room_turn")
         if not pending or pending["turn"] not in ("", turn) or (ended is not None and ended < pending["at"]):
+            return None
+        return pending
+
+    def _wake_cause(self, pending):
+        """叫醒這一輪的那則事件，寫成給使用者看的一句。"""
+        event = next((e for e in self.events.get(pending["room_id"], ())[pending["seq"] - 1:pending["seq"]]), None)
+        if not event:
+            return ""
+        who, kind = event["from_name"], event["type"]
+        if event.get("wake_check"):
+            return tr("叫醒檢查")
+        if kind == "delivery":
+            return tr("{0} 沒回應", who) if event.get("action") == "no_reply" else tr("送不到 {0}", who)
+        if kind == "task":
+            return tr("成員 {0} 交件", who) if event["action"] == "submit" else tr("任務 {0} {1}", event["task_id"], event["action"])
+        return tr("{0} 在 {1} 發言", who, event["room_id"]) if kind == "post" else tr("房間通知")
+
+    def _finish_progress(self, agent, turn, ended, parts, text, private):
+        """跟私訊共用結束回報。正式回答照舊由 room say／代貼送進房間，這裡只保存中途文字。"""
+        pending = self._room_turn(agent, turn, ended)
+        if not pending:
             return
         agent.pop("room_turn")
         rid, sid = pending["room_id"], agent["session"]
@@ -2329,8 +2352,26 @@ class Core(wakecheck.WakeCheck):
             lengths[-1].pop()
         return out, lengths
 
-    def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None, parts=None, typed=None):
-        """那一輪結束了：這個成員有私訊在等回答，就把這一輪寫的文字原文貼進對話頻道；沒有在等的不貼。
+    def _post_background(self, room, session, text, turn, why, ended, parts, cause):
+        """沒有使用者的話在等的那一輪（房間叫醒、成員交件、叫醒檢查…）：這一輪寫的文字也貼進頻道，標成背景。
+        畫面收合成一行；不推播、不算未讀、不算它在跟使用者說話（叫醒檢查、常駐的摘要都不看）。沒寫字就不貼。"""
+        last = room.get("dm_last") or {}
+        same = bool(turn) and last.get("turn") == turn
+        if same and (not text or last.get("text") == self._digest(text)):
+            return {"posted": False}                 # 這一輪貼過了，沒有新寫的
+        texts, lengths = self._dm_texts(text, parts, last.get("at") if same else None)
+        if not texts:
+            return {"posted": False}
+        if why:
+            texts[-1] += "\n\n" + why
+        room["dm_last"] = {"turn": turn, "text": self._digest(text), "at": ended or time.time(), "background": True}
+        for one, progress in zip(texts, lengths):
+            event = self._post_dm(room, session, one, [], "", push=False, seen=True, progress=progress, background=cause)
+        return {"posted": False, "background": True, "room_id": room["room_id"], "seq": event["seq"]}
+
+    def dm_answer(self, session, text, turn="", seqs=None, why="", ended=None, parts=None, typed=None, final=True):
+        """那一輪結束了：這個成員有私訊在等回答，就把這一輪寫的文字原文貼進對話頻道；沒有在等的標成背景貼（見 _post_background）。
+        回傳的 posted 只算回答使用者的，背景那種是 False：呼叫的人靠它決定要不要另外代貼進房間。
 
         text：最後一段。parts：這一輪的每一段 [{"at", "text"}]（見 turntext），使用者開口之後寫的都貼；讀不到就只貼 text。
         turn：這一輪的編號。別的 Stop hook 擋下、要它重講時，同一輪會再結束一次，改寫後的回答也貼。
@@ -2338,22 +2379,31 @@ class Core(wakecheck.WakeCheck):
         typed：他打在視窗裡的那幾則，哪幾則屬於這一輪（Claude 的 hook 對過紀錄檔）；沒給就只認編號相同、或沒有編號的。
             他打的那一輪被中斷後，下一輪可能是房間叫醒的，不能把那一輪的字當成在回答他。
         ended：這一輪什麼時候結束的，那之後才送進去的不算這一輪回答的。
-        why：這一輪沒做完的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等；停下來之前寫的照樣貼。"""
+        why：這一輪沒做完的原因（被中斷、沒跑完）：貼一則說明，不讓使用者一直等；停下來之前寫的照樣貼。
+        final：False 是這次跑的還沒完（背景工作還在跑，之後會再交一次全部的）：有在等的先答，背景的等最後一起貼。"""
         text, turn = str(text or "").strip(), str(turn or "")
         with self.cond:
             agent = self._agent(session)
             room = self._dm_room(session)
             wait = (room or {}).get("dm_wait") or []
-            if turn or seqs is None:  # 補交先前中斷的私訊不能結束目前的房間工作
+            whole = bool(turn) or seqs is None        # 補交先前中斷的私訊不能結束目前的房間工作，也不是一輪新的背景
+            cause = ""
+            if whole:
+                pending = self._room_turn(agent, turn, ended)
+                kept = (room or {}).get("dm_cause") or {}      # 同一輪交好幾次時，room_turn 第一次就清掉了
+                cause = self._wake_cause(pending) if pending else kept.get("text", "") if turn and kept.get("turn") == turn else ""
+                if room and pending:
+                    room["dm_cause"] = {"turn": turn, "text": cause}
                 self._finish_progress(agent, turn, ended, parts, text, wait)
             if not room:
                 return {"posted": False}
             mine = lambda w: not w.get("typed") or (w["seq"] in typed if typed is not None else w["turn"] in ("", turn))
             done = [w for w in wait if (w["seq"] in seqs if seqs is not None else mine(w)) and (ended is None or w["at"] <= ended)]
             last = room.get("dm_last") or {}
-            again = not done and bool(turn) and last.get("turn") == turn and text and last.get("text") != self._digest(text)
+            again = not done and bool(turn) and last.get("turn") == turn and text and last.get("text") != self._digest(text) \
+                and not last.get("background")
             if not done and not again:
-                return {"posted": False}
+                return self._post_background(room, session, text, turn, why, ended, parts, cause) if whole and final else {"posted": False}
             room["dm_wait"] = [w for w in wait if w not in done]
             # 重講的那次只貼上次貼完之後寫的，前面那些已經在頻道裡了
             since = last.get("at") if again else min((w.get("asked", 0) for w in done), default=None)

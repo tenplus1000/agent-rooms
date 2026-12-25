@@ -390,7 +390,7 @@ class WakeCheck:
             for e in reversed(rows):
                 if e["seq"] <= marks.get(rid, 0):
                     break
-                if e["type"] in NEWS and e["from"] != sid and sid not in e.get("wake", ()) and e.get("via") not in self.state["rooms"]:
+                if e["type"] in NEWS and not e.get("background") and e["from"] != sid and sid not in e.get("wake", ()) and e.get("via") not in self.state["rooms"]:
                     found.append(e)
             if found:
                 news[rid] = found[::-1]
@@ -424,7 +424,7 @@ class WakeCheck:
             if rid not in self.state["rooms"]:
                 continue
             for e in rows:
-                if e["type"] != "post" or e.get("via") in self.state["rooms"]:      # 轉到別房的副本不算，看原本那則
+                if e["type"] != "post" or e.get("background") or e.get("via") in self.state["rooms"]:      # 私訊裡的背景不是在問他；轉到別房的副本不算，看原本那則
                     continue
                 if e["from"] == USER:
                     if not e.get("notebook"):
@@ -490,7 +490,7 @@ class WakeCheck:
         spoke, user_spoke = {}, {}              # 各對話、各房裡使用者最後發言的時間（房裡的發言照時間排，後面蓋前面）
         for rid, rows in self.events.items():
             for e in rows:
-                if e["type"] in ("post", "task"):
+                if e["type"] in ("post", "task") and not e.get("background"):
                     if e["from"] == USER:
                         user_spoke[rid] = e["at"]
                     elif e["from"] and e["at"] > spoke.get(e["from"], ""):
@@ -669,14 +669,15 @@ class WakeCheck:
         return (head[:DM_HEAD] + ("…" if len(head) > DM_HEAD or head != text else "")) or tr("（附件）")
 
     def dm_read(self, actor, session, since=0, limit=50, before=None):
-        """常駐讀使用者跟某個成員的私訊全文（只讀）。只給使用者自己的常駐，從遠端入口用鑰匙來的也行：其他全域角色、廠商平台上的常駐都不行。"""
+        """常駐讀使用者跟某個成員的私訊全文（只讀，不含收合的背景）。只給使用者自己的常駐，從遠端入口用鑰匙來的也行：其他全域角色、廠商平台上的常駐都不行。"""
         from rooms.core import RoomError
         with self.cond:
             if actor not in self._residents() or self._vendor(actor):
                 raise RoomError(tr("只有使用者自己的常駐能讀別人的私訊（廠商平台上的不行）"), 403)
             self._agent(session)
             room = self._dm_room(session)
-            rows = [e for e in self.events.get(room["room_id"], ()) if e["seq"] > since and (before is None or e["seq"] < before)] if room else []
+            rows = [e for e in self.events.get(room["room_id"], ()) if e["seq"] > since and (before is None or e["seq"] < before)
+                    and not e.get("background")] if room else []
             limit = max(1, min(int(limit), 200))
             return [dict(e) for e in (rows[:limit] if since else rows[-limit:])]
 

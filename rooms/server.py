@@ -668,7 +668,8 @@ def make_handler(core, remote=False):
                                     int(a["before"]) if a.get("before") else None)
             if method == "POST" and path == "/api/dm/answer":
                 return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
-                                      float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"))
+                                      float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"),
+                                      final=a.get("final") is not False)
             if method == "POST" and path == "/api/dm/typed":
                 return core.dm_typed(a["session"], a.get("text", ""), a.get("turn", ""))
             if method == "POST" and path == "/api/accounts":

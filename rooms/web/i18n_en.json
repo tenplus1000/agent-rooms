@@ -1,4 +1,6 @@
 {
+"背景": "Background",
+"背景 {0} 則": "{0} background {0:message|messages}",
 "過程紀錄": "Progress",
 "公告": "Announcements",
 "寫給各房主持和全域角色的公告": "Write an announcement for room leads and global roles",

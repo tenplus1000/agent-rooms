@@ -857,27 +857,67 @@ def codex_turn_ends(thread_id):
     return ends
 
 
-def codex_dm_answers(agents):
-    """私訊或房間叫醒的 Codex：那一輪結束了就把寫的文字交給核心，私訊貼進對話頻道、房間只存過程。
-    在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。"""
+BACKGROUND_SETTLE = 5     # 沒對到私訊的一輪，結束這麼久之後才當成背景：剛插進去的私訊，核心可能還沒記到是哪一輪（秒）
+FRIEND_REPLY = re.compile(r"\s*\[[0-9a-f]{32}\]")      # 朋友來信那一輪的回答開頭（rooms/friends/turn.py 的 ticket）
+_codex_background = {}    # 有私訊頻道的 Codex：{session: {"since": 從什麼時候起算, "done": 交過的 turn, "path", "looked", "size"}}
+
+
+def codex_background(session, now):
+    """這個有私訊頻道的 Codex 有沒有新結束的一輪要看：回它的紀錄；紀錄檔從上次看完到現在沒變就回 None（每 3 秒問一次，不能每次都重讀）。
+    從轉送程式第一次看到它起算，之前的舊輪不補貼；重啟前房間叫醒的那一輪記在核心（room_turn），照樣貼得到。"""
+    book = _codex_background.setdefault(session, {"since": now, "done": set(), "path": None, "looked": 0, "size": -1})
+    if now - book["looked"] > 30 or not book["path"]:       # 找檔案要翻每一天的資料夾
+        book.update(path=codex_rollout(session), looked=now)
+    try:
+        size = os.path.getsize(book["path"]) if book["path"] else -1
+    except OSError:
+        book["path"], size = None, -1
+    if size < 0 or size == book["size"]:
+        return None
+    book["next"] = size
+    return book
+
+
+def codex_dm_answers(agents, now=None):
+    """Codex 的一輪結束了就把寫的文字交給核心：有私訊在等的貼進對話頻道，房間叫醒的存過程，有頻道但沒人在等的標成背景貼。
+    在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。
+    now：agents 是什麼時候問來的。"""
+    from rooms.friends import turn as friend_turn
+    now = now or time.time()
     for a in agents:
         waiting = (a.get("dm") or {}).get("waiting") or []
         room = a.get("room_turn")
-        if a.get("kind") != "codex" or not (waiting or room):
+        if a.get("kind") != "codex":
             continue
+        book = codex_background(a["session"], now) if a.get("dm") else None
+        if not (waiting or room or book):
+            continue
+        done, early = _codex_background.get(a["session"], {}).get("done", set()), False
         for end in codex_turn_ends(a["session"]):
             seqs = [w["seq"] for w in waiting if (w["turn"] == end["turn"] if w.get("turn") else end["at"] >= w["at"])]
-            if room and (room["turn"] == end["turn"] if room.get("turn") else end["at"] >= room["at"]):
+            woken = bool(room) and (room["turn"] == end["turn"] if room.get("turn") else end["at"] >= room["at"])
+            if woken:
                 room = None
-            elif not seqs:
-                continue
+            if not seqs:
+                if not woken and (not book or end["at"] <= book["since"] or end["turn"] in done):
+                    continue
+                if a.get("dm") and end["at"] > now - BACKGROUND_SETTLE:
+                    early = True                      # 下一圈再看
+                    continue
+            if not seqs and not woken:
+                if friend_turn.guarded(a["session"]) or FRIEND_REPLY.match(end["text"]):
+                    done.add(end["turn"])             # 朋友來信那一輪：不進私訊（Claude 那邊由 friend_turn.intercept 擋）
+                    continue
             waiting = [w for w in waiting if w["seq"] not in seqs]
             parts = turntext.codex_rollout(codex_rollout(a["session"]) or "", end["turn"])
             call("POST", "/api/dm/answer", session=a["session"], text=end["text"], turn=end["turn"], seqs=seqs,
                  parts=turntext.with_last(parts, end["text"], end["at"]) if parts else None,
                  why=tr("這一輪被中斷了，沒有做完。") if end["aborted"] else "")
+            done.add(end["turn"])
             if seqs:
                 log(a["session"], tr("私訊的回答貼進對話頻道"), seqs)
+        if book and not early:
+            book["size"] = book["next"]               # 這份看完了；還有太新的就下一圈再看
 
 
 def spawn_claude(cwd, account, model=None, effort=None, mode=None):
@@ -1858,7 +1898,7 @@ class HeadlessClaudeWorker(Worker):
                     # 這一輪答完了，但還有背景工作在跑（例如剛被移過去的長指令）：私訊的回答先貼，不等那個指令
                     parts = turntext.claude_stream("".join(run.lines[mark:]))
                     if self.dm_done("\n\n".join(new), parts=turntext.with_last(parts, new[-1], run.result_at) if parts else None,
-                                    turn=turn, ended=run.result_at):
+                                    turn=turn, ended=run.result_at, final=False):
                         answered, posted, mark = True, len(pieces), len(run.lines)      # 下一次只貼這之後寫的
             stdout, stderr = "".join(run.lines), run.err
             done = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
@@ -1932,7 +1972,7 @@ class HeadlessClaudeWorker(Worker):
             why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
             self.fail("failed_after", tr("那一輪沒跑完（{0}）；"
                       "訊息已送過不重送，可用 {1} 接上看", why[:200] or tr('程式被停掉或中斷，沒有留下原因'), claude_member_hint(self.session, member)), events)
-            self.dm_done("", tr("這一輪沒跑完。"), turntext.claude_stream("".join(run.lines[mark:])))
+            self.dm_done("", tr("這一輪沒跑完。"), turntext.claude_stream("".join(run.lines[mark:])), turn=turn)
             return
         self.reported = None
         log(self.session, tr("那一輪跑完"), tr("{0:.0f} 秒", result.get('duration_ms', 0) / 1000))
@@ -1990,8 +2030,9 @@ class HeadlessClaudeWorker(Worker):
         self.now = False
         self.note("steer", tr("立刻送進正在跑的那一輪：{0} 則（到 #{1}）", len(events), events[-1]["seq"]))
 
-    def dm_done(self, text, why="", parts=None, turn="", ended=None):
-        """這一輪結束了：有使用者私訊在等就貼進對話頻道（核心看紀錄決定）；回有沒有貼。
+    def dm_done(self, text, why="", parts=None, turn="", ended=None, final=True):
+        """這一輪結束了：有使用者私訊在等就貼進對話頻道，沒有就標成背景貼（核心看紀錄決定）；回有沒有回答到使用者，背景不算。
+        final：False 是背景工作還在跑、之後會再交一次，背景的等到那時一起貼。
         parts：這一輪寫的每一段文字（turntext），沒有就貼 text。
         turn：這次跑的編號。它答完私訊後背景工作又帶出一段，同一個編號的也會貼。
         ended：這段答案什麼時候出來的，之後才送進去的私訊不是它回答的。"""
@@ -1999,7 +2040,7 @@ class HeadlessClaudeWorker(Worker):
             time.sleep(wait)
             try:
                 return bool(call("POST", "/api/dm/answer", session=self.session, text=text, why=why, parts=parts or None,
-                                 turn=turn, ended=ended).get("posted"))
+                                 turn=turn, ended=ended, final=final).get("posted"))
             except Exception as error:
                 log(self.session, tr("交私訊的回答失敗"), error)
         return False
@@ -2840,13 +2881,14 @@ def main():
     revived = 0.0
     while True:
         try:
+            asked_at = time.time()
             agents = call("GET", "/api/overview")["agents"]
             wanted, watch = targets(agents, slack_members, fire_members)
             if time.time() - revived > 15:
                 revived = time.time()
                 revive(watch)
             try:
-                codex_dm_answers(agents)
+                codex_dm_answers(agents, asked_at)
             except Exception as error:
                 log(tr("交 Codex 私訊的回答失敗"), error)
             for session in wanted.keys() - workers.keys():

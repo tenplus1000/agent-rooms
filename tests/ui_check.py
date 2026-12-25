@@ -3059,6 +3059,68 @@ def check_speech(mobile):
         call("POST", "/api/windows", sessions=[], windows=[])
 
 
+def check_background(mobile):
+    """私訊裡的背景：單獨一則一行、連續幾則合成一組，點開看全文；新的進來、往上補舊的都併得起來，不亮未讀。"""
+    label, who = ("手機" if mobile else "電腦"), "a2"
+    press = (lambda s: (tap(s), settle())) if mobile else (lambda s: (click(*center(s)), settle()))
+    call("POST", "/api/windows", sessions=[who], windows=[who])
+    room = call("POST", "/api/dm", session=who)["room_id"]
+    win = f".win[data-win={room}]"
+    log = f"document.querySelector('{win} .log')"
+    shown = lambda sel: js(f"[...document.querySelectorAll('{win} {sel}')].filter(n => n.offsetHeight).length")
+    text = lambda sel: js(f"document.querySelector('{win} {sel}')?.textContent")
+    turns = iter(range(1000))
+
+    def ask(question, answer):
+        seq = call("POST", f"/api/rooms/{room}/post", text=question)["seq"]
+        call("POST", "/api/ack", session=who, room_id=room, seq=seq)
+        call("POST", "/api/dm/answer", session=who, text=answer, turn=f"t{next(turns)}")
+
+    def work(words, by="a1"):
+        if by:
+            seq = call("POST", f"/api/rooms/{r1}/post", text="@工人A 看一下", **{"as": by})["seq"]
+            call("POST", "/api/ack", session=who, room_id=r1, seq=seq)
+        call("POST", "/api/dm/answer", session=who, text=words, turn=f"t{next(turns)}")
+
+    long = "**測試跑完了**，三個檔都改好，等主持看過就可以合併，這一句故意寫得比四十個字還要長一點才看得到截短。\n\n- 第一點\n- 第二點"
+    ask("現在做到哪？", "做到第二步。")
+    call("POST", "/api/dm/viewing", session=who, client="x", on=False, seen=99)
+    work(long); sync()
+    check(f"{label}：背景不亮未讀", not js(f"dmUnread(agentBy('{who}'))"))
+    js(f"openWin('{room}')"); until(f"!!{log}?.querySelector('.bg')")
+    line = text(".bgline") or ""
+    check(f"{label}：單獨一則是一行，有時間、原因、前 40 字", shown(".bgline") == 1 and not shown(".bghead") and not shown(".bg .body")
+          and line.startswith("▸ 背景・") and f"・主持甲 在 {r1} 發言・測試跑完了，三個檔都改好" in line and line.endswith("…") and "第一點" not in line)
+    check(f"{label}：一行不折、不撐寬", js(f"(() => {{ const n = document.querySelector('{win} .bgline'), l = {log}; return n.offsetHeight < 45 && l.scrollWidth <= l.clientWidth; }})()"))
+    shot(f"背景-{label}-單則收合")
+    press(f"{win} .bgline")
+    check(f"{label}：點開看得到全文和排版", shown(".bg .body") == 1 and shown(".bg .body li") == 2 and "第一點" in text(".bg .body"))
+    shot(f"背景-{label}-單則展開")
+    press(f"{win} .bgline")
+    check(f"{label}：再點一次收起來", not shown(".bg .body"))
+    work("第二件也看過了，沒有要改的。"); work("排程跑完，結果正常。", by=None); sync()
+    until(f"!!{log}.querySelector('.bgrun[data-n=\"3\"]')")
+    check(f"{label}：連續三則合成一組，只剩一行", shown(".bghead") == 1 and not shown(".bgline") and (text(".bghead") or "").startswith("▸ 背景 3 則・"))
+    ask("好，還有嗎？", "沒有了，都做完了。"); sync()
+    until(f"{log}.textContent.includes('都做完了')")
+    shot(f"背景-{label}-多則合組")
+    press(f"{win} .bghead")
+    lines = js(f"[...document.querySelectorAll('{win} .bgline')].map(n => n.textContent)")
+    check(f"{label}：點開那一組，一則一行；沒有原因的只寫背景", shown(".bgline") == 3 and not shown(".bg .body") and lines[2].count("・") == 2 and lines[2].endswith("排程跑完，結果正常。"))
+    press(f"{win} .bg:nth-of-type(1) .bgline"); shot(f"背景-{label}-多則展開")
+    work("之後的新一輪。"); sync(); until(f"{log}.querySelectorAll('.bgrun').length === 2")
+    check(f"{label}：中間隔著對話就是另一組，前面那組照樣開著", js(f"[...{log}.querySelectorAll('.bgrun')].map(n => n.dataset.n + n.classList.contains('open')).join()") == "3true,1false")
+    check(f"{label}：回答使用者的那幾則照舊不收合", js(f"[...{log}.querySelectorAll('.msg:not(.bg)')].filter(n => n.offsetHeight).length") == 4)
+    js(f"jumpMessage('{room}', {log}.querySelector('.bgrun:last-child .bg').dataset.seq, new Date().toISOString())"); until(f"!!{log}.querySelector('.bgrun:last-child .bg.open')")
+    check(f"{label}：訊息連結跳到收合的那則會打開它", js(f"!!{log}.querySelector('.bgrun:last-child .bg.open .body')?.offsetHeight"))
+    js(f"closeWin('{room}')")
+    for n in range(170):
+        work(f"第 {n} 輪", by=None)
+    sync(); js(f"openWin('{room}')"); until(f"{log}?.textContent.includes('現在做到哪')", 10)
+    check(f"{label}：最新一頁全是背景時自動往上補，前後頁併成一組", js(f"[...{log}.querySelectorAll('.bgrun')].map(n => n.dataset.n).join()") == "3,171" and "現在做到哪" in js(f"{log}.textContent"))
+    js(f"closeWin('{room}')"); call("POST", "/api/windows", sessions=[], windows=[]); sync()
+
+
 def check_doing(mobile):
     """「正在回答…」點開看它這一輪在做什麼：預設收著、一步一行、有高度上限、跟著最新的捲、收得回去、這一輪結束自動收。"""
     device = "手機" if mobile else "電腦"
@@ -4263,6 +4325,18 @@ def _():
 def _():
     device(True)
     check_speech(True)
+
+
+@section("私訊背景（電腦）", 11)
+def _():
+    device(False)
+    check_background(False)
+
+
+@section("私訊背景（手機）", 11)
+def _():
+    device(True)
+    check_background(True)
 
 
 @section("在做什麼（電腦）", 18, slow=True)

@@ -1,4 +1,9 @@
 {
+"{0} 沒回應": "{0} did not reply",
+"送不到 {0}": "could not reach {0}",
+"成員 {0} 交件": "{0} submitted work",
+"{0} 在 {1} 發言": "{0} posted in {1}",
+"房間通知": "Room notice",
 "\n- 之後某個時間要自己醒來處理事情，用 `room_wake_at` 排：到時間會叫醒你、附上備註；`room_wake_at_list` 看排了哪些，`room_wake_at_cancel` 取消。": "\n- To wake yourself at a later time, use `room_wake_at`: you are woken then, with the note. `room_wake_at_list` shows what is set; `room_wake_at_cancel` cancels one.",
 "時間要寫成 14:00，或 2026-12-26T09:00（可以帶時區，沒帶就照使用者的時區）": "Write the time as 14:00 or 2026-12-26T09:00 (a UTC offset is allowed; without one the user's time zone is used)",
 "這個時間已經過了：{0}": "That time has already passed: {0}",

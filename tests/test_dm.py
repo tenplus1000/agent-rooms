@@ -30,7 +30,11 @@ class DmBase(LiveServer):
         return self.core.open_dm(USER, session)["room_id"]
 
     def said(self, room):
-        return [(e["from"], e.get("text")) for e in self.core.events[room] if e["type"] in ("post", "notice")]
+        """兩個人之間的對話；收合的背景另外看（background）。"""
+        return [(e["from"], e.get("text")) for e in self.core.events[room] if e["type"] in ("post", "notice") and not e.get("background")]
+
+    def background(self, room):
+        return [(e["cause"], e["text"]) for e in self.core.events[room] if e.get("background")]
 
     def view(self, session):
         return next(a for a in self.core.overview()["agents"] if a["session"] == session)
@@ -349,6 +353,91 @@ class AnswerTest(DmBase):
         self.assertEqual((got["title"], got["body"], got["url"]), ("工人", "工人 在跟你對話", "./?room=D1"))
 
 
+class BackgroundTest(DmBase):
+    """沒有使用者的話在等的那一輪：寫的文字標成背景貼進私訊，不通知、不算它在跟使用者說話。"""
+
+    def woken(self, session, text="@工人 看一下", by="s-claude"):
+        self.core.ack(session, self.room, self.core.post(by, self.room, text)["seq"])
+
+    def test_posted_quietly_with_what_woke_it(self):
+        room = self.dm("s-cx")
+        self.core.post(USER, room, "先前問的")
+        self.core.ack("s-cx", room, 1)
+        self.core.dm_answer("s-cx", "先前答的", turn="t0")
+        self.core.dm_viewing(USER, "s-cx", "p", on=False, seen=2)
+        self.pushed.clear()
+        before = self.view("s-cx")["dm"]
+        self.woken("s-cx")
+        got = self.core.dm_answer("s-cx", "收尾", turn="t1", parts=[{"at": None, "text": "看過了"}, {"at": None, "text": "收尾"}])
+        self.assertFalse(got["posted"])                                     # 不是在回答他：背景 Claude 照樣要代貼進房間
+        self.assertEqual(self.background(room), [("主持 在 R1 發言", "看過了\n\n收尾")])
+        after = self.view("s-cx")["dm"]
+        self.assertEqual((self.pushed, after["unread"], after["state"]), ([], False, ""))
+        self.assertEqual((after["last_at"], after["last_from"], after["last_seq"]), (before["last_at"], "s-cx", before["last_seq"] + 1))
+
+    def test_unread_answer_stays_unread(self):
+        room = self.dm("s-cx")
+        self.core.ack("s-cx", room, self.core.post(USER, room, "問")["seq"])
+        self.core.dm_answer("s-cx", "答", turn="t1")
+        self.core.dm_answer("s-cx", "背景", turn="t2")
+        self.assertTrue(self.view("s-cx")["dm"]["unread"])
+        self.assertEqual(self.background(room), [("", "背景")])               # 不是房間叫醒的：沒有原因可寫
+
+    def test_only_with_a_channel_and_something_written(self):
+        self.core.dm_answer("s-cx", "沒有頻道", turn="t1")
+        self.assertIsNone(self.view("s-cx")["dm"])
+        room = self.dm("s-cx")
+        self.core.dm_answer("s-cx", "", turn="t2")
+        self.core.dm_answer("s-cx", "", turn="t3", why="這一輪被中斷了，沒有做完。")
+        self.core.dm_answer("s-cx", "還沒做完", turn="t4", final=False)
+        self.core.dm_answer("s-cx", "補交別輪的", seqs=[99])
+        self.assertEqual(self.core.events[room], [])
+        self.core.dm_answer("s-cx", "", turn="t5", parts=[{"at": None, "text": "寫到一半"}], why="這一輪被中斷了，沒有做完。")
+        self.assertEqual(self.background(room), [("", "寫到一半\n\n這一輪被中斷了，沒有做完。")])
+
+    def test_same_turn_is_posted_once_and_a_rewrite_only_adds_what_is_new(self):
+        room = self.dm("s-cx")
+        self.woken("s-cx")
+        now = time.time()
+        first = [{"at": now, "text": "第一版"}]
+        self.core.dm_answer("s-cx", "第一版", turn="t1", parts=first, ended=now + 1)
+        self.core.dm_answer("s-cx", "第一版", turn="t1", parts=first, ended=now + 1)
+        self.core.dm_answer("s-cx", "改寫", turn="t1", parts=first + [{"at": now + 2, "text": "改寫"}], ended=now + 3)
+        self.assertEqual(self.background(room), [("主持 在 R1 發言", "第一版"), ("主持 在 R1 發言", "改寫")])
+        self.assertEqual(self.pushed, [])
+
+    def test_after_the_member_pushed_a_private_message_itself(self):
+        room = self.dm("s-claude")
+        self.woken("s-claude", "@主持 好了", "s-cx")
+        self.core.post("s-claude", room, "主動報告")
+        self.core.dm_answer("s-claude", "報告完了", turn="t1")
+        self.assertEqual((len(self.pushed), self.background(room)), (1, [("工人 在 R1 發言", "報告完了")]))
+
+    def test_every_way_of_being_woken_has_a_sentence(self):
+        cause = lambda **e: self.core._wake_cause({"room_id": self.room, "seq": self.core._emit(self.room, **e)["seq"]})
+        task = dict(task_id="T1", status="submitted", objective="x")
+        self.assertEqual(cause(kind="task", actor="s-cx", action="submit", **task), "成員 工人 交件")
+        self.assertEqual(cause(kind="task", actor="s-cx", action="revise", **task), "任務 T1 revise")
+        self.assertEqual(cause(kind="delivery", actor="s-cx", action="unavailable", detail="x"), "送不到 工人")
+        self.assertEqual(cause(kind="delivery", actor="s-cx", action="no_reply", detail="x"), "工人 沒回應")
+        self.assertEqual(cause(kind="notice", actor="", text="x", wake_check=True), "叫醒檢查")
+        self.assertEqual(cause(kind="notice", actor="", text="x"), "房間通知")
+        self.assertEqual(self.core._wake_cause({"room_id": "R99", "seq": 1}), "")
+
+    def test_does_not_count_as_talking_to_the_user(self):
+        """叫醒檢查和常駐的摘要：背景不是在問使用者，也不是新動靜；常駐讀私訊全文時也不列。"""
+        self.core.register("s-r", "claude", "常")
+        self.core.set_global(USER, "s-r", "resident")
+        room = self.dm("s-cx")
+        self.core.dm_answer("s-cx", "背景的字", turn="t1")
+        self.assertNotIn("s-cx", self.core._asked_user())
+        self.assertNotIn(room, self.core._wake_news("s-r", {}))
+        self.assertEqual(self.core.dm_read("s-r", "s-cx"), [])
+        self.core.state["agents"]["s-cx"]["passive"] = 5
+        self.core.dm_answer("s-cx", "順帶看過", turn="t2")
+        self.assertEqual(self.core.state["agents"]["s-cx"]["passive"], 5)
+
+
 def stamp(at=None):
     at = time.time() if at is None else at
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + f".{int(at % 1 * 1000):03d}Z"
@@ -608,7 +697,8 @@ class WindowMirrorTest(DmBase):
                                   '<cross-session-message from="x">做吧</cross-session-message>', "<agent-message from='x'>交回來了")):
             self.type(text, f"p{n}")
             self.stop("s-claude", "處理好了", f"p{n}", transcript=transcript(self, begin(f"p{n}"), says("處理好了")))
-        self.assertEqual(self.said(room), [])
+        self.assertEqual((self.said(room), self.pushed), ([], []))
+        self.assertEqual(self.background(room), [("", "處理好了")] * 4)               # 不當成他開口，寫的字收在背景
         self.type("這句是我打的", "p9")                                              # 對照：同一條路，他開口的有
         self.stop("s-claude", "收到", "p9")
         self.assertEqual(self.said(room), [(USER, "這句是我打的"), ("s-claude", "收到")])
@@ -656,7 +746,8 @@ class WindowMirrorTest(DmBase):
         self.stop("s-claude", "派工的事", "p2", transcript=path)
         self.assertEqual([t for _, t in self.said(room)][:2], ["改成藍色", "改到一半"])
         self.assertIn("中斷", self.said(room)[2][1])
-        self.assertNotIn("派工的事", json.dumps(self.core.events[room], ensure_ascii=False))
+        self.assertNotIn("派工的事", json.dumps(self.said(room), ensure_ascii=False))
+        self.assertEqual([t for _, t in self.background(room)], ["派工的事"])
 
     def test_next_question_sent_right_as_the_turn_ends_waits_for_its_own_answer(self):
         room = self.dm("s-claude")
@@ -709,6 +800,8 @@ class CodexTest(DmBase):
             {"timestamp": stamp(at), "type": "event_msg", "payload": dict(p)}, ensure_ascii=False) + "\n" for at, p in rows))
         with mock.patch.object(dispatch, "WSL_SESSIONS", d.name), mock.patch.object(dispatch, "ACCOUNTS", []), \
                 mock.patch.object(dispatch, "DESKTOP_SESSIONS", "/nonexistent"):
+            for book in dispatch._codex_background.values():
+                book["looked"] = 0                     # 每次都是新的資料夾：重找檔案
             dispatch.codex_dm_answers(self.core.overview()["agents"])
 
     def test_room_progress_matches_codex_turn(self):
@@ -723,6 +816,42 @@ class CodexTest(DmBase):
                      (now, {"type": "task_complete", "turn_id": "t-new", "last_agent_message": "完成"}))
         self.assertEqual([r["lines"] for r in self.core.room_progress(USER, self.room)], [["第一段"]])
         self.assertNotIn("第一段", str(self.core.history("s-claude", self.room)))
+
+    def test_background_turns_of_codex(self):
+        """房間叫醒的、別的原因跑的都貼一次；頻道開之前的舊輪、剛結束還沒確定的、朋友來信那一輪不貼。"""
+        dispatch._codex_background.clear()
+        self.addCleanup(dispatch._codex_background.clear)
+        room, now = self.dm("s-cx"), time.time()
+        end = lambda at, turn, text: (at, {"type": "task_complete", "turn_id": turn, "last_agent_message": text})
+        old = end(now - 100, "t-old", "舊輪")
+        self.rollout(old)
+        self.assertEqual(self.background(room), [])
+        dispatch._codex_background["s-cx"]["since"] = now - 60
+        self.core.post("s-claude", self.room, "@工人 房間的事")
+        self.deliver(result={"turn": {"id": "t-room"}})
+        self.core.state["agents"]["s-cx"]["room_turn"]["at"] = now - 50
+        rows = [old, end(now - 40, "t-room", "房間的做完了"), end(now - 30, "t-friend", "[" + "a" * 32 + "]\n給朋友的"),
+                end(now - 20, "t-other", "別的原因"), end(now + 1, "t-new", "剛結束")]
+        for _ in range(2):
+            self.rollout(*rows)
+        self.assertEqual(self.background(room), [("主持 在 R1 發言", "房間的做完了"), ("", "別的原因")])
+        self.assertEqual((self.said(room), self.pushed), ([], []))
+        self.core.dm_answer("s-cx", "x", turn="t-x")                             # 核心記的最後一輪換過，也不會重貼
+        self.rollout(*rows[:4])
+        self.assertEqual(len(self.background(room)), 3)
+
+    def test_unchanged_rollout_is_not_read_again(self):
+        dispatch._codex_background.clear()
+        self.addCleanup(dispatch._codex_background.clear)
+        self.dm("s-cx")
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as fh, mock.patch.object(dispatch, "codex_rollout", return_value=fh.name), \
+                mock.patch.object(dispatch, "codex_turn_ends", return_value=[]) as read:
+            for _ in range(3):
+                dispatch.codex_dm_answers(self.core.overview()["agents"])
+            self.assertEqual(read.call_count, 1)
+            fh.write("一列\n"); fh.flush()
+            dispatch.codex_dm_answers(self.core.overview()["agents"])
+            self.assertEqual(read.call_count, 2)
 
     def test_private_message_goes_alone_without_room_rules(self):
         self.core.post("s-claude", self.room, "@工人 房間的事")
