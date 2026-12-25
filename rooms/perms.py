@@ -9,6 +9,7 @@
 這個檔只放規則本身（純函式），核心、命令列、hook 都從這裡讀，判斷只有一份。
 """
 
+import contextvars
 import os
 import re
 import shlex
@@ -18,6 +19,10 @@ from rooms.i18n import tr
 # 每個受限職位的預設權限；不在這裡的職位（維修）不受限
 DEFAULTS = {"resident": {"edit": False, "spawn": True, "cross_room": True}}
 LABELS = {"edit": "允許改檔", "spawn": "允許開成員", "cross_room": "允許跨房傳訊"}
+# 使用者另外放行、職位可以照常跑的程式（絕對路徑，逐字比對）。例如常駐自己的記憶工具：
+# 它會寫自己的資料夾，但不是改 repo。只認完整路徑，同名的別支程式不算
+COMMANDS = "commands"
+_ALLOWED = contextvars.ContextVar("allowed_commands", default=())
 # 命令列旗標 → 權限名（cross_room 在命令列寫 --cross-room）
 FLAGS = {"edit": "--edit", "spawn": "--spawn", "cross_room": "--cross-room"}
 
@@ -28,9 +33,11 @@ def merged(stored, kind):
     if base is None:
         return None
     got = dict(base)
-    for key, value in ((stored or {}).get(kind) or {}).items():
+    mine = (stored or {}).get(kind) or {}
+    for key, value in mine.items():
         if key in base:
             got[key] = bool(value)
+    got[COMMANDS] = [c for c in mine.get(COMMANDS) or [] if isinstance(c, str) and c.startswith("/")]
     return got
 
 
@@ -60,7 +67,11 @@ def tool_verdict(tool, tool_input, perms, session=""):
     if tool in EDIT_TOOLS:
         return tr("{0} 會改檔", tool)
     if tool in SHELL_TOOLS:
-        ok, why = shell_readonly(str((tool_input or {}).get("command") or ""), session)
+        token = _ALLOWED.set(tuple(perms.get(COMMANDS) or ()))
+        try:
+            ok, why = shell_readonly(str((tool_input or {}).get("command") or ""), session)
+        finally:
+            _ALLOWED.reset(token)
         return None if ok else why
     return None
 
@@ -189,6 +200,8 @@ def _simple(words, session):
         words = words[1:]               # 前面的環境變數設定
     if not words:
         return True, ""
+    if words[0] in _ALLOWED.get():
+        return True, ""                 # 使用者放行的程式（完整路徑）
     name = os.path.basename(words[0])
     if name in WRAPPERS:
         rest = words[1:]

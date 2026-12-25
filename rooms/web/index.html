@@ -4479,9 +4479,12 @@ const PERM_INFO = { edit: ["允許改檔", "改檔工具、會寫檔或改 repo 
   spawn: ["允許開成員", "room spawn／adopt 開新成員"], cross_room: ["允許跨房傳訊", "在自己的專屬管道以外的房間發言"] };
 function permsMenu(kind, anchor) {
   const now = (S.ov.role_perms || {})[kind] || {};
-  popMenu(anchor, `${roleTitle(kind)}的權限（點一項切換）`, Object.entries(now).map(([key, on]) => ({
+  const items = Object.entries(now).filter(([key]) => PERM_INFO[key]).map(([key, on]) => ({
     text: `${PERM_INFO[key][0]}：${on ? "開" : "關"}`, sub: PERM_INFO[key][1], on,
-    click: () => act(api("POST", "/api/role_perms", { kind, perms: { [key]: !on } }), `${roleTitle(kind)}${PERM_INFO[key][0]}改成「${on ? "關" : "開"}」了`) })));
+    click: () => act(api("POST", "/api/role_perms", { kind, perms: { [key]: !on } }), `${roleTitle(kind)}${PERM_INFO[key][0]}改成「${on ? "關" : "開"}」了`) }));
+  // 另外放行的程式（例如常駐自己的記憶工具）只列出來；增減用 room role-perms --allow-command／--drop-command
+  for (const c of now.commands || []) items.push({ text: `另外放行：${c.split("/").pop()}`, sub: c, on: true, click: () => {} });
+  popMenu(anchor, `${roleTitle(kind)}的權限（點一項切換）`, items);
 }
 // 按鈕還在時先量它；選單掛上後才知道實際高度。下方放不下就往上，兩邊都不夠時在較寬的一側捲動。
 function placeDropdown(menu, b) {

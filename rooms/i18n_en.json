@@ -1420,5 +1420,9 @@
 "{0} 的額度用完了，約 {1} 重置": "{0} is out of quota; resets around {1}",
 "{0} 的額度用完了（查到的用量已滿）": "{0} is out of quota (usage shows full)",
 "叫法「{0}」是 {1} 的另一個職位在用，給新的換一個 --alias": "The alias “{0}” is used by {1} for another role; give the new one a different --alias",
-"使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）；none 卸下。同一個職位已經有人在用同一個叫法時，會直接換成新的（舊的自動卸下）": "User assigns a global role: maintainer (works on the room tool), resident (steward agent, no code changes); none removes it. If someone already holds the same role and alias, the new one replaces them (the old one is removed)"
+"使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）；none 卸下。同一個職位已經有人在用同一個叫法時，會直接換成新的（舊的自動卸下）": "User assigns a global role: maintainer (works on the room tool), resident (steward agent, no code changes); none removes it. If someone already holds the same role and alias, the new one replaces them (the old one is removed)",
+"取消放行": "Stop allowing it",
+"改檔關著也照常放行這支程式（完整路徑），例如常駐自己的記憶工具": "Allow this program (full path) even while editing is off, e.g. the resident's own memory tool",
+"放行的程式要寫完整路徑（/ 開頭）": "Allowed programs must be full paths (starting with /)",
+"；另外放行：{0}": "; also allowed: {0}"
 }

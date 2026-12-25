@@ -122,7 +122,7 @@ def main():
         report.update(corePid=core.pid, url=base_url)
         print(f'Core PID={core.pid}; ROOMS_DATA={env["ROOMS_DATA"]}; ROOMS_URL={base_url}', flush=True)
         with urllib.request.urlopen(base_url + '/api/overview', timeout=5) as response:
-            assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True}}, 'calendar': [], 'plan_open': 0, 'handoff': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'settings': {'context': {}, 'member_layout': 'spread', 'language': 'zh', 'languages': {'zh': '中文', 'en': 'English'}}, 'gate_enforce_ready': False}
+            assert json.load(response)['result'] == {'rooms': [], 'agents': [], 'globals': {}, 'role_titles': {'maintainer': '維修', 'resident': '常駐'}, 'role_perms': {'resident': {'edit': False, 'spawn': True, 'cross_room': True, 'commands': []}}, 'calendar': [], 'plan_open': 0, 'handoff': [], 'tools': [], 'tool_kinds': {'dashboard': '儀表板', 'database': '資料庫與檢視介面', 'assistant': '助手工具'}, 'user': {'id': 'user', 'name': 'user'}, 'labels': {'owner': '負責人'}, 'settings': {'context': {}, 'member_layout': 'spread', 'language': 'zh', 'languages': {'zh': '中文', 'en': 'English'}}, 'gate_enforce_ready': False}
         mcp = subprocess.Popen([sys.executable, '-B', str(REPO / 'adapters/mcp/server.py')],
                                cwd=base, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=mcp_log, bufsize=0)

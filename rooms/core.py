@@ -438,13 +438,19 @@ class Core(wakecheck.WakeCheck):
             raise RoomError(tr("只有使用者能改職位的權限"), 403)
         if kind not in perms.DEFAULTS:
             raise RoomError(tr("這個職位沒有可以調的權限：{0}（可以調的：{1}）", kind, tr('、').join(perms.DEFAULTS)))
-        unknown = set(changes) - set(perms.DEFAULTS[kind])
+        unknown = set(changes) - set(perms.DEFAULTS[kind]) - {perms.COMMANDS}
         if unknown:
             raise RoomError(tr("沒有這種權限：{0}（有：{1}）", tr('、').join(sorted(unknown)), tr('、').join(perms.DEFAULTS[kind])))
+        commands = changes.pop(perms.COMMANDS, None)
+        if commands is not None:
+            if not isinstance(commands, list) or not all(isinstance(c, str) and c.startswith("/") for c in commands):
+                raise RoomError(tr("放行的程式要寫完整路徑（/ 開頭）"))
         with self.cond:
             stored = self.state.setdefault("role_perms", {}).setdefault(kind, {})
             for key, value in changes.items():
                 stored[key] = value in (True, 1, "1", "true", "on", "yes")
+            if commands is not None:
+                stored[perms.COMMANDS] = sorted(set(commands))
             self._commit()
             return {"kind": kind, "perms": perms.merged(self.state["role_perms"], kind)}
 

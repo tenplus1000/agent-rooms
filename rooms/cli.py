@@ -355,7 +355,9 @@ GATE_LABEL = {"off": "關", "observe": "觀察", "enforce": "開"}
 
 
 def perms_line(kind, got):
-    return tr("{0}：", kind) + tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in got.items())
+    line = tr("{0}：", kind) + tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in got.items() if k in perms.LABELS)
+    extra = got.get(perms.COMMANDS) or []
+    return line + (tr("；另外放行：{0}", tr("、").join(extra)) if extra else "")
 
 
 def kind_of(session):
@@ -450,7 +452,7 @@ def codex_global_rules(kind, title, held):
         text += tr("\n- 之後某個時間要自己醒來處理事情，用 `room_wake_at` 排：到時間會叫醒你、附上備註；`room_wake_at_list` 看排了哪些，`room_wake_at_cancel` 取消。")
     if held:
         text += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
-                 tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) + tr("。"))
+                 tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items() if k in perms.LABELS) + tr("。"))
         if not held.get("edit"):
             text += tr("房間送進來的每一輪都是唯讀沙盒：要改的檔交給該房的成員，不要找別的路繞過。")
     return text
@@ -884,7 +886,8 @@ def global_hook(session, event_name, full, overview, mark=""):
         held = (overview.get("role_perms") or {}).get(g["kind"])
         if held:
             parts[-1] += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
-                          tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items()) +
+                          tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items() if k in perms.LABELS) +
+                          (tr("；另外放行：{0}", tr("、").join(held[perms.COMMANDS])) if held.get(perms.COMMANDS) else "") +
                           tr("。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。"))
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
     # 重要的排前面：規則 → 公告 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
@@ -1855,6 +1858,9 @@ def main(argv=None):
     s.add_argument("kind", nargs="?", default="resident", help=tr("哪個職位（目前只有 resident 有可以調的權限）"))
     for key, flag in perms.FLAGS.items():
         s.add_argument(flag, dest="perm_" + key, choices=("on", "off"), help=tr(perms.LABELS[key]))
+    s.add_argument("--allow-command", action="append", default=[], metavar="PATH",
+                   help=tr("改檔關著也照常放行這支程式（完整路徑），例如常駐自己的記憶工具"))
+    s.add_argument("--drop-command", action="append", default=[], metavar="PATH", help=tr("取消放行"))
     # 行程、看板的 --room 是「這筆跟哪些房有關」（可以寫好幾次），不是「我在哪間房」：用不帶 --room 的共用參數
     bare = argparse.ArgumentParser(add_help=False)
     bare.add_argument("--session", default=argparse.SUPPRESS)
@@ -2103,6 +2109,11 @@ def main(argv=None):
         return show(call("POST", f"/api/rooms/{a.room_id}/gate", actor, mode=a.mode))
     if a.cmd == "role-perms":
         changes = {k: getattr(a, "perm_" + k) == "on" for k in perms.FLAGS if getattr(a, "perm_" + k, None)}
+        if a.allow_command or a.drop_command:
+            now = call("GET", "/api/role_perms", actor).get(a.kind, {}).get(perms.COMMANDS) or []
+            add = [os.path.abspath(os.path.expanduser(c)) for c in a.allow_command]
+            drop = {os.path.abspath(os.path.expanduser(c)) for c in a.drop_command}
+            changes[perms.COMMANDS] = [c for c in dict.fromkeys(now + add) if c not in drop]
         if changes:
             got = call("POST", "/api/role_perms", actor, kind=a.kind, perms=changes)
             return print(perms_line(a.kind, got["perms"]))

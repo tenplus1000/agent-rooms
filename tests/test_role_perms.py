@@ -30,7 +30,7 @@ class RolePermsCoreTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_defaults(self):
-        self.assertEqual(self.core.role_perms(), {"resident": {"edit": False, "spawn": True, "cross_room": True}})
+        self.assertEqual(self.core.role_perms(), {"resident": {"edit": False, "spawn": True, "cross_room": True, "commands": []}})
         self.assertEqual(self.core.overview(USER)["role_perms"]["resident"]["edit"], False)
         got = self.core.perms_for("res")
         self.assertEqual((got["kind"], got["title"], got["perms"]["edit"]), ("resident", "常駐", False))
@@ -43,11 +43,24 @@ class RolePermsCoreTest(unittest.TestCase):
             before = self.core.role_perms()["resident"][key]
             got = self.core.set_role_perms(USER, "resident", {key: not before})
             self.assertEqual(got["perms"][key], not before)
-            others = {k: v for k, v in got["perms"].items() if k != key}
+            others = {k: v for k, v in got["perms"].items() if k not in (key, "commands")}
             self.assertEqual(others, {k: v for k, v in perms.DEFAULTS["resident"].items() if k != key})
             self.core.set_role_perms(USER, "resident", {key: before})
         self.core.set_role_perms(USER, "resident", {"edit": "on"})
         self.assertTrue(Core(self._tmp.name).role_perms()["resident"]["edit"])   # 存在核心狀態，重啟還在
+
+    def test_allowed_command_runs_while_edit_is_off(self):
+        tool = "/home/x/memtool/bin/memtool"
+        with self.assertRaises(RoomError):
+            self.core.set_role_perms(USER, "resident", {"commands": ["memtool"]})        # 只收完整路徑
+        got = self.core.set_role_perms(USER, "resident", {"commands": [tool]})["perms"]
+        self.assertEqual((got["edit"], got["commands"]), (False, [tool]))
+        run = lambda cmd: perms.tool_verdict("Bash", {"command": cmd}, got)
+        self.assertIsNone(run(f"MEM_HOME=/h {tool} beat <<'EOF'\n{{\"a\": 1}}\nEOF"))
+        self.assertTrue(run("/tmp/memtool beat"))              # 同名別支不算
+        self.assertTrue(run(f"{tool} beat > /etc/x"))        # 導向寫檔照擋
+        self.assertTrue(run("touch /tmp/x"))                  # 其他寫檔照擋
+        self.assertTrue(perms.tool_verdict("Bash", {"command": f"{tool} beat"}, dict(got, commands=[])))
 
     def test_only_the_user_can_change(self):
         for actor in ("res", "mnt", "host"):
