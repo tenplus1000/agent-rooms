@@ -444,7 +444,9 @@ def check_deadlines(mobile):
     check(device + "截止日預設綠黃橘紅", [color(k) for k in keys] ==
           ["rgb(74, 222, 128)", "rgb(250, 204, 21)", "rgb(251, 146, 60)", "rgb(248, 113, 113)"])
     if visible(circle(cid)):
-        check(device + "結案灰色，過期加刪除線", color(cid+":5") == "rgb(156, 163, 175)" and
+        flip = (lambda: None) if mobile else lambda: press("[data-planarchive]")      # 畫布上結案的列在「已結案」那份
+        flip(); gray = color(cid+":5"); flip()
+        check(device + "結案灰色，過期加刪除線", gray == "rgb(156, 163, 175)" and
               js(f"""getComputedStyle(document.querySelector('{circle(ids[1]+":1")}')).textDecorationLine === 'line-through'"""))
         shot(device + "截止日看板")
         if mobile:
@@ -567,11 +569,76 @@ def check_split(mobile):
             js(f"store.set('boardGroup','{g}'); closeTop(); mePanel('todo')")
             until(f"""!!document.querySelector('.by-{g} [data-card="{mix}"]')""")
             check(f"照{'房間' if g == 'room' else '優先'}分還是一張、列全部的細項", [len(v) for v in where(mix).values()] == [9])
-        js("store.set('boardMode','canvas'); closeTop(); mePanel('todo')")
-        until(f"""!!document.querySelector('.plan-world [data-card="{mix}"]')""")
-        check("畫布還是一張、列全部的細項，已結案只算整張結案的", js(f"""document.querySelectorAll('[data-card="{mix}"]').length === 1
-            && document.querySelectorAll('[data-card="{mix}"] [data-row]').length === 9""") and "已結案 1" in js("document.querySelector('[data-planarchive]').textContent"))
     js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardGroup','status'); store.set('boardMode','canvas')")
+    for cid in ids:
+        call("POST", f"/api/plan/{cid}/delete")
+    sync()
+
+
+def check_canvas_split(mobile):
+    """畫布：還開著的卡只列沒結案的細項，已結案的細項在「已結案 N」那邊的同一張卡；兩份的位置互不影響。"""
+    device = "手機" if mobile else "電腦"
+    press = tap if mobile else lambda sel: (click(*center(sel)), settle())
+    def new(title, status, rows, x, y):
+        cid = call("POST", "/api/plan", title=title, rooms=[r1], pos=dict(x=x, y=y))["id"]
+        for i, st in enumerate(rows, 1):
+            call("POST", f"/api/plan/{cid}/rows", text=f"{title}第 {i} 項", room=r1, status=st)
+        call("POST", f"/api/plan/{cid}", status=status)
+        return cid
+    side = 0 if mobile else 300
+    mix = new("手機版", "doing", ["done"] * 3 + ["ready", "done", "doing"], 16, 16)
+    wait = new("等結案", "ready", ["done", "done"], 16 + side, 280 if mobile else 16)
+    shut = new("整張結案", "done", ["done", "todo"], 16 + 2 * side, 16)
+    bare = new("沒有細項", "todo", [], 16, 430)
+    ids = [mix, wait, shut, bare]
+    seen = lambda: js("""Object.fromEntries([...document.querySelectorAll('.plan-world [data-card]')]
+        .map(n => [n.dataset.card, [...n.querySelectorAll('[data-row]')].map(r => +r.dataset.row.split(':')[1])]))""")
+    def goes(want):
+        end = awake.now + 8
+        while seen() != want and awake.now < end:
+            time.sleep(.2)
+        return seen() == want
+    apart = lambda: js("""(() => { const r = [...document.querySelectorAll('.plan-world [data-card]')].map(n => n.getBoundingClientRect());
+        return r.every((a, i) => r.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)); })()""")
+    spots = lambda: {c: card_of(c)["pos"] for c in ids}
+    count = lambda: js("document.querySelector('[data-planarchive]').textContent")
+    js("store.set('todoLayer','board'); store.set('boardMode','canvas'); store.set('boardZoom',1); mePanel('todo')")
+    until(f"""!!document.querySelector('[data-card="{mix}"]')""")
+    check(device + "：畫布只列沒結案的細項，列號不變", goes({mix: [4, 6], wait: [], bare: []}))
+    check(device + "：細項全結案的卡留在畫布，寫可以結案；沒有細項的不寫", js("[...document.querySelectorAll('[data-cardalldone]')].map(n => n.dataset.cardalldone + n.textContent).join()") == wait + "細項都已結案，可以結案")
+    check(device + "：「已結案 N」算進有結案細項的卡", count() == "已結案 3")
+    check(device + "：畫布上的卡不重疊", apart())
+    before = spots()
+    shot(f"畫布拆份-{device}")
+    press("[data-planarchive]")
+    check(device + "：已結案那邊各有一份、只列結案的列；整張結案的列全部", goes({mix: [1, 2, 3, 5], wait: [1, 2], shut: [1, 2]}))
+    check(device + "：已結案那邊的卡不重疊", apart())
+    press("[data-zoom=fit]")
+    shot(f"畫布拆份已結案-{device}")
+    if not mobile:
+        press("[data-zoom=reset]")
+        at = lambda c: js(f"""(() => {{ const n = document.querySelector('.plan-world [data-card="{c}"]'); return [n.offsetLeft, n.offsetTop]; }})()""")
+        was, title = at(mix), center(f'[data-card="{mix}"] .ptitle')
+        drag(title, (title[0] + 30, title[1] + 260)); settle(1)
+        put = at(mix)
+        call("POST", f"/api/plan/{bare}", status="blocked")                          # 別人改了，看板重抓、重畫
+        time.sleep(4)
+        check("已結案那邊拖得動、重抓後留在放下的地方", put != was and at(mix) == put)
+    check(device + "：看已結案不會動到畫布上存的位置", spots() == before)
+    press("[data-zoom=fit]")                                                         # 要點的列可能在畫面外
+    press(f'[data-rowstatus="{mix}:5"]'); press("[data-pickstatus=doing]")
+    check(device + "：在已結案那邊把列改回進行中，就從那份消失", goes({mix: [1, 2, 3], wait: [1, 2], shut: [1, 2]}) and card_of(mix)["rows"][4]["status"] == "doing")
+    press("[data-planarchive]")
+    check(device + "：回到畫布那份，卡還在原本的位置", goes({mix: [4, 5, 6], wait: [], bare: []}) and spots()[mix] == before[mix])
+    press("[data-zoom=fit]")
+    press(f'[data-rowstatus="{mix}:4"]'); press("[data-pickstatus=done]")
+    check(device + "：畫布上把列改成已結案，就從畫布消失", goes({mix: [5, 6], wait: [], bare: []}))
+    press("[data-planarchive]")
+    check(device + "：出現在已結案那份", goes({mix: [1, 2, 3, 4], wait: [1, 2], shut: [1, 2]}))
+    press("[data-planarchive]")
+    call("POST", f"/api/plan/{wait}", status="done")
+    check(device + "：整張結案就離開畫布", goes({mix: [5, 6], bare: []}) and count() == "已結案 3")
+    js("closeTop(); store.set('meTab','cal'); store.set('todoLayer','note'); store.set('boardZoom',1)")
     for cid in ids:
         call("POST", f"/api/plan/{cid}/delete")
     sync()
@@ -4753,7 +4820,14 @@ def _():
         check_approve(mobile)
 
 
-@section("看板照狀態拆份", 22)
+@section("看板畫布拆份", 25)
+def _():
+    for mobile in (False, True):
+        device(mobile)
+        check_canvas_split(mobile)
+
+
+@section("看板照狀態拆份", 21)
 def _():
     for mobile in (False, True):
         device(mobile)
@@ -5972,7 +6046,8 @@ def _():
     check("沒有 pos 的新卡排在空的地方（不重疊）", js("""(() => { const r = [...document.querySelectorAll('.plan-stage [data-card]')].map(n => n.getBoundingClientRect());
         return r.every((a, i) => r.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)); })()"""))
     check("卡上有狀態、房間標籤、各列與各列狀態", all(t in (js(f"document.querySelector('[data-card=\"{p1}\"]').innerText") or "")
-                                             for t in ("網站改版", "還沒開始", r1, "畫草圖", "已結案", "寫文案", "卡住", "缺授權書")))
+                                             for t in ("網站改版", "還沒開始", r1, "寫文案", "卡住", "缺授權書"))
+          and "畫草圖" not in js(f"document.querySelector('[data-card=\"{p1}\"]').innerText"))
     check("看板上沒有可以改文字的地方", js("document.querySelectorAll('.plan-stage input, .plan-stage textarea, .plan-stage select, .plan-stage [contenteditable]').length") == 0)
     shot("個人：看板畫布")
     a = center(f'[data-card="{p1}"] .ptitle')
