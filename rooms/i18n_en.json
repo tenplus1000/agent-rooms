@@ -1418,5 +1418,7 @@
 "只有使用者自己的常駐能讀別人的私訊（廠商平台上的不行）": "only the user's own resident can read other private messages (not one on a vendor platform)",
 "讀{0}跟某個成員的私訊全文（只有{0}自己的常駐能用）；預設最新的 --limit 則": "read the full private messages between {0} and a member (only {0}'s own resident); the latest --limit by default",
 "讀使用者跟某個成員的私訊全文（只有使用者自己的常駐能用）。內容只用來判斷，不貼進房間、不轉給別人。": "Read the full private messages between the user and a member (only the user's own resident). Use them only to judge; do not paste them into rooms or pass them on.",
-"額度已經可以用了，不等原本記的重置時間": "quota is available again; not waiting for the recorded reset time"
+"額度已經可以用了，不等原本記的重置時間": "quota is available again; not waiting for the recorded reset time",
+"{0} 的額度用完了，約 {1} 重置": "{0} is out of quota; resets around {1}",
+"{0} 的額度用完了（查到的用量已滿）": "{0} is out of quota (usage shows full)"
 }

@@ -1640,6 +1640,22 @@ def quota_until(account, until=None):
     return known.get(account, 0)
 
 
+def quota_gone_why(account):
+    """一輪沒留下原因就停了：這個帳號現在記著額度用完、或查到用量已滿，回一句原因；看不出來回空字串。"""
+    until = quota_until(account)
+    if until > time.time():
+        return tr("{0} 的額度用完了，約 {1} 重置", account, datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M"))
+    home = CLAUDE_NAMES.get(account)
+    try:
+        from rooms import quota
+        row = next((a for a in quota.accounts() if home and os.path.realpath(os.path.expanduser(a.get("home", ""))) == os.path.realpath(home)), None)
+        got = quota.usage(row) if row else {}
+    except Exception:                    # noqa: BLE001  查不到就照舊寫沒留下原因
+        return ""
+    full = [k for k in ("five_hours", "week") if ((got or {}).get(k) or {}).get("used", 0) >= 100]
+    return tr("{0} 的額度用完了（查到的用量已滿）", account) if full and not (got or {}).get("error") else ""
+
+
 def quota_back(account):
     """記著額度用完、還沒到重置時間，但用量查起來已經有剩（提早重置）：回 True。查不到、或那份是舊的就當還沒好。"""
     home = CLAUDE_NAMES.get(account)
@@ -1970,6 +1986,8 @@ class HeadlessClaudeWorker(Worker):
             # 沒有 result 的錯誤（例如 2.1.355 跨帳號續接被拒：subtype=error_during_execution）原因在 errors 陣列，stderr 也有一份
             errors = result.get("errors") if isinstance(result.get("errors"), list) else []
             why = str(result.get("result") or "") or " ".join(str(e) for e in errors) or (done.stderr or "").strip()[-200:]
+            if not why:
+                why = quota_gone_why(member["account"])     # 沒留下原因時：同一帳號這時額度用完了，多半就是被切掉
             self.fail("failed_after", tr("那一輪沒跑完（{0}）；"
                       "訊息已送過不重送，可用 {1} 接上看", why[:200] or tr('程式被停掉或中斷，沒有留下原因'), claude_member_hint(self.session, member)), events)
             self.dm_done("", tr("這一輪沒跑完。"), turntext.claude_stream("".join(run.lines[mark:])), turn=turn)
