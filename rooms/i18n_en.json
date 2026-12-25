@@ -183,7 +183,6 @@
 "指定房間；agent 不填就是自己所在的那間，人在別間時也能填自己負責的那間": "which room; agents default to the room they are in, and may name the room they lead while in another",
 "雲端助理跑在哪家（例如 ChatGPT）；網頁用雲端助理的顏色畫。none 清掉": "which vendor a cloud assistant runs at (for example ChatGPT); the page draws it in the cloud assistant color. none clears it",
 "使用者／維修：指定負責人（名字或 session），自己不進去": "user / maintainer: name the lead (name or session) without joining yourself",
-"使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）": "user assigns a global role: maintainer (works on the rooms tool) or resident (resident agent, does not change code)",
 "房裡 @ 它的另一個叫法，例如「維修」": "another name that reaches it with @ in rooms, for example \"maintainer\"",
 "使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案": "user issues a remote key for an identity (user, or a name / session); the key itself is only written to a file",
 "鑰匙寫到哪個檔（權限 600）；預設 ~/.config/agent-rooms/keys/<名字>.key": "file to write the key to (mode 600); default ~/.config/agent-rooms/keys/<name>.key",
@@ -592,7 +591,6 @@
 "房間暫停中：這則已記下，但沒有叫醒任何人；使用者在房裡講一句話才恢復。": "The room is paused: this was recorded but nobody was woken; it resumes when the user says something in the room.",
 "{0} 已下線（做完了或視窗關了），不會被叫醒；訊息留著，回到線上時會補給他。": "{0} is offline (finished, or the window is closed) and won't be woken; the message is kept and delivered when it is back online.",
 "{0} 已下線，訊息留著；按「對話」把它叫回來。": "{0} is offline; the message is kept. Press \"Chat\" to bring it back.",
-"叫法「{0}」已經給了別人": "The name \"{0}\" is already used for someone else",
 "上任": "take the lead",
 "當": "be the",
 "卸下": "step down as the",
@@ -1420,5 +1418,7 @@
 "讀使用者跟某個成員的私訊全文（只有使用者自己的常駐能用）。內容只用來判斷，不貼進房間、不轉給別人。": "Read the full private messages between the user and a member (only the user's own resident). Use them only to judge; do not paste them into rooms or pass them on.",
 "額度已經可以用了，不等原本記的重置時間": "quota is available again; not waiting for the recorded reset time",
 "{0} 的額度用完了，約 {1} 重置": "{0} is out of quota; resets around {1}",
-"{0} 的額度用完了（查到的用量已滿）": "{0} is out of quota (usage shows full)"
+"{0} 的額度用完了（查到的用量已滿）": "{0} is out of quota (usage shows full)",
+"叫法「{0}」是 {1} 的另一個職位在用，給新的換一個 --alias": "The alias “{0}” is used by {1} for another role; give the new one a different --alias",
+"使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）；none 卸下。同一個職位已經有人在用同一個叫法時，會直接換成新的（舊的自動卸下）": "User assigns a global role: maintainer (works on the room tool), resident (steward agent, no code changes); none removes it. If someone already holds the same role and alias, the new one replaces them (the old one is removed)"
 }

@@ -1825,7 +1825,8 @@ def main(argv=None):
     s = sub.add_parser("rename"); s.add_argument("target"); s.add_argument("name")
     s = sub.add_parser("create"); s.add_argument("name")
     s.add_argument("--owner", default=None, help=tr("使用者／維修：指定負責人（名字或 session），自己不進去"))
-    s = sub.add_parser("global", help=tr("使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）"))
+    s = sub.add_parser("global", help=tr("使用者指定全域角色：maintainer（改房間工具）、resident（常駐代理，不改程式）；none 卸下。"
+                                         "同一個職位已經有人在用同一個叫法時，會直接換成新的（舊的自動卸下）"))
     s.add_argument("target"); s.add_argument("kind", choices=["maintainer", "resident", "none"])
     s.add_argument("--alias", default="", help=tr("房裡 @ 它的另一個叫法，例如「維修」"))
     s = sub.add_parser("key", help=tr("使用者發遠端鑰匙給某個身分（user 或名字／session），原文只寫進檔案"))

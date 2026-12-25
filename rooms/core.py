@@ -2591,9 +2591,23 @@ class Core(wakecheck.WakeCheck):
                 self._commit()
                 return {"session": session, "removed": True}
             alias = alias.strip() or self.role_titles().get(kind, "")
-            for sid, g in found.items():
+            replaced = []
+            for sid, g in list(found.items()):
                 if sid != session and alias and alias == g.get("alias"):
-                    raise RoomError(tr("叫法「{0}」已經給了別人", alias))
+                    if g.get("kind") != kind:
+                        holder = self.state["agents"].get(sid, {}).get("name", sid)
+                        raise RoomError(tr("叫法「{0}」是 {1} 的另一個職位在用，給新的換一個 --alias", alias, holder))
+                    # 同一個職位、同一個叫法：就是換人。一行完成，舊的卸下（名字回到當上之前的）
+                    replaced.append(self.state["agents"].get(sid, {}).get("name", sid))
+                    found.pop(sid, None)
+                    old_agent = self.state["agents"].get(sid)
+                    before = old_agent.pop("name_before_role", "") if old_agent else ""
+                    if old_agent and before and old_agent["name"] == alias:
+                        try:
+                            self._check_name_free(before, sid)
+                            old_agent["name"] = before
+                        except RoomError:
+                            old_agent["name"] = sid[:8]
             if alias:
                 # 職位叫法和現任的名字分開，「改職位」跟「改名」各管各的；
                 # @叫法、@名字 都找得到它，房裡發言標「名字（叫法）」，別人分得出是同一個
@@ -2607,7 +2621,7 @@ class Core(wakecheck.WakeCheck):
                 self.state.setdefault("role_titles", {})[kind] = alias     # 職位叫法跟著最後指定的走
             self._adopt_desks()
             self._commit()
-            return {"session": session, "name": agent["name"], **found[session]}
+            return {"session": session, "name": agent["name"], **found[session], **({"replaced": replaced} if replaced else {})}
 
     # ── 遠端鑰匙：從網路連進來的請求靠它決定身分（本機的入口不用）──────────
 

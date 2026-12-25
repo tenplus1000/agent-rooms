@@ -707,6 +707,18 @@ class SelfMentionInTurnTest(unittest.TestCase):
         self.assertTrue(ev.get("self_in_turn"))
         self.assertNotIn("self_call", ev)
 
+    def test_assigning_a_taken_role_switches_in_one_step(self):
+        self.core.register("r1", "claude", "甲常駐"); self.core.register("r2", "claude", "乙測試")
+        self.core.set_global(USER, "r1", "resident", alias="常駐")
+        got = self.core.set_global(USER, "r2", "resident")             # 一行就換人
+        self.assertEqual((got["alias"], got["replaced"]), ("常駐", ["甲常駐"]))
+        self.assertNotIn("r1", self.core._globals())
+        back = self.core.set_global(USER, "r1", "resident")             # 換回來也是一行
+        self.assertEqual(back["replaced"], ["乙測試"])
+        self.core.set_global(USER, "r2", "maintainer", alias="修")
+        with self.assertRaises(RoomError):
+            self.core.set_global(USER, "r2", "maintainer", alias="常駐")  # 別的職位的叫法不能搶
+
     def test_user_mentioning_a_global_role_in_its_own_desk_wakes_it_once(self):
         self.core.register("s-g", kind="claude", name="維修員")
         self.core.set_global(USER, "s-g", "maintainer")
