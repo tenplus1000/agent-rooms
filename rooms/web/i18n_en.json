@@ -184,6 +184,8 @@
 "{0} · {1} 人": "{0} · {1} members",
 "下線：": "Offline: ",
 "下線 {0}": "{0} offline",
+"另 {0} 人下線": "{0} more offline",
+"下線的人讀不到：": "Couldn't load the offline list: ",
 "判官{0}": "judge {0}",
 "● 待處理：{0}": "● open: {0}",
 "共用白板：{0}": "Shared whiteboard: {0}",

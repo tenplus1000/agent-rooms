@@ -2278,7 +2278,7 @@ def check_link(mobile, room):
             const url = String(u);
             if (window.__failing && url.startsWith(window.__failing)) return Promise.reject(new TypeError('Failed to fetch'));
             if (window.__gateway && url.startsWith('/api/')) return Promise.resolve(new Response('Bad Gateway', { status: 502 }));
-            if (url === '/api/overview') window.__probes?.push(performance.now());            // 不帶參數的是重連的那一下
+            if (url === '/api/overview?slim=1') window.__probes?.push(performance.now());     // 不帶身分的是重連的那一下
             else if (url.startsWith('/api/overview?')) window.__polls?.push(performance.now());
             const got = inner(u, o);
             if (url === '/api/events') got.then(r => { if (r.ok) window.__streams = (window.__streams || 0) + 1; }, () => {});
@@ -2460,7 +2460,7 @@ def check_dm(mobile):
         S.local = { open: true, window_accounts: {} };
         local = async (method, path, data) => { if (path === '/local/chat') { __chat.push(data.session); return __reply; } return {}; }; })()""")
     sync()
-    js(f"goneMenu([{{ session: '{who}', name: '{name}', off: 1 }}], S.ov.rooms.find(r => r.room_id === '{r1}'), 100, 200)"); settle()
+    js(f"goneMenu(S.ov.rooms.find(r => r.room_id === '{r1}'), 100, 200)"); until(f"!!document.querySelector('.pop [data-dm={who}]')")
     check(f"{device}：下線的成員也有「私訊」鈕", js(f"!!document.querySelector('.pop [data-dm={who}]')"))
     press(f".pop [data-dm={who}]")
     until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
@@ -5476,7 +5476,7 @@ def _():
     click(*center('[data-tidy]')); settle(0.6)
     check("整理區列出閒人", js("!!document.querySelector('.tidy-pop [data-session=\"a5\"]')"))
     # 判官建議收起：畫面上排在最上面、寫出依據（判官的結果在測試裡直接塞進總覽）
-    js("S.ov.agents.find(a => a.session === 'a5').shelve_hint = {suggest: true, done: 0.9, pending: 0.1, why: '交件了'}; S.tidyFill()")
+    js("awayLists.get('').list.find(a => a.session === 'a5').shelve_hint = {suggest: true, done: 0.9, pending: 0.1, why: '交件了'}; S.tidyFill()")
     check("整理區列出判官建議收起", "交件了" in (js("document.querySelector('.tidy-row.hinted') && document.querySelector('.tidy-row.hinted').innerText") or ""))
     js("document.head.append(Object.assign(document.createElement('style'), {id: 'short', textContent: '.tidy-list{max-height:40px !important}'}))")
     js("document.querySelector('.tidy-list').scrollTop = 20"); js("S.tidyFill()")
@@ -5511,6 +5511,90 @@ def _():
     check("白板框可以編輯", js("!!document.querySelector('.dialog textarea.board-edit')"))
     js("document.querySelector('.dialog textarea').value = '規矩：先讀再做'; [...document.querySelectorAll('.dialog button')].pop().click()"); settle(1.2)
     check("白板存檔寫回核心", call("GET", "/api/rooms/%s/whiteboard" % r1) == "規矩：先讀再做")
+
+
+def check_away(mobile):
+    """總覽只帶下線的人數：點名單、搜尋、@、對話裡的名字用到時才拿，拿到的跟以前一樣齊。"""
+    side = "手機" if mobile else "電腦"
+    device(mobile)
+    # 進房、說過話之後下線的一批人；另一間房也有一個（@ 他要送去他那間）
+    for i in range(12):
+        call("POST", "/api/register", session=f"g{i}", kind="claude", name=f"收工{i}")
+        call("POST", "/api/move", session=f"g{i}", room_id=r1 if i else r2, **{"as": f"g{i}"})
+    call("POST", f"/api/rooms/{r1}/post", text="第三章對完了", **{"as": "g3"})
+    call("POST", f"/api/rooms/{r1}/post", text="@收工4 圖說交給你", **{"as": "a1"})
+    for i in range(12):
+        call("POST", "/api/off", session=f"g{i}", on=1)
+    js("""(() => { window.__off = []; const inner = window.fetch;
+        window.fetch = (u, o) => { if (String(u).startsWith('/api/offline')) window.__off.push(String(u)); return inner(u, o); }; })()""")
+    sync()
+    asked = lambda: js("window.__off.length")
+    check(side + "下線：總覽只有人數，沒去拿名單", js(f"S.ov.away.n === 12 && roomOf('{r1}').away.n === 11 && !S.ov.agents.some(a => a.session === 'g3')") and asked() == 0)
+    check(side + "下線：頂列寫得出幾個", "下線 12" in (js("document.querySelector('[data-tidy]').textContent") or ""))
+    if mobile:
+        js("document.body.classList.contains('mobileMap') || $('mobileMap')?.click()"); settle()
+    pile = f"[data-room='{r1}'] .pile"
+    if js(f"!!document.querySelector(\"{pile}\")"):
+        check(side + "下線：房裡那疊的數字", js(f"document.querySelector(\"{pile} .pile-n\").textContent") == "下線 11")
+    js(f"goneMenu(roomOf('{r1}'), 60, 200)")
+    shot(side + "下線名單-讀取中"); until("document.querySelectorAll('.pop [data-dm]').length === 11")
+    check(side + "下線：點開那疊才拿這一間的名單，11 個都有按鈕", js("[...document.querySelectorAll('.pop [data-dm]')].length") == 11
+          and js("window.__off.length === 1 && window.__off[0].includes('room=')"))
+    shot(side + "下線名單-房間那疊")
+    js("closeTop()"); settle(0.3)
+    # 管理面板：在線的先列，按「另 N 人下線」才列其餘
+    js(f"mobileManage('{r1}')"); settle(0.3)
+    check(side + "管理：先不列下線的，寫出還有幾個", js("document.querySelector('.awayMore').textContent") == "另 11 人下線"
+          and not js("!!document.querySelector('.managePanel [data-member=g3]')"))
+    js("document.querySelector('.awayMore').scrollIntoView()"); shot(side + "管理-另N人下線")
+    js("document.querySelector('.awayMore').click()"); until("!!document.querySelector('.managePanel [data-member=g3]')")
+    check(side + "管理：按了就列出來，有移房和叫回來", "叫回來" in js("document.querySelector('.managePanel [data-member=g3]').textContent")
+          and "移房" in js("document.querySelector('.managePanel [data-member=g3]').textContent") and not js("!!document.querySelector('.awayMore')"))
+    js("document.querySelector('.managePanel [data-member=g3]').scrollIntoView()"); shot(side + "管理-點開下線")
+    js("closeTop()"); settle(0.3)
+    # 全員名單：搜尋直接找得到下線的
+    js(f"floorList(roomOf('{r1}'))"); settle(0.3)
+    js("{ const f = document.querySelector('.mobilePanel input[type=search]'); f.value = '收工7'; f.dispatchEvent(new Event('input')) }")
+    until("document.querySelector('.floor-list b')?.textContent === '收工7'")
+    js("document.querySelector('.floor-list button').click()"); settle(0.4)
+    check(side + "全員名單：搜尋找得到下線的，點了開他的選單", "收工7" in (js("$('memberMenu')?.textContent") or ""))
+    js("closeTop()"); settle(0.3)
+    # 對話：下線的發言人、被叫醒的人名字都在，點得開
+    js(f"openWin('{r1}')"); until("!!document.querySelector('.win .meta [data-who=g3]') && !!document.querySelector('.win .wake [data-who=g4]')")
+    check(side + "對話：下線的人名字點得開、叫醒名單寫名字", js("document.querySelector('.win .meta [data-who=g3]')?.textContent") == "收工3"
+          and js("document.querySelector('.win .wake [data-who=g4]')?.textContent") == "收工4")
+    # @ 名單：本房下線的排在本房在線的後面；選別房下線的，訊息送去他那間
+    box = "#input" if mobile else ".win .wform textarea"
+    js(f"document.querySelector('{box}').value = ''; document.querySelector('{box}').focus()"); type_text("@收工")
+    until("document.querySelectorAll('#suggest div').length === 12")
+    check(side + "@：下線的人都在名單裡", js("[...document.querySelectorAll('#suggest div')].filter(d => d.textContent.includes('・下線')).length") == 12)
+    shot(side + "@名單-下線的人")
+    js("hideSuggest()"); js(f"document.querySelector('{box}').value = ''")
+    js(f"deliver('{r1}', '@收工0 明天接著做').then(() => 1)")
+    last = lambda rid: call("GET", f"/api/rooms/{rid}/history", limit=5)
+    check(side + "@：別房下線的人，訊息送到他那間", any("明天接著做" in (e.get("text") or "") for e in last(r2))
+          and not any("明天接著做" in (e.get("text") or "") for e in last(r1)))
+    # 換主持、指定職位的選單也列得到
+    js(f"mobileOwner(roomOf('{r1}')), 0"); until("!!document.querySelector('.dialog select')")
+    check(side + "換主持：選單有下線的人", "收工5" in (js("document.querySelector('.dialog').textContent") or ""))
+    key("Escape"); settle(0.4)
+    # 整理面板；指紋沒變就不重拿，有人回來就更新
+    js("tidyPanel()"); until("!!document.querySelector('.tidy-pop [data-session=g3]')")
+    check(side + "整理：12 個都在", js("document.querySelectorAll('.tidy-pop .tidy-row').length") == 12)
+    shot(side + "整理面板")
+    n = asked(); sync(); same = asked() == n
+    call("POST", "/api/off", session="g3", on=0); sync(); until("!document.querySelector('.tidy-pop [data-session=g3]')")
+    check(side + "整理：沒變就不重拿，有人回來就更新", same and js("document.querySelectorAll('.tidy-pop .tidy-row').length") == 11)
+    js("closeTop()"); settle(0.3)
+    # 名單讀不到：說得出來，不當成沒有人
+    js("window.__real = window.api; window.fetch = (f => (u, o) => String(u).startsWith('/api/offline') ? Promise.resolve(new Response('{', {status: 200})) : f(u, o))(window.fetch); awayLists.clear()")
+    js(f"goneMenu(roomOf('{r1}'), 60, 200)"); settle(0.5)
+    check(side + "名單讀不到會寫出來", "下線的人讀不到" in (js("[...document.querySelectorAll('.pop')].pop().textContent") or ""))
+    js("closeTop()")
+
+
+section("下線名單（電腦）", 14)(lambda: check_away(False))
+section("下線名單（手機）", 14)(lambda: check_away(True))
 
 
 @section("長對話與附件", 6)
@@ -7318,6 +7402,8 @@ def _():
         check("手機：暫停切換 " + str(pause), bool(call("GET", f"/api/rooms/{r1}").get("paused")) == pause)
         tap('.win [data-act="manage"]')
     for off in (True, False):
+        if not off:
+            tap(".mobilePanel .awayMore")                 # 下線之後收在「另 N 人下線」裡
         tap('.mobilePanel [data-member="hid-x"] button:last-child')
         sync()
         member = next(m for m in call("GET", f"/api/rooms/{r1}")["members"] if m["session"] == "hid-x")

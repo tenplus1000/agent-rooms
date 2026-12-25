@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from rooms import i18n, judge, perms, wakecheck
+from rooms import i18n, judge, perms, roster, wakecheck
 from rooms.i18n import tr
 from rooms.identity import USER, USER_NAME, local_time, owner_label, relay_marks, squash
 
@@ -4708,6 +4708,16 @@ class Core(wakecheck.WakeCheck):
         cards = self._plan()["cards"].values()
         return sum(1 for c in cards if c.get("status") != "done" and (not actor or self._plan_visible(actor, c)))
 
+    @staticmethod
+    def _hint_view(agent):
+        """判官的收起建議，不含它當時看到的內容（state）：那是標註用的，沒有畫面或指令在讀，卻佔總覽的一半。"""
+        hint = agent.get("shelve_hint")
+        return {k: v for k, v in hint.items() if k != "state"} if hint else hint
+
+    def offline(self, actor=None, room=None, sids=None):
+        """下線的人的名單：網頁的總覽（slim）只送人數，點開名單、搜尋、@ 人時才來要。跟總覽一樣，只有名冊，沒有對話內容。"""
+        return roster.pick(self.overview(actor), room, sids)
+
     def overview(self, actor=None):
         with self.cond:
             agents = []
@@ -4728,7 +4738,7 @@ class Core(wakecheck.WakeCheck):
                                "off": a.get("off"), "headless": bool(a.get("headless")),
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
-                               "shelve_hint": a.get("shelve_hint"), "window": self._has_window(a), "now": self._now_view(sid, a),
+                               "shelve_hint": self._hint_view(a), "window": self._has_window(a), "now": self._now_view(sid, a),
                                "dm_reach": reach, "dm_blocked": self._dm_blocked(reach) if mine else "",
                                "dm": self._dm_view(dms[sid]) if sid in dms and actor in (None, "", USER, sid) else None})
             rooms = []

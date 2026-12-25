@@ -464,6 +464,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .floor-list small, .floor-list span, .floor-list em { font-size: 13px; flex: none; color: var(--dim); }
 .floor-list span { margin-left: auto; }
 .floor-list em { font-size: 20px; font-style: normal; }
+.awayMore { width: 100%; min-height: 44px; margin-top: 8px; color: var(--dim); }
 .pile { cursor: pointer; }
 /* 角落的灰球和文字之間有成員，不能讓整個外框攔截點按。 */
 #world .pile:not(.corner), #deskFloat .pile:not(.corner), .pile.corner .pile-n { pointer-events: bounding-box; }
@@ -1295,7 +1296,7 @@ function tapMap({ target: n, x, y }) {
   const floor = n.closest("[data-floor]");
   if (floor) return floorAction(r, floor.dataset.floor);
   if (m) return n.closest(".abadge-dot") ? accPanel(m) : dotMenu(m, r, x, y);
-  if (n.closest(".pile")) return goneMenu(r.members.filter(m => m.off && m.session !== r.owner), r, x, y);
+  if (n.closest(".pile")) return goneMenu(r, x, y);
   const tool = (S.ov.tools || []).find(t => t.id === n.dataset.roomTool);
   if (tool) return roomToolMenu(tool, r, x, y);
   if (n.closest(".room-note")) return openWin(r.room_id);
@@ -1436,7 +1437,7 @@ async function probeLink() {
   link.probing = true;
   clearTimeout(link.probe);
   try {
-    const resp = await fetch("/api/overview", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
+    const resp = await fetch("/api/overview?slim=1", { headers: bearerHeaders(), cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
     if (gatewayDown(resp)) link.gateway = true; else setLink(true);
   } catch { link.gateway = false; }
   link.probing = false;
@@ -1455,7 +1456,7 @@ async function api(method, path, params = {}, opts = {}) {
   const headers = { "Content-Type": "application/json", "X-Rooms-Sent-From": sentFrom(), ...bearerHeaders(key) };
   let url = path, body;
   const me = S.ov ? S.ov.user.id : null;
-  const p = me ? Object.assign({ as: me }, params) : params;
+  const p = { ...(me ? { as: me } : {}), ...params, ...(path === "/api/overview" ? { slim: 1 } : {}) };   // 總覽要精簡版：下線的只有人數
   if (method === "GET") url += "?" + new URLSearchParams(p).toString();
   else body = JSON.stringify(p);
   const overview = method === "GET" && path === "/api/overview";
@@ -1544,7 +1545,79 @@ function agentBy(sid) {
     indexedAgents = agents();
     sessionIndex = new Map(indexedAgents.map(a => [a.session, a]));
   }
-  return sessionIndex.get(sid);
+  return sessionIndex.get(sid) || awayIndex.get(sid)?.a;
+}
+// ── 下線的人 ──
+// 總覽只帶人數和指紋（S.ov.away、每間房的 away：n、rev），要看名單的地方才去拿，指紋沒變就用手上那份。
+// 下線的負責人、全域角色、私訊過的照樣在 agents() 和 members 裡，所以數人頭要兩邊加起來。
+const awayIndex = new Map();                // session -> { rev, a }；a 是 null：核心說沒有這個人
+const awayLists = new Map();                // 房號（空字串是全部）-> { rev, wait, list }
+const awayOf = room => (room ? S.ov?.rooms.find(r => r.room_id === room) : S.ov)?.away;
+const awayFresh = (room = "") => !awayOf(room)?.n || (awayLists.get(room)?.rev === awayOf(room).rev && !!awayLists.get(room).list);
+// 手上有的那份，不去拿（可能是舊的，或還沒拿過）。已經回來的人在 agents() 裡，不重複列
+function awayNow(room = "") {
+  if (!awayOf(room)?.n) return [];
+  agentBy("");                              // 先把 sessionIndex 換成這一份總覽的
+  return (awayLists.get(room)?.list || []).filter(a => !sessionIndex.has(a.session));
+}
+async function loadAway(room = "") {
+  if (awayFresh(room)) return awayNow(room);
+  const { rev } = awayOf(room), old = awayLists.get(room);
+  let got = old;
+  if (old?.rev !== rev) {
+    got = { rev, list: old?.list };
+    got.wait = api("GET", "/api/offline", room ? { room } : {}).then(list => {
+      got.list = list;
+      for (const a of list) awayIndex.set(a.session, { rev: S.ov.away?.rev, a });
+    }, e => { if (awayLists.get(room) === got) old ? awayLists.set(room, old) : awayLists.delete(room); throw e; });
+    awayLists.set(room, got);
+  }
+  await got.wait;
+  return awayNow(room);
+}
+// 挑人的選單用：在線的加下線的。下線的讀不到就先給在線的
+async function everyone() {
+  try { return [...agents(), ...await loadAway()]; }
+  catch (e) { toast("下線的人讀不到：" + e.message); return agents(); }
+}
+// 只認得代號、不在總覽裡的（對話裡下線的發言人、建議掛著的對話）：只問這幾個
+async function findAgents(sids) {
+  const rev = S.ov.away?.rev;
+  if (!S.ov.away?.n) return;
+  agentBy("");                              // 先把 sessionIndex 換成這一份總覽的
+  const ask = [...new Set(sids)].filter(sid => sid && sid !== S.ov.user.id && awayIndex.get(sid)?.rev !== rev && !sessionIndex.has(sid));
+  for (let i = 0; i < ask.length; i += 100) {
+    const some = ask.slice(i, i + 100);
+    const got = new Map((await api("GET", "/api/offline", { sids: some.join(",") })).map(a => [a.session, a]));
+    for (const sid of some) awayIndex.set(sid, { rev, a: got.get(sid) || null });
+  }
+}
+let wanted = [], wantTimer = null;          // 等著認人的名字：同一批訊息一起問，問失敗留到下次更新再問
+function whenFound(sid, done) {
+  wanted.push([sid, done]);
+  wantTimer ||= setTimeout(findWanted);
+}
+async function findWanted() {
+  wantTimer = null;
+  const list = wanted; wanted = [];
+  if (!list.length) return;
+  try { await findAgents(list.map(([sid]) => sid)); }
+  catch { wanted = [...list, ...wanted]; return; }
+  for (const [sid, done] of list) if (agentBy(sid)) done();
+}
+const headcount = r => r.members.length + (r.away?.n || 0);
+const goneCount = r => r.members.filter(m => m.off && m.session !== r.owner).length + (r.away?.n || 0);
+const goneList = (r, more) => [...r.members.filter(m => m.off && m.session !== r.owner), ...more];
+// 名單最後那顆「另 N 人下線」：點了才去拿，拿到交給 show
+function awayBtn(r, show) {
+  if (!r.away?.n) return null;
+  const b = el("button", { class: "awayMore", "data-away": r.room_id, text: `另 ${r.away.n} 人下線` });
+  b.addEventListener("click", async () => {
+    b.disabled = true; b.textContent = "讀取中…";
+    try { show(await loadAway(r.room_id)); b.remove(); }
+    catch (e) { toast(e.message); b.disabled = false; b.textContent = `另 ${r.away.n} 人下線`; }
+  });
+  return b;
 }
 const nameOf = sid => sid === S.ov.user.id ? S.ov.user.name : (agentBy(sid) || {}).name || sid.slice(0, 8);
 const rooms = () => S.ov ? S.ov.rooms.filter(r => !r.desk && !r.hidden) : [];
@@ -1567,8 +1640,8 @@ const ROLE_KINDS = ["maintainer", "resident"];
 const ROLE_KIND = { maintainer: "維修", resident: "常駐" };
 const ROLE_INFO = { maintainer: "專門改房間工具本身", resident: "掌握全局、派房，不改程式" };
 const roleTitle = kind => (S.ov && S.ov.role_titles && S.ov.role_titles[kind]) || ROLE_KIND[kind];
-function rolePool() {
-  return agents().filter(a => !(S.ov.globals || {})[a.session] && !a.shelved)
+function rolePool(list = agents()) {
+  return list.filter(a => !(S.ov.globals || {})[a.session] && !a.shelved)
     .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || (b.seen || 0) - (a.seen || 0));
 }
 // 不會打指令的人也看得懂：清單是哪裡來的、沒有想要的對話時怎麼讓它出現
@@ -1582,7 +1655,7 @@ function assignDialog(kind, pool) {
             items: pool.map(a => ({ value: a.session, text: `${a.name}・${who(a)}${a.online ? "・在線" : ""}${a.room_id ? "・在 " + a.room_id : ""}` })) } };
 }
 async function assignRole(kind) {
-  const title = roleTitle(kind), pool = rolePool();
+  const title = roleTitle(kind), pool = rolePool(await everyone());
   const got = await dialog(assignDialog(kind, pool));
   if (!pool.length) return;
   if (!got || !got.pick) return;
@@ -1836,7 +1909,7 @@ async function mobileMove(m) {
   if (res?.pick) act(api("POST", "/api/move", { session: m.session, room_id: res.pick === "leave" ? "" : res.pick }), "已移動 " + m.name);
 }
 async function mobileOwner(r) {
-  const items = [S.ov.user, ...agents().filter(a => !a.shelved).map(a => ({ id: a.session, name: a.name, room: a.room_id }))]
+  const items = [S.ov.user, ...(await everyone()).filter(a => !a.shelved).map(a => ({ id: a.session, name: a.name, room: a.room_id }))]
     .filter(a => a.id !== r.owner).sort((a, b) => (b.room === r.room_id) - (a.room === r.room_id))
     .map(a => ({ value: a.id, text: a.name + (a.room ? "・" + a.room : "") }));
   const res = await dialog({ title: r.name + "・換" + OWNER(), ok: "更換", pick: {
@@ -1878,6 +1951,8 @@ function mobileManage(id) {
   const list = el("div", { class: "manageMembers" });
   for (const m of r.members) list.append(mobileMember(m, id, closeTop));
   box.append(list);
+  const more = awayBtn(r, away => { for (const m of away) list.append(mobileMember(m, id, closeTop)); });
+  if (more) box.append(more);
 }
 
 function render() {
@@ -1955,18 +2030,21 @@ function floorList(r) {
   const panel = mobilePanel("全員名單"), field = el("input", { type: "search", placeholder: "搜尋成員姓名" });
   const list = el("div", { class: "floor-list" });
   const levels = new Map(floorMembers(r).map((m, i) => [m.session, Math.floor(i / floorSize) + 1]));
+  let away = null;                          // 下線的人：按了「另 N 人下線」或開始搜尋才拿
+  const more = awayBtn(r, got => { away = got; fill(); });
   const fill = () => {
     list.replaceChildren();
     const query = field.value.trim().toLowerCase();
-    for (const m of r.members) {
+    if (query && more?.isConnected && !more.disabled) more.click();
+    for (const m of [...r.members, ...away || []]) {
       if (!m.name.toLowerCase().includes(query)) continue;
       const [state, color] = stateOf(m);
       const label = m.session === r.owner ? "★ " + OWNER() : m.off || memberLayout() === "compact" ? "" : `第 ${levels.get(m.session)} 層`;
       const [light, mid, dark] = ORB[m.platform ? "cloud" : m.kind] || ORB.other;
       const pick = () => {
         closeTop();
-        const room = roomOf(r.room_id), member = room?.members.find(a => a.session === m.session);
-        if (!member) return toast("找不到這個成員");
+        const room = roomOf(r.room_id), member = room?.members.find(a => a.session === m.session) || (agentBy(m.session)?.off && agentBy(m.session));
+        if (!room || !member) return toast("找不到這個成員");
         const i = floorMembers(room).indexOf(member);
         if (i >= 0 && memberLayout() === "spread") { rememberFloor(room, Math.floor(i / floorSize)); render(); }
         dotMenu(member, room, innerWidth / 2 - 125, innerHeight / 2 - 120);
@@ -1975,10 +2053,11 @@ function floorList(r) {
         el("i", { style: `background:radial-gradient(circle at 30% 25%,${light},${mid} 48%,${dark})` }),
         el("b", { text: m.name }), el("small", { text: label }), el("span", { text: state, style: "color:" + color }), el("em", { text: "›" })));
     }
-    if (!list.childElementCount) list.append(el("p", { text: "找不到這個成員" }));
+    if (!list.childElementCount) list.append(el("p", { text: more?.isConnected && more.disabled ? "讀取中…" : "找不到這個成員" }));
   };
   field.oninput = fill;
-  panel.append(el("p", { text: `${r.name} · ${r.members.length} 人` }), field, list);
+  panel.append(el("p", { text: `${r.name} · ${headcount(r)} 人` }), field, list);
+  if (more) panel.append(more);
   fill();
 }
 // 限制實際字寬，避免長名字、全形字及英文寬字壓線。完整名字保留在提示、選單和名單。
@@ -2033,22 +2112,25 @@ function drawRoom(svg, overlay, r, [px, py], look) {
   g.append(top, edges);
   // 成員的點
   drawMembers(g, r);
-  const gone = r.members.filter(m => m.session !== r.owner && m.off);
+  const gone = goneCount(r);
   // 分層前的地板右角。分散的第二席會壓住這裡，只在這層有第二席時，把球放到更右邊的尖角，文字排到名字下方。
-  if (gone.length) {
+  if (gone) {
     const shift = memberLayout() === "spread" && g.querySelectorAll(".dot").length >= 2;
     const [px0, py0] = shift ? [238, 174] : iso(W * 0.86, D * 0.12, 0);
     const pile = el("g", { class: shift ? "pile corner" : "pile" });
-    pile.append(el("title", { text: "下線：" + gone.map(m => m.name).join("、") }));
+    const names = el("title"), listed = () => { names.textContent = "下線：" + goneList(r, awayNow(r.room_id)).map(m => m.name).join("、"); };
+    if (awayFresh(r.room_id)) listed();
+    else pile.addEventListener("pointerenter", () => loadAway(r.room_id).then(listed).catch(() => {}), { once: true });   // 滑鼠移上去才拿名字
+    pile.append(names);
     pile.append(el("ellipse", { cx: px0, cy: py0 + 4, rx: shift ? 8 : 13, ry: shift ? 2 : 3, fill: "url(#shade)" }));
     const balls = shift ? [[-3, 2], [4, 1], [-1, -3]] : [[-7, 2], [7, 2], [0, -3]];
-    balls.slice(0, Math.min(3, gone.length)).forEach(([dx, dy]) =>
+    balls.slice(0, Math.min(3, gone)).forEach(([dx, dy]) =>
       pile.append(el("circle", { cx: px0 + dx, cy: py0 + dy, r: 5, fill: "url(#orb-other)", opacity: .38 })));
-    const text = `下線 ${gone.length}`, width = 32;
+    const text = `下線 ${gone}`, width = 32;
     if (shift) pile.append(el("path", { d: "M205 198 L229.5 189.6 L234 182", fill: "none", stroke: "var(--dim)", "stroke-width": .8 }));
     pile.append(el("text", { x: shift ? 186 : px0 - 21, y: shift ? 202 : py0 + 17, "text-anchor": "middle", class: "room-sub pile-n", text,
       textLength: mapMeasure.measureText(text).width > width ? width : null, lengthAdjust: "spacingAndGlyphs" }));
-    pile.addEventListener("pointerdown", e => { e.stopPropagation(); goneMenu(gone, r, e.clientX, e.clientY); });
+    pile.addEventListener("pointerdown", e => { e.stopPropagation(); goneMenu(r, e.clientX, e.clientY); });
     g.append(pile);
   }
   const owner = r.members.find(m => m.session === r.owner);
@@ -2392,7 +2474,7 @@ function drawOutside() {
       else drawBubble(document.body, desk, b.left + 60, Math.max(underTop(), below) + 62, true); });   // 泡泡的數字徽章往上凸，跟按鈕再隔開一點
   }
   const loose = agents().filter(a => !a.room_id && !(S.ov.globals || {})[a.session] && !a.off && !a.shelved);
-  const offN = offline().length;
+  const offN = offlineCount();
   if (offN) {
     const tidy = el("span", { class: "tchip", "data-tidy": "1", title: "下線的人：叫回來、拖進房間、收起來", text: `下線 ${offN}` });
     tidy.addEventListener("click", e => { e.stopPropagation(); tidyPanel(); });
@@ -2985,7 +3067,8 @@ function deferredGroup() {
 }
 
 // ── 整理下線的人 ─────────────────────────────────
-const offline = () => agents().filter(a => a.off && !(S.ov.globals || {})[a.session] && !a.shelved);
+const isOffline = a => a.off && !(S.ov.globals || {})[a.session] && !a.shelved;
+const offlineCount = () => agents().filter(isOffline).length + (S.ov.away ? S.ov.away.n - S.ov.away.shelved : 0);
 function tidyPanel() {
   if (S.tidyClose) return S.tidyClose();
   const pop = el("div", { id: "tidyPanel", class: "pop tidy-pop" });
@@ -3033,17 +3116,23 @@ function tidyPanel() {
     return [a.name, a.role, a.session, a.room_id, room && room.name].some(v => v && String(v).toLowerCase().includes(q));
   };
   let previous, cache = new Map();
+  // 總覽更新時名單的指紋變了才重拿；還沒拿到之前先畫手上有的
+  function load() {
+    fill();
+    if (!awayFresh()) loadAway().then(fill, e => toast("下線的人讀不到：" + e.message));
+  }
   function fill() {
-    const every = offline(), all = every.filter(match), hinted = all.filter(a => (a.shelve_hint || {}).suggest);
+    const people = [...agents(), ...awayNow()], loading = !awayFresh() && !awayLists.get("")?.list;
+    const every = people.filter(isOffline), all = every.filter(match), hinted = all.filter(a => (a.shelve_hint || {}).suggest);
     const off = all.filter(a => !a.shelve_hint?.suggest), loose = off.filter(a => !a.room_id), inRoom = off.filter(a => a.room_id);
     const judged = all.filter(a => a.shelve_hint && !a.shelve_hint.error).length;
-    const shelved = agents().filter(a => a.shelved).filter(match);
+    const shelved = people.filter(a => a.shelved).filter(match);
     const filtering = F.q.trim() || F.kind !== "all" || F.where !== "all" || F.age !== "all";
     // 只比較列表會用到的欄位。保留未變的列、按鈕狀態和相對時間。
     const signature = a => [a.session, a.name, a.kind, a.platform, a.account, a.role, a.room_id, a.seen, ago(a.seen),
       a.shelve_hint?.suggest, a.shelve_hint?.done, a.shelve_hint?.pending, a.shelve_hint?.why, a.shelve_hint?.suggest && roomName(a.room_id)];
     const keys = new Map([...all, ...shelved].map(a => [a.session, JSON.stringify(signature(a))]));
-    const current = JSON.stringify([F, S.tidyShelf, S.local?.open, every.length, judged, all.length, ...keys.values(),
+    const current = JSON.stringify([F, S.tidyShelf, S.local?.open, loading && offlineCount(), every.length, judged, all.length, ...keys.values(),
       S.ov.rooms.map(r => [r.room_id, r.name, r.desk, r.members.every(m => m.off)])]);
     if (current === previous) return;
     const old = pop.querySelector(".tidy-list"), keep = [old ? old.scrollTop : 0, pop.scrollTop];
@@ -3066,13 +3155,14 @@ function tidyPanel() {
       group.style.containIntrinsicHeight = "auto " + (group.childElementCount + 1) * height + "px";
       group.append(item.node);
     };
-    title.textContent = `下線的人（${every.length}）`;
+    title.textContent = `下線的人（${loading ? offlineCount() : every.length}）`;
     count.textContent = filtering ? `符合 ${all.length}／${every.length}${shelved.length ? `，收起來的符合 ${shelved.length}` : ""}` : "";
     const list = el("div", { class: "tidy-list" });
     // 判官建議收起的：做完了、沒有要叫回來接著做的（在房裡的先移出再收）
     const shelveOne = a => (a.room_id ? api("POST", "/api/move", { session: a.session, room_id: "" }) : Promise.resolve())
       .then(() => api("POST", "/api/shelve", { session: a.session, shelved: 1 }));
-    list.append(el("div", { class: "tidy-h tidy-judge" },
+    if (loading) list.append(el("div", { class: "sub", text: "讀取中…" }));
+    else list.append(el("div", { class: "tidy-h tidy-judge" },
       document.createTextNode(`判官建議收起（${hinted.length}）`),
       el("small", { text: judged < all.length ? `・判過 ${judged}／${all.length}，其餘幾分鐘內判完` : "" }),
       hinted.length ? btn("全部收起", () => call(Promise.all(hinted.map(shelveOne)), `收起 ${hinted.length} 個`)) : null));
@@ -3124,14 +3214,14 @@ function tidyPanel() {
     previous = current; cache = next;
     list.scrollTop = keep[0]; pop.scrollTop = keep[1];
   }
-  fill();
+  load();
   const anchor = document.querySelector("[data-tidy]");
   const b = anchor ? anchor.getBoundingClientRect() : { left: 20, bottom: 44 };
   pop.style.left = Math.max(8, Math.min(b.left, innerWidth - 380)) + "px"; pop.style.top = (b.bottom + 8) + "px";
   document.body.append(layer, pop);
   const id = pushLayer(() => { pop.remove(); layer.remove(); S.tidyClose = null; S.tidyFill = null; });
   S.tidyClose = () => closeLayer(id);
-  S.tidyFill = fill;
+  S.tidyFill = load;
 }
 
 // ── 泡泡與對話視窗 ───────────────────────────────
@@ -3897,8 +3987,14 @@ function quoteEl(q) {
 // 標題列的名字（發言人、叫醒名單）可點；使用者自己、已經不在的成員維持純文字
 // 按住超過半秒才放開不算點：長按是選字或捲動時停住，不靠各家瀏覽器自己擋掉後面那個 click
 const NAME_TAP_MS = 500;
-function nameEl(tag, sid, text) {
-  if (sid === S.ov.user.id || !agentBy(sid)) return el(tag, { text });
+function nameEl(tag, sid, given) {
+  const text = given ?? nameOf(sid);
+  if (sid === S.ov.user.id) return el(tag, { text });
+  if (!agentBy(sid)) {                           // 可能是下線的人，總覽沒帶：先照寫，認得出來再換成點得開的
+    const plain = el(tag, { text });
+    if (S.ov.away?.n) whenFound(sid, () => plain.replaceWith(nameEl(tag, sid, given)));
+    return plain;
+  }
   let down = Infinity;                           // 沒有按下就來的 click（鍵盤、輔助工具）照開
   return el(tag, { class: "mname", role: "button", "data-who": sid, text, on: { pointerdown: ev => { down = ev.timeStamp; },
     click: ev => { const held = ev.timeStamp - down; down = Infinity; if (!(held > NAME_TAP_MS)) tapName(sid, ev); } } });
@@ -4079,7 +4175,7 @@ function msgEl(e) {
       el("div", { class: "meta" }, nameEl("b", e.from, e.from_name), document.createTextNode(`　${at}　#${e.seq}`),
         e.sent_from ? el("span", { class: "sentFrom", text: `　${SENT_FROM[e.sent_from] || "電腦"}` }) : null,
         woke.length ? el("span", { class: "wake" }, document.createTextNode("　叫醒 "),
-          ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid, nameOf(sid))])) : null,
+          ...woke.flatMap((sid, i) => [i ? document.createTextNode("、") : null, nameEl("span", sid)])) : null,
         e.text ? copyBtn(e.text) : null,
         el("button", { class: "deskonly replyBtn", type: "button", text: "回覆", on: { click: () => startReply(msg) } })),
       ...(mine ? [el("div", { class: "box" }, ...content, bubbleTail())] : content));
@@ -4490,7 +4586,7 @@ function hiddenPanel() {
       const row = el("div", { class: "hid-row" + (S.hidOpen === r.room_id ? " open" : ""), "data-hidden-room": r.room_id },
         roomThumb(r),
         el("span", { class: "who" }, el("b", { text: `${r.name}（${r.room_id}）` }),
-          el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${r.members.length}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
+          el("small", { text: `${OWNER()} ${r.owner_name}・成員 ${headcount(r)}（線上 ${online}）・工具把關 ${GATE[r.gate || "off"]}` })),
         n ? el("span", { class: "new", text: `新 ${n}` }) : null);
       row.addEventListener("click", () => { S.hidOpen = S.hidOpen === r.room_id ? null : r.room_id; fill(); });
       box.append(row);
@@ -4524,14 +4620,14 @@ async function renameRoom(r) {
   if (name && name.trim()) act(api("POST", `/api/rooms/${r.room_id}/name`, { name: name.trim() }), "改好了");
 }
 async function deleteRoom(r) {
-  if (r.members.length && r.members.every(m => m.off)) return offerCleanup(r);
-  if (r.members.length) { toast(`${r.name} 裡還有 ${r.members.length} 個人，先把點拖出去再刪`); return; }
+  if (headcount(r) && r.members.every(m => m.off)) return offerCleanup(r);
+  if (headcount(r)) { toast(`${r.name} 裡還有 ${headcount(r)} 個人，先把點拖出去再刪`); return; }
   const yes = await dialog({ title: `刪掉 ${r.name}？`, text: "房間會消失，紀錄封存在 data/rooms/deleted/。", ok: "刪除", danger: true });
   if (yes) { S.sel = null; act(api("POST", `/api/rooms/${r.room_id}/delete`), "刪掉了"); }
 }
 async function newRoom() {
   const res = await dialog({ title: "開房間", input: "房名", ok: "開房", topForm: true, pick: { label: () => OWNER() + "（不選就是你自己）",
-    items: agents().filter(a => !(S.ov.globals || {})[a.session]).filter(a => a.online || a.room_id || a.seen > Date.now() / 1000 - 86400)
+    items: (await everyone()).filter(a => !(S.ov.globals || {})[a.session]).filter(a => a.online || a.room_id || a.seen > Date.now() / 1000 - 86400)
       .map(a => ({ value: a.session, text: `${a.name}${a.room_id ? "（在 " + a.room_id + "）" : ""}` })) } });
   if (!res || !res.value || !res.value.trim()) return;
   const room = await api("POST", "/api/rooms", { name: res.value.trim(), owner: res.pick || null }).catch(e => (toast(e.message), null));
@@ -4549,7 +4645,7 @@ async function newRoom() {
 // 整間房都沒人顧了：房裡的人全部下線，而且負責人（不是使用者的話）也下線或不在了。
 // 負責人暫時去別間房時不在 members 裡，但那間照樣是他的（例如去別間房送東西），不算沒人顧
 function roomAbandoned(r) {
-  if (!r || r.desk || !r.members.length || !r.members.every(m => m.off)) return false;
+  if (!r || r.desk || !headcount(r) || !r.members.every(m => m.off)) return false;
   const host = r.owner && r.owner !== S.ov.user.id ? agentBy(r.owner) : null;
   return !(host && !host.off);
 }
@@ -4560,21 +4656,27 @@ async function offerCleanup(only, manual = false) {
   if (mobileLayout() && !only && !manual) return;
   if (S.asking || (!only && (document.querySelector(".dialog") || S.dragging))) return;
   const asked = store.get("cleanupAsked", {});
-  const keyOf = r => r.members.map(m => m.session).sort().join(",");
-  const list = (only ? [only] : S.ov.rooms).filter(r => roomAbandoned(r) && (only || manual || asked[r.room_id] !== keyOf(r)));
+  const empty = (only ? [only] : S.ov.rooms).filter(roomAbandoned), people = {};
+  if (!empty.length) return;
+  try { for (const r of empty) people[r.room_id] = [...r.members, ...await loadAway(r.room_id)]; }
+  catch (e) { if (only || manual) toast(e.message); return; }
+  // 等名單的時候可能開了別的框、開始拖曳或導覽
+  if (S.asking || (!only && (S.tourHold || document.querySelector(".dialog") || S.dragging))) return;
+  const keyOf = r => people[r.room_id].map(m => m.session).sort().join(",");
+  const list = empty.filter(r => only || manual || asked[r.room_id] !== keyOf(r));
   if (!list.length) return;
   S.asking = true;
   const one = list.length === 1 && list[0];
   const yes = await dialog({ title: one ? `${one.name} 裡的人都下線了` : `${list.length} 間房裡的人都下線了`,
     ok: one ? "移出並刪房" : "全部移出並刪房", cancel: "留著", danger: true, pre: !one,
-    text: one ? `要把 ${one.members.map(m => m.name).join("、")} 移出房間，再刪掉 ${one.name}（${one.room_id}）嗎？紀錄封存在 data/rooms/deleted/。`
-      : list.map(r => `${r.name}（${r.room_id}）：${r.members.map(m => m.name).join("、")}`).join("\n")
+    text: one ? `要把 ${people[one.room_id].map(m => m.name).join("、")} 移出房間，再刪掉 ${one.name}（${one.room_id}）嗎？紀錄封存在 data/rooms/deleted/。`
+      : list.map(r => `${r.name}（${r.room_id}）：${people[r.room_id].map(m => m.name).join("、")}`).join("\n")
         + "\n\n要把這些人移出房間、刪掉這幾間嗎？紀錄封存在 data/rooms/deleted/。" });
   S.asking = false;
   if (yes) {
     for (const r of list) { if (S.sel === r.room_id) S.sel = null; S.multi.delete(r.room_id); }
     await act(Promise.all(list.map(r => api("POST", `/api/rooms/${r.room_id}/delete`, { evict: 1 }))),
-      one ? `${one.name} 移出 ${one.members.length} 人、刪掉了` : `刪掉 ${list.length} 間房`);
+      one ? `${one.name} 移出 ${people[one.room_id].length} 人、刪掉了` : `刪掉 ${list.length} 間房`);
   } else { for (const r of list) asked[r.room_id] = keyOf(r); store.set("cleanupAsked", asked); }
 }
 async function act(promise, ok) { try { await promise; toast(ok); } catch (e) { toast(e.message); } refresh(); }
@@ -4678,7 +4780,7 @@ async function joinRooms(ids) {
 }
 async function deleteRooms(ids) {
   const list = [...ids].map(id => S.ov.rooms.find(r => r.room_id === id)).filter(Boolean);
-  const empty = list.filter(r => !r.members.length), busy = list.filter(r => r.members.length);
+  const empty = list.filter(r => !headcount(r)), busy = list.filter(headcount);
   if (!empty.length) return toast(`選的房裡都還有人（${busy.map(r => r.room_id).join("、")}），先把點拖出去再刪`);
   const yes = await dialog({ title: `刪掉 ${empty.length} 間房？`, danger: true, ok: "刪除",
     text: `${empty.map(r => `${r.name}（${r.room_id}）`).join("、")}\n房間會消失，紀錄封存在 data/rooms/deleted/。` +
@@ -4806,18 +4908,23 @@ function startDotDrag(e, m, room, opts = {}) {
   addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", cancel);
   return cancel;
 }
-function goneMenu(gone, room, x, y) {
+function goneMenu(room, x, y) {
   const list = el("div", { style: "max-height:240px;overflow:auto;margin-top:6px" });
-  for (const m of gone) {
+  const fill = more => { list.replaceChildren(); for (const m of goneList(room, more)) {
     list.append(el("div", { style: "display:flex;align-items:center;gap:6px;padding:3px 0" },
       el("span", { text: m.name, style: "flex:1" }),
       chatBtn(m, closeTop),
       canOpen(agentBy(m.session) || m) ? openBtn(m, closeTop) : null,
       el("button", { text: "叫回來", on: { click: () => { closeTop(); act(api("POST", "/api/off", { session: m.session, on: 0 }), `${m.name} 回到線上`); } } }),
       el("button", { text: "移出", on: { click: () => { closeTop(); act(api("POST", "/api/move", { session: m.session, room_id: "" }), `${m.name} 移出 ${room.name}`); } } })));
+  } };
+  if (awayFresh(room.room_id)) fill(awayNow(room.room_id));
+  else {
+    list.textContent = "讀取中…";
+    loadAway(room.room_id).then(fill, e => { list.textContent = "下線的人讀不到：" + e.message; });
   }
   const pop = el("div", { class: "pop", style: `left:${Math.min(x, innerWidth - 280)}px;top:${Math.min(y, innerHeight - 300)}px` },
-    el("div", { class: "name", text: `${room.name} 下線的人（${gone.length}）` }), list);
+    el("div", { class: "name", text: `${room.name} 下線的人（${goneCount(room)}）` }), list);
   const layer = el("div", { style: "position:fixed;inset:0;z-index:39" });
   layer.addEventListener("pointerdown", () => closeTop());
   document.body.append(layer, pop);
@@ -4904,11 +5011,17 @@ async function refreshLocal() {
     if (!S.ov || !(S.local.acc || S.local.jl)) return;
     const sids = agents().filter(a => !a.shelved).map(a => a.session);
     const got = await local("GET", "/local/badges", { sids: sids.join(",") });
+    // 小幫手把不在 sids 裡的都算「掛不到點上」；其中下線的人其實有點（在下線名單裡），認出來算回他身上
+    let lo = S.local.jl ? await local("GET", "/local/loose", { sids: sids.join(",") }) : [];
+    const sidOf = x => x.subject?.session;
+    await findAgents(lo.map(sidOf));
+    lo = lo.filter(x => {
+      const a = agentBy(sidOf(x));
+      if (!a || a.shelved) return true;
+      got[a.session] = (got[a.session] || 0) + 1;
+    });
     if (JSON.stringify(got) !== JSON.stringify(S.badges)) { S.badges = got; render(); }
-    if (S.local.jl) {
-      const lo = await local("GET", "/local/loose", { sids: sids.join(",") });
-      if (JSON.stringify(lo) !== JSON.stringify(S.loose)) { S.loose = lo; drawQuota(); }
-    }
+    if (JSON.stringify(lo) !== JSON.stringify(S.loose)) { S.loose = lo; drawQuota(); }
   } catch (e) { S.local = null; if (Object.keys(S.badges).length) { S.badges = {}; render(); } if (S.loose.length) { S.loose = []; drawQuota(); } }
 }
 function accBadge(a) {
@@ -6878,8 +6991,10 @@ async function deliver(here, text, draft = [], attachments = draft.slice()) {
   // @ 不限房：@ 到別房的人，訊息記在對方的房
   const names = priv ? [] : [...text.matchAll(/[@＠]([\w\-.㐀-鿿]+)/g)].map(x => x[1]);   // 全形＠也算（中文輸入法常打出這個）
   const foreign = new Set(), local = [];
+  // 叫的人不在總覽裡：可能是別房下線的，要拿名單才知道該送去哪間。讀不到就不送，免得送錯房
+  const people = names.every(n => agents().some(x => x.name === n)) ? agents() : [...agents(), ...await loadAway()];
   for (const n of names) {
-    const a = agents().find(x => x.name === n);
+    const a = people.find(x => x.name === n);
     if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
   }
   const attach = attachments.length, reply = draft.reply;
@@ -6954,14 +7069,16 @@ function onInput(e) {
   sugHere = here?.room_id;
   const everyone = { name: "全部", hint: "這間房的每個人" };
   const glob = globals().map(g => ({ name: callOf(g), hint: g.kind === "maintainer" ? "維修" : "常駐" }));
-  const inRoom = agents().filter(a => a.room_id && !(S.ov.globals || {})[a.session]);
+  const people = [...agents(), ...awayNow()];
+  if (!awayFresh()) moreSuggest();
+  const inRoom = people.filter(a => a.room_id && !(S.ov.globals || {})[a.session]);
   const compare = new Intl.Collator().compare;
   inRoom.sort((a, b) => (!!a.off - !!b.off) || compare(roomName(a.room_id), roomName(b.room_id)) || compare(a.name, b.name));
   const entry = a => ({ name: a.name, hint: roomName(a.room_id) + (a.off ? "・下線" : ""), dim: !!a.off });
   const mine = here ? inRoom.filter(a => a.room_id === here.room_id) : [];
   mine.sort((a, b) => (!!a.off - !!b.off) || ((b.session === here.owner) - (a.session === here.owner)));
   const rest = here ? inRoom.filter(a => a.room_id !== here.room_id) : inRoom;
-  const loose = agents().filter(a => !a.room_id && !a.shelved && !(S.ov.globals || {})[a.session])
+  const loose = people.filter(a => !a.room_id && !a.shelved && !(S.ov.globals || {})[a.session])
     .map(a => ({ name: a.name, hint: "沒進房・拖進房間才收得到", dim: true }));
   const user = { name: S.ov.user.id, hint: S.ov.user.name };
   const list = here ? [everyone, ...mine.map(entry), ...glob, { sep: "其他房間" }, ...rest.map(entry), ...loose, user]
@@ -6971,6 +7088,19 @@ function onInput(e) {
   suggOn = sugg.findIndex(x => !x.sep);
   if (suggOn < 0) return hideSuggest();
   showSuggest();
+}
+// 下線的人拿到了再補進名單；字改了、名單被關掉就不動，選到哪一個照舊
+function moreSuggest() {
+  const box = sugIn, text = box.value, pos = box.selectionStart;
+  loadAway().then(() => {
+    if (sugIn !== box || box.value !== text || box.selectionStart !== pos || (shown && !sugg.length) || !awayFresh()) return;
+    const on = sugg[suggOn]?.name;
+    onInput({ target: box });
+    const at = sugg.findIndex(x => !x.sep && x.name === on);
+    if (at >= 0 && at !== suggOn) { suggOn = at; showSuggest(); $("suggest").children[at].scrollIntoView({ block: "nearest" }); }
+  }).catch(() => {});                              // 再打一個字會重試
+  let shown = false;
+  queueMicrotask(() => { shown = !!sugg.length; });
 }
 function showSuggest() {
   toggleLayer("suggest", true, hideSuggest);
@@ -7435,8 +7565,8 @@ const tourDemo = {
   st: null,
   draw() { const h = S.tourHold; S.tourHold = false; try { render(); } finally { S.tourHold = h; } },
   roomId(pick) {
-    const rs = rooms(), talked = r => r.members?.length && r.recent?.length;
-    const r = (pick === "lit" && rs.find(x => x.lit)) || rs.find(x => x.room_id === S.sel) || rs.find(talked) || rs.find(x => x.members?.length) || rs[0];
+    const rs = rooms(), talked = r => headcount(r) && r.recent?.length;
+    const r = (pick === "lit" && rs.find(x => x.lit)) || rs.find(x => x.room_id === S.sel) || rs.find(talked) || rs.find(headcount) || rs[0];
     return r ? r.room_id : null;
   },
   state() { return this.st = this.st || { prev: null, opened: null, winId: null, panel: null, layers: [], typed: null, typedWas: "",
@@ -8312,7 +8442,7 @@ async function refreshOverview() {
     if (JSON.stringify(S.ov.calendar) !== calBefore || unreadBefore !== S.ov.friend_unread || hadFriends !== S.ov.friends) drawQuota();
     // 心跳與判官建議會讓總覽改版，但不影響畫布。線上、下線等狀態仍在比對範圍內。
     const key = S.ov === paintedOverview ? paintedKey : JSON.stringify({
-      ...S.ov, handoff: 0, agents: agents().map(({ seen, shelve_hint, ...a }) => a)
+      ...S.ov, handoff: 0, away: offlineCount(), rooms: S.ov.rooms.map(r => ({ ...r, away: r.away?.n })), agents: agents().map(({ seen, shelve_hint, ...a }) => a)
     });
     if (key !== paintedKey || S.dirty) {
       paintOverview(firstLoad);
@@ -8321,6 +8451,7 @@ async function refreshOverview() {
     recoverView();
     paintedOverview = S.ov;
     if (S.tidyFill) S.tidyFill();
+    findWanted();
     for (const [b, check] of activeWindows) {
       if (b.isConnected) check(); else activeWindows.delete(b);
     }

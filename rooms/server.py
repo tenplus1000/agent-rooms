@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from rooms import i18n, judge, sigauth
+from rooms import i18n, judge, roster, sigauth
 from rooms.i18n import tr
 from rooms.core import USER, USER_NAME, Core, RoomError
 
@@ -582,7 +582,9 @@ def make_handler(core, remote=False):
                     view["friends"] = True
                     if core.identity_for_key(self._bearer_token()) == USER:
                         view["friend_unread"] = core.friends.unread
-                return view
+                return roster.slim(view) if a.get("slim") in ("1", "true") else view      # 網頁要精簡版；沒說的照舊給完整的
+            if method == "GET" and path == "/api/offline":
+                return core.offline(actor, a.get("room") or None, a["sids"].split(",") if "sids" in a else None)
             if method == "POST" and path == "/api/register":
                 return core.register(a["session"], a.get("kind", ""), a.get("name", ""), a.get("spawned_by"),
                                      a.get("platform", ""), a.get("auto_name") in (True, "1", "true", 1))
