@@ -203,13 +203,19 @@ class WakeCheck:
 
     def wake_tick(self):
         """核心自己的計時。有轉送程式就等它帶資料來，等太久才自己看。"""
-        return self.wake_check(None, grace=0 if self._dm_relays is None else FACTS_GRACE)
+        grace = 0 if self._dm_relays is None else FACTS_GRACE
+        with self.cond:
+            now = self.wake_clock()
+            if not any((late := self._wake_overdue(sid, now)) is not None and late >= grace for sid in self._residents()):
+                return []
+        from rooms import quota
+        return self.wake_check(None, grace=grace, quota=quota.wake_lines())      # 查額度可能要等幾十秒：不能拿著鎖查
 
     # ── 檢查 ──
 
-    def wake_check(self, facts=None, grace=0):
+    def wake_check(self, facts=None, grace=0, quota=None):
         """到時間的常駐各檢查一次。facts：{session: {running, last, quota, objective}}，見 dispatch.wake_facts；
-        None 是沒有轉送程式的資料。回每個常駐這次的結果，同一份也記進 wake_checks.jsonl。"""
+        None 是沒有轉送程式的資料。quota：額度表的每一行（quota.wake_lines），只附在摘要裡，不影響叫不叫。回每個常駐這次的結果，同一份也記進 wake_checks.jsonl。"""
         done = []
         with self.cond:
             now = self.wake_clock()
@@ -219,7 +225,7 @@ class WakeCheck:
                     continue
                 self._wake_record(sid, now)["checked"] = now
                 row = {"at": local_time(datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat()), "ts": round(now),
-                       "session": sid, "name": self.name_of(sid), **self._wake_one(sid, now, facts)}
+                       "session": sid, "name": self.name_of(sid), **self._wake_one(sid, now, facts, quota)}
                 with (self.data / "wake_checks.jsonl").open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
                 done.append(row)
@@ -227,7 +233,7 @@ class WakeCheck:
                 self._commit()
         return done
 
-    def _wake_one(self, sid, now, facts):
+    def _wake_one(self, sid, now, facts, quota=None):
         agent, conf, rec = self.state["agents"][sid], self._wake_conf(sid), self._wake_record(sid, now)
         desk = next((r for r in self.state["rooms"].values() if r.get("desk") == sid), {})
         why = (tr("它下線了") if agent.get("off") else tr("它開著勿擾") if agent["dnd"]
@@ -249,7 +255,7 @@ class WakeCheck:
             return {"result": "quiet", "why": note or tr("沒有新動靜，也沒有停擺的事")}
         room_id, _ = self._desk_room(USER, sid)
         self._emit(room_id, "notice", "", from_name=tr("房間"), wake=[sid], wake_check=True,
-                   text=self._wake_text(sid, self._wake_news(sid, rec["told"]), stalled, conf))
+                   text=self._wake_text(sid, self._wake_news(sid, rec["told"]), stalled, conf) + self._wake_extra(quota))
         rec["told"] = self._last_seqs()
         rec["pushed"] = {k: p for k, p in rec["pushed"].items() if now - p["at"] < PUSHED_KEEP}
         for s in stalled:
@@ -531,6 +537,13 @@ class WakeCheck:
                 lines.append(tr("還有 {0} 間也有動靜，沒有列出。", len(newest) - ROOMS_SHOWN))
         text = "\n".join(lines)
         return text if len(text) <= TEXT_CLIP else text[:TEXT_CLIP] + tr("…（太長，後面省略）")
+
+    def _wake_extra(self, quota):
+        """每次叫醒都附在最後的資料：額度表、生效中的全域公告。接在截短之後，動靜再多也不會被省略掉。"""
+        from rooms.cli import notice_lines
+        notices = notice_lines({"announcements": self._notices_in_force()})
+        return "\n".join(["", tr("帳號額度："), *("- " + row for row in quota or [tr("這次沒有額度資料")]),
+                          *(notices or [tr("全域公告：現在沒有")])])
 
     @staticmethod
     def _dm_head(e):

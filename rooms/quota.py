@@ -484,6 +484,15 @@ def line(row):
     return tr("{0}（{1}）：{2}、{3}{4}{5}", row['name'], row['kind'], part(tr('5 小時'), u.get('five_hours')), part(tr('7 天'), u.get('week')), flag, note)
 
 
+def wake_lines():
+    """常駐叫醒摘要附的額度表：跟 room quota 同一份，一個帳號一行。吃快取（每行寫著幾點查的），定時檢查才不會把用量網址問到被擋。
+    查不到就把原因寫成一行，不能讓叫醒停下來。"""
+    try:
+        return [line(r) for r in all_usage()] or [tr("這台機器上沒有設定帳號")]
+    except Exception as error:          # noqa: BLE001
+        return [tr("查不到額度：{0}", error)]
+
+
 if __name__ == "__main__":
     for r in all_usage(force=True):
         print(line(r))

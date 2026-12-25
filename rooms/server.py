@@ -537,7 +537,7 @@ def make_handler(core, remote=False):
             if path == "/api/settings/resident-vendor" and method == "POST":
                 return core.set_resident_vendor(actor, str(a.get("session") or ""), a.get("vendor"))
             if path == "/api/wake_check":            # 轉送程式：到時間了嗎（GET），送本機看到的狀態來檢查（POST）
-                return core.wake_check(a.get("facts") or {}) if method == "POST" else core.wake_due()
+                return core.wake_check(a.get("facts") or {}, quota=a.get("quota")) if method == "POST" else core.wake_due()
             if path == "/api/settings/member-layout":
                 if method == "POST":
                     return core.set_member_layout(actor, a.get("layout"))

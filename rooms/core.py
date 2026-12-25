@@ -3794,8 +3794,11 @@ class Core(wakecheck.WakeCheck):
         if not notices or not actor or not (self._admin(actor) or any(
                 r.get("owner") == actor and not r.get("dm") for r in self.state["rooms"].values())):
             return []
+        return self._notices_in_force()
+
+    def _notices_in_force(self):
         now = _notice_now()
-        return [dict(n) for n in notices if n["audience"] == "hosts" and n["start"] <= now < n["until"]]
+        return [dict(n) for n in self.state.get("announcements", ()) if n["audience"] == "hosts" and n["start"] <= now < n["until"]]
 
     def _notice_context(self, actor):
         active = self._active_notices(actor)

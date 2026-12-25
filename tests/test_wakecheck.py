@@ -4,11 +4,12 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
-from rooms import cli, dispatch, doing
+from rooms import cli, dispatch, doing, quota
 from rooms.core import USER, Core, RoomError
 from tests.test_delivery import LiveServer
 
@@ -23,6 +24,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        asked = mock.patch.object(quota, "all_usage", return_value=[])       # 測試不去問真的帳號
+        self.all_usage = asked.start()
+        self.addCleanup(asked.stop)
         c = self.core = Core(tmp.name)
         self.now = time.time()
         c.wake_clock = lambda: self.now
@@ -597,6 +601,87 @@ class Settings(Base):
         self.assertEqual(self.core.wake_settings()["day"], {"checks": 2, "woke": 1})
 
 
+class Extra(Base):
+    """每次叫醒固定附的額度表和全域公告：只附資料，不影響叫不叫。"""
+
+    ROW = {"name": "帳號甲", "kind": "codex", "home": "/x", "warn": 80, "usage": {
+        "checked": 1_700_000_000, "five_hours": {"used": 41, "resets_at": "2030-01-02T03:00:00+00:00"},
+        "week": {"used": 63, "resets_at": "2030-01-05T03:00:00+00:00"}}}
+
+    def notice(self, text, start=-1, until=1):
+        at = lambda hours: datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
+        self.core.state.setdefault("announcements", []).append({
+            "id": text, "text": text, "audience": "hosts", "start": at(start).isoformat(), "until": at(until).isoformat()})
+        return cli.notice_time(at(until).isoformat(), "%m-%d %H:%M")
+
+    def wake(self, rows=None):
+        self.core.post("work", self.room, "@host 交了")
+        self.later(60)
+        self.assertEqual(self.core.wake_check({}, quota=rows)[0]["result"], "woke")
+        return self.told()
+
+    def test_the_same_quota_lines_and_only_announcements_in_force(self):
+        self.all_usage.return_value = [self.ROW]
+        until = self.notice("這週用帳號甲")
+        self.notice("過期的", until=-0.5)
+        self.notice("還沒開始的", start=0.5)
+        text = self.wake(quota.wake_lines())
+        self.assertIn("- " + quota.line(self.ROW), text)
+        for part in ("41%", "63%", "重置", "查的"):
+            self.assertIn(part, text)
+        self.assertIn("這週用帳號甲（到 {0}）".format(until), text)
+        self.assertNotIn("過期的", text)
+        self.assertNotIn("還沒開始的", text)
+        self.all_usage.assert_called_once_with()          # 用快取，不強制重查
+
+    def test_vendor_residents_get_both_too(self):
+        self.core.set_resident_vendor(USER, "resi", True)
+        self.notice("這週用帳號甲")
+        text = self.wake(["帳號甲 41%"])
+        self.assertIn("帳號甲 41%", text)
+        self.assertIn("這週用帳號甲", text)
+
+    def test_a_long_summary_does_not_push_them_out(self):
+        self.notice("這週用帳號甲")
+        with mock.patch("rooms.wakecheck.TEXT_CLIP", 30):
+            text = self.wake(["帳號甲 41%"])
+        self.assertIn("後面省略", text)
+        self.assertIn("帳號甲 41%", text)
+        self.assertIn("這週用帳號甲", text)
+
+    def test_says_so_when_there_is_nothing_and_a_failed_lookup_still_wakes(self):
+        text = self.wake()
+        self.assertIn("這次沒有額度資料", text)
+        self.assertIn("全域公告：現在沒有", text)
+        self.assertEqual(quota.wake_lines(), ["這台機器上沒有設定帳號"])
+        self.all_usage.side_effect = OSError("壞了")
+        self.assertIn("查不到額度：壞了", self.wake(quota.wake_lines()))
+
+    def test_they_never_wake_anyone_by_themselves(self):
+        self.notice("這週用帳號甲")
+        self.later(20)
+        self.assertEqual(self.core.wake_check({}, quota=["帳號甲 99%"])[0]["result"], "quiet")
+        self.assertEqual(self.told(), "")
+
+    def test_core_on_its_own_looks_up_quota_only_when_due_and_without_the_lock(self):
+        self.core._dm_relays = None
+        self.core.post("work", self.room, "@host 交了")
+        self.assertEqual(self.core.wake_tick(), [])
+        self.all_usage.assert_not_called()
+
+        def look():
+            free = []
+            t = threading.Thread(target=lambda: free.append(self.core.cond.acquire(timeout=2) and (self.core.cond.release() or True)))
+            t.start()
+            t.join()
+            self.assertEqual(free, [True], "查額度時不能拿著核心的鎖")
+            return [self.ROW]
+        self.all_usage.side_effect = look
+        self.later(20)
+        self.assertEqual(self.core.wake_tick()[0]["result"], "woke")
+        self.assertIn("帳號甲", self.told())
+
+
 class Dispatcher(LiveServer):
     """轉送程式這一半：收集、送給核心；叫醒的那則送得進去、不被當成有人在等回話。"""
 
@@ -609,7 +694,7 @@ class Dispatcher(LiveServer):
         self.core.register("s-resi", "claude", "管家")
         self.core.set_global(USER, "s-resi", "resident")
         self.core.wake_due()
-        for p in (mock.patch.object(dispatch, "ACC_SESSIONS", self.sessions()), mock.patch.object(dispatch, "running_sessions", lambda: set()),
+        for p in (mock.patch.object(quota, "all_usage", return_value=[Extra.ROW]), mock.patch.object(dispatch, "ACC_SESSIONS", self.sessions()), mock.patch.object(dispatch, "running_sessions", lambda: set()),
                   mock.patch.object(dispatch, "quota_wait", lambda *a: 0), mock.patch.object(doing, "busy", lambda s: {"running": False}),
                   mock.patch.object(doing, "record_of", self.record)):
             p.start()
@@ -648,6 +733,7 @@ class Dispatcher(LiveServer):
         self.assertEqual(done[0]["result"], "woke")
         events = self.core.listen("s-resi", wait=0, triggers_only=True, consume=False)["events"]
         self.assertIn("修好登入", events[-1]["text"])
+        self.assertIn(quota.line(Extra.ROW), events[-1]["text"], "轉送程式把額度表一起送來")
         self.assertEqual(len(dispatch.calls_for("s-resi", events)), 1, "視窗關著時也要會開")
         self.assertFalse(dispatch.HeadlessClaudeWorker("s-resi").awaits_reply(events[-1]))
         self.assertIn("修好登入", cli.line_for(events[-1], "管道", "s-resi"))

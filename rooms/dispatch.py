@@ -2488,7 +2488,9 @@ def wake_scan():
     due = call("GET", "/api/wake_check")
     if not due["due"]:
         return []
-    done = call("POST", "/api/wake_check", facts=wake_facts(due["sessions"], due["look"], call("GET", "/api/overview")["agents"], due["teams"], due["passive"]))
+    from rooms import quota
+    done = call("POST", "/api/wake_check", quota=quota.wake_lines(),
+                facts=wake_facts(due["sessions"], due["look"], call("GET", "/api/overview")["agents"], due["teams"], due["passive"]))
     for row in done:
         log(row["session"], tr("叫醒檢查"), row["result"], row["why"])
     return done
