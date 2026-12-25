@@ -213,6 +213,24 @@ sys.exit(1 if fail else 0)
         dispatch.HeadlessClaudeWorker(session).turn("R1", [{"seq": 4}])
         self.assertIn("--resume", self.calls()[-1]["args"])                      # 不會再用 --session-id 開新的
 
+    def test_early_reset_is_noticed_from_a_fresh_usage_check(self):
+        """使用者手動重置：記著的時間還沒到，但之後查到的用量有剩 → 不再等。記下之前查的那份不算。"""
+        from unittest import mock
+        dispatch.CLAUDE_NAMES["c2"] = self.work.as_posix() if hasattr(self.work, "as_posix") else str(self.work)
+        dispatch.quota_until("c2", time.time() + 3600)
+        row = {"name": "c2", "kind": "claude", "home": dispatch.CLAUDE_NAMES["c2"]}
+        fresh = {"five_hours": {"used": 3.0}, "week": {"used": 10.0}, "checked": time.time() + 120}
+        with mock.patch("rooms.quota.accounts", return_value=[row]), mock.patch("rooms.quota.usage", return_value=fresh):
+            self.assertTrue(dispatch.quota_back("c2"))
+        old = dict(fresh, checked=time.time() - 300)
+        with mock.patch("rooms.quota.accounts", return_value=[row]), mock.patch("rooms.quota.usage", return_value=old):
+            self.assertFalse(dispatch.quota_back("c2"))
+        full = dict(fresh, five_hours={"used": 100.0})
+        with mock.patch("rooms.quota.accounts", return_value=[row]), mock.patch("rooms.quota.usage", return_value=full):
+            self.assertFalse(dispatch.quota_back("c2"))
+        with mock.patch("rooms.quota.accounts", return_value=[row]), mock.patch("rooms.quota.usage", return_value={"error": "x"}):
+            self.assertFalse(dispatch.quota_back("c2"))
+
     # ---- 被安全過濾擋下
 
     FALLBACK = json.dumps([{"subtype": "model_refusal_fallback", "original_model": "claude-sonnet-5-5",

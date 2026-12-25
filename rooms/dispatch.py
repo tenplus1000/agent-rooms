@@ -1593,10 +1593,36 @@ def quota_until(account, until=None):
         known = {}
     if until is not None:
         known[account] = until
+        known[account + "@at"] = time.time()     # 幾點記下的：之後查用量要比這個晚才算數
         os.makedirs(CLAUDE_MEMBERS, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(known, fh)
     return known.get(account, 0)
+
+
+def quota_back(account):
+    """記著額度用完、還沒到重置時間，但用量查起來已經有剩（提早重置）：回 True。查不到、或那份是舊的就當還沒好。"""
+    home = CLAUDE_NAMES.get(account)
+    if not home:
+        return False
+    try:
+        from rooms import quota
+        row = next((a for a in quota.accounts() if os.path.realpath(os.path.expanduser(a.get("home", ""))) == os.path.realpath(home)), None)
+        got = quota.usage(row) if row else {}
+    except Exception:                    # noqa: BLE001  查不到就照原本記的時間等
+        return False
+    if not got or got.get("error") or got.get("stale"):
+        return False
+    path = os.path.join(CLAUDE_MEMBERS, "quota.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            noted = json.load(fh).get(account + "@at", 0)
+    except (OSError, ValueError):
+        noted = 0
+    if got.get("checked", 0) <= noted + 60:  # 記下用完之前查的那份不算（快取可能還是用完前的數字）
+        return False
+    used = [(got.get(k) or {}).get("used") for k in ("five_hours", "week")]
+    return all(isinstance(u, (int, float)) and u < 100 for u in used)
 
 
 def quota_reset_at(text, now=None):
@@ -1732,7 +1758,12 @@ class HeadlessClaudeWorker(Worker):
                 if os.path.exists(open_after_path(self.session)):
                     time.sleep(15)              # 使用者要接手，等著開視窗
                     continue
-                wait = quota_until(claude_member(self.session)["account"]) - time.time()
+                account = claude_member(self.session)["account"]
+                wait = quota_until(account) - time.time()
+                if wait > 0 and quota_back(account):
+                    quota_until(account, 0)     # 提早重置了（例如使用者手動重置）：不等原本記的時間
+                    log(self.session, tr("額度已經可以用了，不等原本記的重置時間"))
+                    wait = 0
                 if wait > 0:
                     if self.now:
                         at = datetime.datetime.fromtimestamp(time.time() + wait).astimezone().strftime("%H:%M")
