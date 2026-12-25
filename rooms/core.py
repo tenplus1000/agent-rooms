@@ -1913,6 +1913,13 @@ class Core(wakecheck.WakeCheck):
                 if sid in mentions and sid not in members and sid != actor and sid not in wake:
                     wake.append(sid)                  # 全域角色不在房裡，@ 它照樣叫醒
             by_hand = actor != USER or via == "page"
+            if actor == USER and reply and not mentions and not everyone:
+                # 用「回覆」回某則、沒另外點名：就是在跟那則的作者說話，叫醒他（不是負責人）
+                author = next((e["from"] for e in reversed(self.events.get(room_id, ())) if e["seq"] == reply["reply_to"]), None)
+                if author in self.state["agents"] and author != actor and (author in members or author == host or author in self._globals()):
+                    mentions = [author]
+                    if author not in wake:
+                        wake.append(author)
             if actor == USER:
                 if by_hand:                       # 使用者親手在網頁打的才算他回到房裡
                     room["hops"] = 0

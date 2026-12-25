@@ -31,6 +31,17 @@ class ReplyTest(unittest.TestCase):
             follow = self.core.post(USER, rid, "補充", reply_to=sent["seq"])
             self.assertEqual(follow["reply_preview"]["text"], "用這個")
 
+    def test_user_reply_without_mention_wakes_the_author_not_the_host(self):
+        self.core.move(USER, "b", self.room)
+        source = self.core.post("b", self.room, "我整理好了")
+        sent = self.core.post(USER, self.room, "這個日期哪來的", reply_to=source["seq"])
+        last = self.core.history(USER, self.room, limit=1)[0]
+        self.assertEqual(last["wake"], ["b"])                 # 回的是乙那則：叫乙，不叫主持甲
+        named = self.core.post(USER, self.room, "@甲 你看", reply_to=source["seq"])
+        self.assertEqual(self.core.history(USER, self.room, limit=1)[0]["wake"], ["a"])   # 有點名就照點名
+        mine = self.core.post(USER, self.room, "補一句", reply_to=sent["seq"])
+        self.assertEqual(self.core.history(USER, self.room, limit=1)[0]["wake"], ["a"])   # 回自己的那則：照舊找主持
+
     def test_only_posts_from_this_chat(self):
         dm = self.core.open_dm(USER, "a")["room_id"]
         for seq in (True, 0, -1, 1, 1.0, "1.0", "²", {}, "9" * 5000):

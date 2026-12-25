@@ -3193,11 +3193,17 @@ async function fillNotes(roomId) {
   const w = S.wins[roomId]; if (!w) return;
   const all = await api("GET", `/api/rooms/${roomId}/threads`).catch(() => []);
   const mine = all.filter(t => t.whose === S.ov.user.id);
+  // 內容沒變就不重畫：房裡一直有新訊息時這裡會被叫很多次，重畫會把正要按下去的按鈕換掉（按了沒反應）
+  const sig = JSON.stringify([mine.map(t => [t.id, t.kind, t.text]), !!w.notesOpen, [...(w.notesExp || [])]]);
+  if (sig === w.notesSig && w.notes.childElementCount) return;
+  w.notesSig = sig;
   w.notes.replaceChildren();
   w.notes.style.display = mine.length ? "" : "none";
   if (!mine.length) return;
-  const close = ids => Promise.all(ids.map(id => api("POST", `/api/threads/${id}/close`, { note: "使用者看過了" })))
-    .then(() => fillNotes(roomId)).then(() => refresh());
+  // 有一條關不掉也照樣重畫（不然按鈕停在「處理中」），失敗的跳提示
+  const close = ids => Promise.allSettled(ids.map(id => api("POST", `/api/threads/${id}/close`, { note: "使用者看過了" })))
+    .then(got => { const bad = got.find(g => g.status === "rejected"); if (bad) toast("有一則沒關成：" + bad.reason.message);
+      w.notesSig = ""; return fillNotes(roomId); }).then(() => refresh());
   // 三層：超過三則先收成一行「待處理 N 則」→ 點開列清單（每則兩行、區塊有高度上限）→ 點某則看全文
   const fold = mine.length > NOTES_FOLD, shut = fold && !w.notesOpen;
   w.notesExp = new Set([...(w.notesExp || [])].filter(id => mine.some(t => t.id === id)));
@@ -3206,7 +3212,7 @@ async function fillNotes(roomId) {
       on: fold ? { click: e => { if (e.target.closest("button")) return; w.notesOpen = !w.notesOpen; fillNotes(roomId); } } : {} },
     el("b", { text: shut ? `待處理 ${mine.length} 則` : `待處理 ${mine.length}` }),
     fold ? el("span", { class: "fold-hint", text: shut ? "點開" : "收起" }) : null,
-    el("button", { text: "全部知道了", on: { click: () => close(mine.map(t => t.id)) } })));
+    el("button", { text: "全部知道了", on: { click: e => { e.currentTarget.disabled = true; e.currentTarget.textContent = "處理中…"; close(mine.map(t => t.id)); } } })));
   if (shut) return;
   for (const t of mine)
     w.notes.append(el("div", { class: "nr" },
