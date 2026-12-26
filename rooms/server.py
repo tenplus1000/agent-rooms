@@ -168,7 +168,7 @@ def make_handler(core, remote=False):
                         raise RoomError(tr("串流上傳不收簽章：簽章須先驗證完整原始本文。使用者請用 Bearer 鑰匙，遠端成員請用 /upload"), 403)
                     actor = self._bearer_actor(path, self._bearer_token(), tr("串流上傳要帶使用者的 Bearer 鑰匙"))
                     if actor != USER:
-                        raise RoomError(tr("遠端成員請用 /upload（base64，上限 25 MB，限檔案類型）"), 403)
+                        raise RoomError(tr("遠端成員請用 /upload（base64，一次最多 25 MB，更大的分段傳，限檔案類型）"), 403)
                 lengths = self.headers.get_all("Content-Length", [])
                 if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip()):
                     raise RoomError(tr("串流上傳要帶有效的 Content-Length"))
@@ -375,7 +375,7 @@ def make_handler(core, remote=False):
                     self._send(200, {"ok": True, "result": result},
                                conditional=method == "GET" and url.path == "/api/overview")
             except RoomError as error:
-                self._send(error.status, {"ok": False, "error": str(error)})
+                self._send(error.status, {**error.data, "ok": False, "error": str(error)})
             except (ValueError, KeyError) as error:
                 self._send(400, {"ok": False, "error": tr("參數不對：{0}", error)})
 
@@ -801,7 +801,8 @@ def make_handler(core, remote=False):
                 if sub == "files":
                     return core.room_files(actor, room_id)
                 if sub == "upload" and method == "POST":
-                    return core.save_file(actor, room_id, a.get("name", ""), a.get("data", ""))
+                    return core.save_file(actor, room_id, a.get("name", ""), a.get("data", ""), a.get("upload") or "",
+                                          a.get("offset", 0), a.get("final") in (True, "1", "true", 1))
                 if sub == "threads":
                     return core.threads(actor, room_id, open_only=a.get("all") not in ("1", "true", True))
                 if sub == "tasks":

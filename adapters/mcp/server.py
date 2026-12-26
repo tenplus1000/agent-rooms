@@ -64,7 +64,7 @@ ADMIN_ROOM = field('string', '房號，例如 R3。')
 TOOLS = [
     tool('room_join', '登記並移動自己進房間。', {'room_id': ROOM, 'kind': TEXT, 'name': TEXT}, ('room_id',)),
     tool('room_leave', '移動自己離開房間。'),
-    tool('room_who', '讀取房間與成員。', {'room_id': ROOM}),
+    tool('room_who', '讀取房間與成員。成員標 remote 的在別台機器，檔案請它放房間資料夾。', {'room_id': ROOM}),
     tool('room_read', '讀取房間 history，不推進監聽游標。', {
         'room_id': ROOM, 'since': field('integer', '只取 seq 大於 since 的事件；不給就是最新的 limit 則。'),
         'before': field('integer', '只取 seq 小於 before 的最新 limit 則（往前翻）。'),

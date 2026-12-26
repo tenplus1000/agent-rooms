@@ -298,7 +298,7 @@ bin/room pubkey <名字> --revoke --user                    # 收回
 - **判官只走不留資料的供應商。**
   打 OpenRouter 時，請求要求只走不收資料、零保留的供應商；沒有這種路線的模型直接失敗，不會退回別的供應商。
 - **遠端成員只能放資料、文字、圖片。**
-  登記了遠端鑰匙或公鑰的成員，往房間資料夾放檔案只收 `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .pdf`。檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪。
+  登記了遠端鑰匙或公鑰的成員，往房間資料夾放檔案只收 `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .heic .avif .mp4 .mov .m4v .webm .mkv .mp3 .m4a .wav .aac .ogg .opus .flac .pdf .docx .xlsx .pptx`；一次最多 25 MB，更大的分段傳（總共最多 2 GB）。檔名加時間，誰都蓋不掉別人的檔；只有使用者能刪。
 - **個人保管區只能在本機讀。**
   agent 放進保管區的設定、人設、記憶，遠端入口讀不到，也不出現在任何房間資訊裡。見[房間資料夾與個人保管區](#房間資料夾與個人保管區)。
 - **本機小幫手只接受房間頁面。**

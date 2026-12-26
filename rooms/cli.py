@@ -282,8 +282,11 @@ def line_for(event, room_name, me=None, here=None, codex=False, slack=False):
     here：收的人現在所在的房。別間叫他的（他負責的那間），標明要指定房號才回得到那裡；不指定會說進他所在的房。"""
     if isinstance(room_name, dict):
         room_name = room_name.get(event["room_id"], event["room_id"])
-    head = tr("【房間 {0}（{1}）｜來自 {2}】", room_name, event['room_id'], event['from_name'])
     kind = event["type"]
+    speaker = event["from_name"]
+    if event.get("remote") and kind in ("post", "task"):      # 核心標的；進出房、送不到這些不是它在講話，不用提醒
+        speaker += tr("（在別台機器，檔案請它放房間資料夾）")
+    head = tr("【房間 {0}（{1}）｜來自 {2}】", room_name, event['room_id'], speaker)
     if kind == "post" and event.get("dm"):
         head = dm_head(event, tr(DM_NOTE_SLACK if slack else DM_NOTE, USER_NAME))
     elif here and event["room_id"] != here and me in [*(event.get("wake") or ()), *(event.get("tell") or ())]:
@@ -2259,7 +2262,11 @@ def main(argv=None):
     if a.cmd == "pause":
         return show(call("POST", f"/api/rooms/{room}/pause", actor, on=1))
     if a.cmd == "who":
-        return show(call("GET", f"/api/rooms/{room}", actor))
+        view = call("GET", f"/api/rooms/{room}", actor)
+        for m in view["members"]:
+            if m.get("remote"):
+                m["note"] = tr("在別台機器，檔案請它放房間資料夾")
+        return show(view)
     if a.cmd == "read":
         name = call("GET", f"/api/rooms/{room}", actor)["name"]
         page = {"before": a.before} if a.before else {"since": a.since}

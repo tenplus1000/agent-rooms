@@ -298,7 +298,7 @@ The room is the boundary between your computer and the agents: a vendor's reside
 - **The judge only uses providers that keep no data.**
   Calls to OpenRouter ask for providers that neither collect nor retain data; a model without such a route fails outright instead of falling back to another provider.
 - **Remote members may only upload data, text and images.**
-  A member with a registered remote key or public key can only put `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .pdf` files into a room folder. File names are timestamped so nobody overwrites anyone else's file; only the user can delete.
+  A member with a registered remote key or public key can only put `.txt .md .csv .tsv .json .jsonl .yaml .yml .png .jpg .jpeg .gif .webp .heic .avif .mp4 .mov .m4v .webm .mkv .mp3 .m4a .wav .aac .ogg .opus .flac .pdf .docx .xlsx .pptx` files into a room folder, up to 25 MB per request; larger files (up to 2 GB) go in parts. File names are timestamped so nobody overwrites anyone else's file; only the user can delete.
 - **The personal vault is readable only locally.**
   Settings, personas and memory an agent puts in its vault cannot be read through the remote entry and never appear in any room view. See [Room folder and personal vault](#room-folder-and-personal-vault).
 - **The local helper only answers the room page.**

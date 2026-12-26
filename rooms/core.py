@@ -93,9 +93,10 @@ def _tokens_wan(n):
 class RoomError(Exception):
     """給呼叫端看的錯誤；HTTP 層轉成 4xx。"""
 
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, **data):
         super().__init__(message)
         self.status = status
+        self.data = data            # 跟錯誤訊息一起回的欄位，給程式讀（例如分段上傳目前收到多少）
 
 
 def _now():
@@ -161,6 +162,7 @@ class Core(wakecheck.WakeCheck):
         self.cond = threading.Condition()
         self._dm_viewers = {}   # session -> {開著它對話框的那一頁: (到期時間, 計時器, 第幾次回報, 哪種裝置)}；剛關的到期時間是 0，只在記憶體
         self._dm_given = {}     # 私訊頻道 -> 遠端成員 listen 時給到第幾則：它先回、後確認收到時，知道回到哪一則
+        self._upload_lock = threading.Lock()   # 分段上傳：查大小和接著寫要一口氣做完（見 _save_part）
         self._dm_relays = None  # {session: "slack"／"fire"}：本機轉送程式替誰收訊息、叫醒誰（見 set_windows）；None 是還沒回報過
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
         self._downloads = {}    # 附件的下載票，同樣只在記憶體（見 download_ticket）
@@ -289,7 +291,8 @@ class Core(wakecheck.WakeCheck):
             fields = {**fields, "wake": [], "held": True, "held_wake": list(fields["wake"])}
         rows = self.events.setdefault(room_id, [])
         event = {"seq": len(rows) + 1, "at": _now(), "room_id": room_id, "type": kind,
-                 "from": actor, "from_name": self._speaker(actor), **fields}
+                 "from": actor, "from_name": self._speaker(actor),
+                 **({"remote": True} if self._elsewhere(actor) else {}), **fields}
         rows.append(event)
         with self._events_path(room_id).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -1147,6 +1150,7 @@ class Core(wakecheck.WakeCheck):
         for sid in member_ids:
             a = self.state["agents"][sid]
             members.append({"session": sid, "name": a["name"], "kind": a["kind"],
+                            **({"remote": True} if self._elsewhere(sid) else {}),      # 在別台機器
                             "platform": a.get("platform", ""), "account": a.get("account", ""),
                             "model": (a.get("settings") or {}).get("model", ""), "effort": (a.get("settings") or {}).get("effort", ""), "background": bool(a.get("settings")),
                             "online": self._online(a), "dnd": a["dnd"], "off": a.get("off"), "role": a.get("role", ""),
@@ -1477,20 +1481,17 @@ class Core(wakecheck.WakeCheck):
     LOCAL_FILE_LIMIT = 2 * 1024 ** 3          # 串流上傳（影片之類）：邊收邊寫進檔案，不進記憶體
 
     def save_file_stream(self, actor, room_id, name, stream, length):
-        """串流上傳：讀 length 位元組、一塊一塊寫進房間資料夾。遠端成員一律走 save_file（25MB、限類型）。"""
-        import secrets
+        """串流上傳：讀 length 位元組、一塊一塊寫進房間資料夾。遠端成員一律走 save_file（一段 25MB、限類型）。"""
         with self.cond:
             self._require_see(actor, room_id)
         if self._is_remote(actor):
-            raise RoomError(tr("遠端成員用 /upload（base64，上限 25 MB）"), 403)
+            raise RoomError(tr("遠端成員用 /upload（base64，一次最多 25 MB，更大的分段傳）"), 403)
         if length <= 0:
             raise RoomError(tr("檔案是空的"))
         if length > self.LOCAL_FILE_LIMIT:
             raise RoomError(tr("檔案太大（上限 {0} GB）", self.LOCAL_FILE_LIMIT // 1024 ** 3))
-        safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
-        rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
-        path = self.data / "files" / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
+        safe = self._safe_file_name(name)
+        rel, path = self._new_file(room_id, safe)
         part = path.with_name(path.name + ".part")
         left = length
         try:
@@ -1504,44 +1505,119 @@ class Core(wakecheck.WakeCheck):
             part.replace(path)
         finally:
             part.unlink(missing_ok=True)
-        import mimetypes
-        meta = {"rel": rel, "name": name or safe, "size": length, "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
-        self._file_log({"op": "put", "by": actor, **meta})
-        return meta
+        return self._file_saved(actor, rel, name, safe, length)
 
-    def save_file(self, actor, room_id, name, data_b64):
+    def save_file(self, actor, room_id, name, data_b64, upload="", offset=0, final=False):
+        """整檔 base64 上傳（一次最多 FILE_LIMIT）。更大的檔案分段：每段帶同一個 upload（自取的 id）、offset、final，見 _save_part。"""
         import base64
-        import secrets
         with self.cond:
             self._require_see(actor, room_id)
         try:
             raw = base64.b64decode(data_b64 or "", validate=True)
         except ValueError:
             raise RoomError(tr("檔案內容不是 base64"))
-        if not raw:
-            raise RoomError(tr("檔案是空的"))
         if len(raw) > self.FILE_LIMIT:
-            raise RoomError(tr("檔案太大（上限 {0} MB）", self.FILE_LIMIT // 1024 // 1024))
-        safe = re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
-        rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
+            raise RoomError(tr("一次最多 {0} MB。更大的檔案分段傳到同一個 /upload：每段帶同一個 upload（自取的 id，8 到 64 個英數字、_ 或 -）、"
+                               "同一個 name、offset（這段從第幾個位元組開始，第一段是 0）、data（這段的 base64），最後一段加 final: true；總共最多 {1} GB",
+                               self.FILE_LIMIT // 1024 // 1024, self.LOCAL_FILE_LIMIT // 1024 ** 3), 413)
+        safe = self._safe_file_name(name)
         if self._is_remote(actor) and Path(safe).suffix.lower() not in self.REMOTE_TYPES:
             raise RoomError(tr("遠端成員能放的檔案類型：") + " ".join(sorted(self.REMOTE_TYPES)))
+        if upload:
+            return self._save_part(actor, room_id, name, safe, raw, upload, offset, final)
+        if not raw:
+            raise RoomError(tr("檔案是空的"))
+        rel, path = self._new_file(room_id, safe)
+        path.write_bytes(raw)
+        return self._file_saved(actor, rel, name, safe, len(raw))
+
+    # ── 分段上傳：簽章要先驗整份本文，遠端成員不能走串流；大檔拆成幾次 /upload，每一段各自簽章 ──
+
+    UPLOAD_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+    UPLOAD_KEEP = 24 * 3600                   # 這麼久沒再傳的半截檔清掉
+
+    def _save_part(self, actor, room_id, name, safe, raw, upload, offset, final):
+        """收一段。暫存在 files/.uploads/<身分雜湊>/<id>.part：別的身分碰不到，列房間資料夾也列不到；final 才搬進房間。
+        offset 要剛好等於已經收到的大小（重送、漏段都接不上），不符就回目前收到多少，讓對方從那裡接著傳。"""
+        import hashlib
+        if not isinstance(upload, str) or not self.UPLOAD_ID.fullmatch(upload):
+            raise RoomError(tr("upload 要是 8 到 64 個英數字、_ 或 -"))
+        if type(offset) is not int or offset < 0:
+            raise RoomError(tr("offset 要是 0 以上的整數"))
+        root = self.data / "files" / ".uploads"
+        part = root / hashlib.sha256(actor.encode("utf-8")).hexdigest()[:32] / (upload + ".part")
+        with self._upload_lock:               # 對方逾時重送時，同一段可能兩個請求同時到
+            self._clean_uploads(root)
+            have = part.stat().st_size if part.is_file() else 0
+            if offset != have:
+                raise RoomError(tr("offset 接不上：這個 upload 目前收到 {0} 位元組，從 offset {0} 接著傳", have), 409, received=have)
+            size = have + len(raw)
+            if size > self.LOCAL_FILE_LIMIT:
+                raise RoomError(tr("檔案太大（上限 {0} GB）", self.LOCAL_FILE_LIMIT // 1024 ** 3), 413)
+            if not size or not (raw or final):         # 最後一次可以只帶 final、不帶內容
+                raise RoomError(tr("檔案是空的"))
+            part.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with open(part, "ab") as fh:
+                    fh.write(raw)
+            except OSError:                   # 例如磁碟滿了：退回這段之前，對方才接得上
+                if part.is_file():
+                    os.truncate(part, have)
+                raise
+            if not final:
+                return {"upload": upload, "received": size}
+            rel, path = self._new_file(room_id, safe)
+            part.replace(path)
+        return self._file_saved(actor, rel, name, safe, size)
+
+    def _clean_uploads(self, root):
+        """拿著 _upload_lock 時呼叫。"""
+        old = time.time() - self.UPLOAD_KEEP
+        for part in root.glob("*/*.part"):
+            if part.stat().st_mtime < old:
+                part.unlink()
+        for folder in root.glob("*"):
+            if not any(folder.iterdir()):
+                folder.rmdir()
+
+    @staticmethod
+    def _safe_file_name(name):
+        return re.sub(r"[^\w.\-\u3400-\u9fff]+", "_", (name or "file").strip())[-80:] or "file"
+
+    def _new_file(self, room_id, safe):
+        """房間資料夾裡一個新檔的 (rel, 路徑)：加時間與亂碼，誰都蓋不掉別人的檔。"""
+        import secrets
+        rel = f"{room_id}/{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}-{safe}"
         path = self.data / "files" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
+        return rel, path
+
+    def _file_saved(self, actor, rel, name, safe, size):
         import mimetypes
-        meta = {"rel": rel, "name": name or safe, "size": len(raw), "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
+        meta = {"rel": rel, "name": name or safe, "size": size, "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
         self._file_log({"op": "put", "by": actor, **meta})
         return meta
 
-    # 遠端成員（跑在別家伺服器的 agent）能放進房間資料夾的類型：資料、文字、圖片，不收可執行或壓縮檔
+    # 遠端成員（跑在別家伺服器的 agent）能放進房間資料夾的類型：資料、文字、圖片、影音、文件，不收可執行或壓縮檔
     REMOTE_TYPES = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml",
-                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"}
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".avif",
+                    ".mp4", ".mov", ".m4v", ".webm", ".mkv",
+                    ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac",
+                    ".pdf", ".docx", ".xlsx", ".pptx"}
 
     def _is_remote(self, actor):
         """登記過遠端鑰匙或公鑰的身分，算跑在別台、別家的成員。"""
         return actor != USER and bool(self.pubkeys_for(actor) or any(
             k.get("identity") == actor for k in self.state.get("keys", {}).values() if isinstance(k, dict)))
+
+    def _elsewhere(self, session):
+        """這個成員跑在別台機器上（用鑰匙或簽章連進來、或由本機轉送程式經 Slack 代收發）：這台的路徑它讀不到，它的路徑這台也讀不到。
+        登記過鑰匙、但在這台有視窗或由房間在背景跑的，算本機（跟 _dm_reach 同一個判斷）。"""
+        if session not in self.state["agents"]:
+            return False
+        # 核心剛重啟、轉送程式還沒回報時，照上次存的
+        relays = self.state.get("resident_relays") or {} if self._dm_relays is None else self._dm_relays
+        return bool(relays.get(session)) or self._dm_reach(session) == "self"
 
     def _file_log(self, row):
         with open(self.data / "files_log.jsonl", "a", encoding="utf-8") as fh:
@@ -1705,8 +1781,9 @@ class Core(wakecheck.WakeCheck):
 
     def _file_path(self, rel):
         base = (self.data / "files").resolve()
+        folder = (base / rel.split("/", 1)[0]).resolve()        # 權限是照第一段的房號查的：R1/../R2/… 不能算 R1 的
         path = (base / rel).resolve()
-        if base not in path.parents or not path.is_file():
+        if folder.parent != base or folder not in path.parents or not path.is_file():
             raise RoomError(tr("沒有這個檔案：{0}", rel), 404)
         return path
 
@@ -1862,7 +1939,7 @@ class Core(wakecheck.WakeCheck):
             self._file_path(f["rel"])
         if not text.strip() and not files:
             raise RoomError(tr("訊息不能是空的"))
-        quotes = self.mark_quotes(quotes)
+        quotes = self.mark_quotes(self._keep_quotes(actor, room_id, quotes))
         with self.cond:
             self._require_see(actor, room_id)
             room = self.state["rooms"][room_id]
@@ -2785,9 +2862,27 @@ class Core(wakecheck.WakeCheck):
             fh.write(json.dumps(log, ensure_ascii=False) + "\n")
         return result
 
+    def _keep_quotes(self, actor, room_id, quotes):
+        """遠端成員轉述時附的原話帶了 said_at（使用者在它那邊說這句的時間）：先存進它的原話紀錄，再照常比對。
+        原本要它另外打一次 /api/turns，漏了就查無。本機成員的原話由 hook 記，帶了也不寫。"""
+        if not isinstance(quotes, list) or len(quotes) > self.QUOTES_MAX or not self._is_remote(actor):
+            return quotes
+        import hashlib
+        with self.cond:
+            self._require_see(actor, room_id)
+        kept = []
+        for q in quotes:
+            text, said_at = (str(q.get(k) or "").strip() for k in ("text", "said_at")) if isinstance(q, dict) else ("", "")
+            if said_at and len(squash(text)) >= self.QUOTE_MIN:          # 太短的下一步會擋，不先存
+                key = hashlib.sha256("\0".join((actor, text, said_at)).encode("utf-8")).hexdigest()
+                self.turn_put(actor, text, said_at, msg_id=key, who="user")
+                q = {k: v for k, v in q.items() if k != "at"}          # 紀錄上的時間是核心收到的時間，拿說的時間去比會對不上
+            kept.append(q)
+        return kept
+
     def mark_quotes(self, quotes):
         """發言附的使用者原話，逐句比對後記在那則訊息上：[{"text", "found", "kind", "place", "at", …}]。
-        quotes 每一項是一句，或 {"text", "at", "hs"}。hs 是主機那邊在這裡查無之後用 HS 查到的 {"provider", "at"}：
+        quotes 每一項是一句，或 {"text", "at", "hs"}（遠端成員另外可帶 said_at，見 _keep_quotes）。hs 是主機那邊在這裡查無之後用 HS 查到的 {"provider", "at"}：
         核心碰不到 HS 的資料庫，只照收並標明是 HS 查到的；這裡自己查得到的以這裡為準。"""
         if not quotes:
             return []
