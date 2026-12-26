@@ -364,7 +364,6 @@
 "{0} 在「{1}」找你": "{0} is calling you in \"{1}\"",
 "房間恢復了。暫停的時候有這些訊息找過你們，當時沒叫醒，現在補送：\n": "The room is running again. While it was paused these messages called you and nobody was woken; here they are:\n",
 "房間": "Room",
-"{0} 的上下文用到 {1}%{2}，再做下去會越來越貴、也容易忘前面的事：等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。": "{0} has used {1}% of its context{2}. Going on gets more expensive and it may forget earlier work: once it hands in its current part, open a new member to continue from the next item (say exactly which item to start from).",
 "截止日請填有效日期，例如 2027-01-15 或 2027-01-15T21:00": "Give a valid deadline, for example 2027-01-15 or 2027-01-15T21:00",
 "〔看板・開始做〕{0}「{1}」（{2}）": "[Board · start] {0} \"{1}\" ({2})",
 "已結案，不排名": "closed, not ranked",
@@ -1441,5 +1440,12 @@
 "⚠ 工作資料夾在家目錄 {0} 底下，隔離不完整：Claude Code 會把上層的 CLAUDE.md 和 .claude/CLAUDE.md 當成專案檔讀進來。要乾淨就把資料夾放到家目錄外面": "⚠ The working folder is under the home folder {0}, so isolation is incomplete: Claude Code reads CLAUDE.md and .claude/CLAUDE.md from the folders above it as project files. For a clean start, put the folder outside the home folder",
 "⚠ 工作資料夾還沒接上房間 hook（缺 {0}）：隔離時不載入使用者層的 hook，職位權限的把關和視窗的叫醒都不會動。跑 room isolate-hooks {1}": "⚠ The working folder does not have the room hooks yet (missing {0}): isolated members do not load user-level hooks, so role permission checks and waking an open window will not work. Run room isolate-hooks {1}",
 "{0} 的格式讀不懂，沒有改它：{1}": "Could not read the format of {0}, left it unchanged: {1}",
-"名字 {0} 已經有人用了（是下線的成員）。接手的新成員請換個名字，例如「{0}二」": "The name {0} is already taken (by a member who is offline). Give the member taking over a different name, for example \"{0} 2\""
+"名字 {0} 已經有人用了（是下線的成員）。接手的新成員請換個名字，例如「{0}二」": "The name {0} is already taken (by a member who is offline). Give the member taking over a different name, for example \"{0} 2\"",
+"給主持 {3}：{0} 的上下文用到 {1}%{2}，再做下去會越來越貴、也容易忘前面的事：等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。其他成員不用處理。": "For the host {3}: {0} has used {1}% of its context{2}. Going further gets more expensive and it forgets earlier work: once it hands in what it is doing, start a new member to continue from the next item (say in the assignment where to start). Other members need not act.",
+"給 {3}：{0} 的上下文用到 {1}%{2}。對話滿了會自己壓縮接著做；要不要換人由 {3} 決定，其他成員不要處理、不要替它開新成員。": "For {3}: {0} has used {1}% of its context{2}. The conversation compacts itself when full and keeps going; whether to replace it is up to {3}. Other members should not act or start a replacement.",
+"房間裡的 AI 成員「{0}」。它的工作說明：{1}": "AI member \"{0}\" in a room. Its job: {1}",
+"它一共收到 {0} 則派給它的訊息、發了 {1} 則。最近的往來（舊到新）：": "It has received {0} messages addressed to it and sent {1}. Recent exchanges (oldest first):",
+"（沒寫）": "(not written)",
+"別人對它說": "to it",
+"它說": "it said"
 }

@@ -255,6 +255,45 @@ def shelve_hint(log_path, state):
     return probs, error
 
 
+# 成員上下文快滿時該不該提醒換人（2026-12-27）。兩題判錯的方向相反，所以兩題都說「一筆一筆」才提醒：
+# SAME 會把要記得過程的單項任務也當成連續；LINE 會把一版一版改同一支片當成一次性任務。
+# 題目不放任何例子（放了例子就等於把答案寫進題目）；判官看的是成員最近的往來，不是工作說明。
+# 驗法：27 個房裡的真實成員（13 個長期／一版版改、14 個標資料／查東西／單項任務），兩題各 3 發。
+REPLACE_SAME = ("這個成員手上的工作，是持續修改同一個成品、需要記得前面討論和改過什麼的一件事嗎？"
+                "（相對的是：由一筆一筆彼此獨立的項目組成，換一個新成員從下一筆接著做，也不會失去什麼。）")
+REPLACE_LINE = "這個成員是長期負責某一條工作線、工作會一直延續下去的角色，而不是被派去完成某一項任務、某一批資料或某一次查詢，做完交件就結束的嗎？"
+
+
+def keep_member(log_path, state):
+    """回 ({"same": 機率, "line": 機率}, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
+    questions = {"same": {"type": "noul", "instructions": REPLACE_SAME},
+                 "line": {"type": "noul", "instructions": REPLACE_LINE}}
+    model = os.environ.get("ROOMS_JUDGE_MODEL", "").strip() or MODEL
+    row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": "keep_member",
+           "requested_model": model, "state": state, "questions": questions}
+    started = time.time()
+    probs, error = None, None
+    try:
+        headers = {"Content-Type": "application/json"}
+        if _key() and "openrouter.ai" in _url():
+            headers["Authorization"] = f"Bearer {_key()}"
+        req = urllib.request.Request(_url(), data=request_body(model, state, questions), method="POST", headers=headers)
+        with _open(req, timeout=float(os.environ.get("ROOMS_JUDGE_TIMEOUT", "8"))) as resp:
+            got = json.loads(resp.read().decode("utf-8"))
+        probs = {k: float(got["answers"][k]["noul"]) for k in questions}
+        row.update(model=got.get("model"), answers=got["answers"], cost=(got.get("usage") or {}).get("cost"))
+    except Exception as exc:          # 叫不到：呼叫的一方不提醒（寧可讓它自己壓縮，也不要把長期成員換掉）
+        error = f"{type(exc).__name__}: {exc}"
+        row["error"] = error
+    row["elapsed"] = round(time.time() - started, 2)
+    try:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return probs, error
+
+
 # 負責人找別房負責人時，該找哪幾房：先只記不用（使用者點名的那幾房就是答案），對得夠準再讓負責人不用點名。
 # 題目用寫歌房問判官／台語／發文／預測準確率／代玩五則只換主題的訊息試過，各自翻到對的那一房。
 RELAY = "這則訊息問的事或要的東西，「{name}」（{rid}）這間房的主持答得出來、手上有，或跟那間房正在做的事直接相關嗎？只問這一間房。"

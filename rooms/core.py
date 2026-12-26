@@ -3697,24 +3697,63 @@ class Core(wakecheck.WakeCheck):
             self._commit()
             return dict(new)
 
+    KEEP_MEMBER_MESSAGES = 14
+
+    def _keep_member_state(self, session):
+        """給判官看的：這個成員最近在各房的往來（別人點名它的、它自己說的），舊到新。工作說明常只寫當下那一件，
+        往來才看得出是一版一版收意見再改，還是派一次、交一次。拿著鎖時呼叫。"""
+        agent = self.state["agents"][session]
+        to, said = [], []
+        for rows in self.events.values():
+            for e in rows:
+                if e.get("type") != "post":
+                    continue
+                if e.get("from") == session:
+                    said.append(e)
+                elif session in (e.get("mentions") or []):
+                    to.append(e)
+        recent = sorted([(e.get("at", ""), tr("別人對它說"), e) for e in to] + [(e.get("at", ""), tr("它說"), e) for e in said],
+                        key=lambda x: x[0])[-self.KEEP_MEMBER_MESSAGES:]
+        lines = [tr("房間裡的 AI 成員「{0}」。它的工作說明：{1}", agent["name"], agent.get("role") or tr("（沒寫）")),
+                 tr("它一共收到 {0} 則派給它的訊息、發了 {1} 則。最近的往來（舊到新）：", len(to), len(said))]
+        lines += [f"［{who}］{str(e.get('text') or '')[:220]}" for _, who, e in recent]
+        return "\n\n".join(lines[:2]) + "\n" + "\n".join(lines[2:])
+
     def context_alert(self, actor, session, percent, used=None, window=None, mode=None, warn=None):
         """成員的上下文快滿了（轉送程式量的）：在他的房裡記一筆、叫醒負責人，提醒開新成員接著做。每個成員只提醒一次。"""
         if actor and not self._admin(actor):
             raise RoomError(tr("只有本機的轉送程式、使用者或全域角色能發這個提醒"), 403)
         with self.cond:
             agent = self._agent(session)
+            if not agent.get("room_id") or agent.get("ctx_alerted") or agent.get("off"):
+                return None
+            state = self._keep_member_state(session)
+        # 先問判官這個成員是不是在做連續的工作：兩題都說「一筆一筆」才提醒換人，判官叫不到就不提醒（見 judge.keep_member）
+        probs, error = judge.keep_member(str(self.data / "judge.jsonl"), state) if judge.enabled() else (None, "judge off")
+        with self.cond:
+            agent = self._agent(session)
             room_id = agent.get("room_id")
             if not room_id or agent.get("ctx_alerted") or agent.get("off"):
                 return None
-            owner = self.state["rooms"][room_id].get("owner")
             agent["ctx_alerted"] = int(percent)
+            agent["ctx_judged"] = {"at": time.time(), "error": error} if error else {"at": time.time(), **{k: round(v, 3) for k, v in probs.items()}}
+            if error or max(probs.values()) >= judge.THRESHOLD:
+                self._commit()
+                return None
+            owner = self.state["rooms"][room_id].get("owner")
             detail = ""
             if type(used) is int and type(window) is int and window > 0:
                 how = tr("固定分母") if mode == "fixed" else tr("自動算的分母")
                 detail = tr("（{0}／{1}，{2}", _tokens_wan(used), _tokens_wan(window), how)
                 detail += tr("，提醒門檻 {0}%）", warn) if type(warn) is int else tr("）")
-            text = (tr("{0} 的上下文用到 {1}%{2}，再做下去會越來越貴、也容易忘前面的事："
-                    "等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。", agent['name'], int(percent), detail))
+            # 提醒寫明給誰：房裡每個成員都看得到這則，沒寫對象時，別的成員會當成自己的事去換人
+            if owner and owner != USER and owner != session:
+                text = tr("給主持 {3}：{0} 的上下文用到 {1}%{2}，再做下去會越來越貴、也容易忘前面的事："
+                          "等它把手上這一段交完，開一個新成員從下一筆接著做（派工句寫清楚從第幾筆開始）。其他成員不用處理。",
+                          agent['name'], int(percent), detail, self.name_of(owner))
+            else:       # 主持是使用者、或沒有別的主持：只告訴使用者，要不要換人由他決定
+                text = tr("給 {3}：{0} 的上下文用到 {1}%{2}。對話滿了會自己壓縮接著做；要不要換人由 {3} 決定，其他成員不要處理、不要替它開新成員。",
+                          agent['name'], int(percent), detail, USER_NAME)
             event = self._emit(room_id, "notice", "", from_name=tr("房間"), text=text, about=session,
                                wake=[owner] if owner and owner != USER and owner != session else [])
             self._commit()

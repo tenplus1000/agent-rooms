@@ -133,18 +133,52 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(RoomError):
             self.core.read_file(USER, f"{self.room}/../../state.json")
 
+    def batch(self):
+        """判官說這個成員是一筆一筆的工作（兩題都低）：照舊提醒。"""
+        return mock.patch.multiple("rooms.core.judge", enabled=mock.Mock(return_value=True),
+                                   keep_member=mock.Mock(return_value=({"same": 0.2, "line": 0.3}, None)))
+
+    def test_context_alert_skips_continuous_work_and_judge_errors(self):
+        self.other_room()
+        for probs, error in (({"same": 0.9, "line": 0.2}, None), ({"same": 0.1, "line": 0.6}, None), (None, "Timeout")):
+            self.core.state["agents"]["s-cx2"].pop("ctx_alerted", None)
+            with mock.patch.multiple("rooms.core.judge", enabled=mock.Mock(return_value=True),
+                                     keep_member=mock.Mock(return_value=(probs, error))):
+                self.assertIsNone(self.core.context_alert("", "s-cx2", 75))
+            self.assertEqual(self.core.state["agents"]["s-cx2"]["ctx_alerted"], 75)      # 判過就不再每兩分鐘問一次
+            self.assertTrue(self.core.state["agents"]["s-cx2"]["ctx_judged"])
+        self.core.state["agents"]["s-cx2"].pop("ctx_alerted", None)
+        with mock.patch("rooms.core.judge.enabled", return_value=False):               # 沒設判官：不提醒
+            self.assertIsNone(self.core.context_alert("", "s-cx2", 75))
+
+    def test_judge_sees_the_members_recent_exchanges(self):
+        room = self.other_room()
+        state = self.core._keep_member_state("s-cx2")
+        self.assertIn("最近的往來", state)
+
     def test_context_alert_wakes_the_owner_once(self):
         other = self.other_room()                                        # codex-1 是負責人，codex-2 是成員
-        got = self.core.context_alert("", "s-cx2", 73)
+        with self.batch():
+            got = self.core.context_alert("", "s-cx2", 73)
         self.assertEqual((got["type"], got["wake"]), ("notice", ["s-cx1"]))
         self.assertIn("73%", got["text"])
         self.assertIsNone(self.core.context_alert("", "s-cx2", 80))     # 同一個成員只提醒一次
         with self.assertRaises(RoomError):
             self.core.context_alert("s-cx2", "s-cx2", 90)                # 成員自己不能發
 
+    def test_context_alert_in_a_room_the_user_hosts_wakes_no_one_and_leaves_it_to_the_user(self):
+        room = self.core.create_room(USER, "使用者主持的房")["room_id"]
+        self.core.move(USER, "s-cx2", room)
+        with self.batch():
+            got = self.core.context_alert("", "s-cx2", 74)
+        self.assertEqual(got["wake"], [])
+        self.assertIn("其他成員不要處理", got["text"])
+        self.assertNotIn("開一個新成員從下一筆", got["text"])
+
     def test_context_alert_text_shows_used_and_window(self):
         self.other_room()
-        got = self.core.context_alert("", "s-cx2", 72, 144000, 200000, "fixed", 70)
+        with self.batch():
+            got = self.core.context_alert("", "s-cx2", 72, 144000, 200000, "fixed", 70)
         self.assertIn("用到 72%（14.4 萬／20 萬，固定分母，提醒門檻 70%）", got["text"])
 
     def test_member_layout_is_user_only_and_persists(self):
