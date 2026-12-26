@@ -1440,5 +1440,6 @@
 "{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3}（在 {4}）": "{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3} (in {4})",
 "⚠ 工作資料夾在家目錄 {0} 底下，隔離不完整：Claude Code 會把上層的 CLAUDE.md 和 .claude/CLAUDE.md 當成專案檔讀進來。要乾淨就把資料夾放到家目錄外面": "⚠ The working folder is under the home folder {0}, so isolation is incomplete: Claude Code reads CLAUDE.md and .claude/CLAUDE.md from the folders above it as project files. For a clean start, put the folder outside the home folder",
 "⚠ 工作資料夾還沒接上房間 hook（缺 {0}）：隔離時不載入使用者層的 hook，職位權限的把關和視窗的叫醒都不會動。跑 room isolate-hooks {1}": "⚠ The working folder does not have the room hooks yet (missing {0}): isolated members do not load user-level hooks, so role permission checks and waking an open window will not work. Run room isolate-hooks {1}",
-"{0} 的格式讀不懂，沒有改它：{1}": "Could not read the format of {0}, left it unchanged: {1}"
+"{0} 的格式讀不懂，沒有改它：{1}": "Could not read the format of {0}, left it unchanged: {1}",
+"名字 {0} 已經有人用了（是下線的成員）。接手的新成員請換個名字，例如「{0}二」": "The name {0} is already taken (by a member who is offline). Give the member taking over a different name, for example \"{0} 2\""
 }

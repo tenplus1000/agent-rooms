@@ -550,6 +550,8 @@ class Core(wakecheck.WakeCheck):
             if agent is None and spawned_by:
                 self._require_perm(spawned_by, "spawn")
             if agent is None:
+                if name and not auto_name:
+                    self._check_name_free(name, session)    # 新成員不能跟任何人同名（包括下線的），@ 才不會找錯人
                 agent = {"session": session, "kind": kind, "name": name or session[:8],
                          "room_id": None, "dnd": False, "cursor": {}, "listening_at": 0,
                          "registered_at": _now()}
@@ -572,11 +574,19 @@ class Core(wakecheck.WakeCheck):
             self._commit()
             return dict(agent)
 
+    def name_free(self, name):
+        """開新成員之前先問名字能不能用（開了對話才登記失敗，會留下沒人管的對話）。"""
+        with self.cond:
+            self._check_name_free(str(name or "").strip(), None)
+        return {"free": True}
+
     def _check_name_free(self, name, session):
         if name.lower() == USER:
             raise RoomError(tr("{0} 這個名字保留給使用者", USER))
         for sid, a in self.state["agents"].items():
             if sid != session and a["name"] == name:
+                if a.get("off"):
+                    raise RoomError(tr("名字 {0} 已經有人用了（是下線的成員）。接手的新成員請換個名字，例如「{0}二」", name))
                 raise RoomError(tr("名字 {0} 已經有人用了", name))
 
     def rename(self, actor, session, name):

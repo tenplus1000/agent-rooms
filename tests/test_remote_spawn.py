@@ -275,6 +275,7 @@ class ClaudeModelPicksClaudeAccountTest(unittest.TestCase):
         seen = {}
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(cli, "spawn_allowed", return_value={"name": "房"}), \
+                mock.patch.object(cli, "call", return_value={"free": True}), \
                 mock.patch.dict(dispatch.CLAUDE_NAMES, {"cl-a": "/h/cl"}, clear=True), \
                 mock.patch.object(dispatch, "spawn_claude", side_effect=lambda *a: seen.setdefault("claude", a) and (_ for _ in ()).throw(SystemExit("停"))), \
                 mock.patch.object(dispatch, "spawn", side_effect=lambda *a: seen.setdefault("codex", a) and (_ for _ in ()).throw(SystemExit("停"))):

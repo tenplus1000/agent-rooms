@@ -1583,6 +1583,7 @@ def spawn(actor, room_id, name, role, text, cwd, account=None, model=None, effor
     isolated：Claude 成員不吃使用者層的 CLAUDE.md、記憶、hook、MCP（見 rooms/isolate.py）。
     """
     room = spawn_allowed(actor, room_id)
+    call("GET", "/api/name_free", actor, name=name)   # 名字被用了就先停，不要開了對話才登記失敗
     if not os.path.isdir(cwd):
         sys.exit(tr("沒有這個資料夾：{0}", cwd))
     from rooms import dispatch
