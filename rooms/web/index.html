@@ -515,7 +515,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .win header .t { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .log { flex: 1; overflow: auto; padding: 8px 12px; font-size: 13px; }
 .win .wform { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
-/* 成員對話：輸入框上面那條狀態（正在開視窗、正在回答…），沒事就不佔位 */
+/* 成員對話：輸入框上面那條狀態（等它收到、正在回答…），沒事就不佔位 */
 .win .dmbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
 .win .dmbar:empty { display: none; }
 :is(#send, #clip, .wform button):disabled { opacity: .45; cursor: not-allowed; }
@@ -1791,8 +1791,8 @@ function mobileHelp() {
       "接了朋友中繼時，「個人」多一個「朋友」分頁：收信、回覆、邀請。"]],
     ["dm", "私訊", [
       "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
-      "點成員再按「私訊」，可以跟它一對一講話，房間裡的人看不到。它的視窗沒開著時會先在電腦上開好。",
-      "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「私訊主持」。背景成員和遠端成員不用開視窗。",
+      "點成員再按「私訊」，可以跟它一對一講話，房間裡的人看不到。它沒開著視窗也收得到，會在背景回答；想在電腦上看，按對話框上面的「開視窗」。",
+      "也可以點訊息上的名字開私訊；維修、常駐點職位鈕再按「私訊主持」。背景成員和遠端成員也一樣。",
       "開著對話框時，地圖上它的左側有小泡泡。它回了你還沒看，是小紅點。",
       "{0}和維修、常駐也會主動私訊你。".replace("{0}", OWNER()),
       "回答中的話會直接出現在對話裡。點「正在回答…」或「正在做…」看工具操作（要本機小幫手開著）。",
@@ -2617,8 +2617,8 @@ function openBtn(m, before) {
   return el("span", { class: "openacct" }, b, arrow);
 }
 
-// ── 成員對話：一對一私訊。按「私訊」＝開頻道、下線的標回線上、視窗沒開就用它上次的帳號開 ──────────
-const DM_SLOW = 60000, DM_LOST = 20000;    // 開視窗超過這麼久就給重試；視窗回報偶爾會漏一次，不見這麼久才當成關了
+// ── 成員對話：一對一私訊。按「私訊」＝開頻道、下線的標回線上。不用先開視窗：沒開著的由轉送程式在背景跑一輪，回答貼回來 ──────────
+const DM_SLOW = 60000;    // 開視窗超過這麼久就給重試
 // 雲端成員（Slack、叫醒網址、自己用鑰匙來讀）：沒有這台的視窗可開，訊息照它平常收房間訊息的路送，回答貼回這裡
 const dmRemote = a => !!a && a.dm_reach !== "window";
 // 每個成員都有這顆鈕：開不了視窗的由對話框說明原因；沒有路送得到的，按了講原因（以前談過的照樣開得起來看）
@@ -2651,23 +2651,36 @@ async function openDm(m, page) {
     toast(e.message);
   }
 }
-// 請小幫手開視窗；開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
-// 背景成員例外：它本來就沒有視窗，訊息由轉送程式在背景送進去、回答貼回來，不請小幫手開視窗。
-const inBackground = a => !!(a?.background && a.headless);
-const noWindow = a => inBackground(a) || dmRemote(a);
 async function dmStart(roomId) {
   const d = S.wins[roomId]?.dm; if (!d || d.asking) return;
-  Object.assign(d, { asking: true, phase: "opening", why: "", at: Date.now() });
+  if (!agentBy(d.session)?.off) return dmSync();
+  d.asking = true;
+  dmSync();
+  try { await api("POST", "/api/dm", { session: d.session }); await refresh(); } catch (e) { toast(e.message); }
+  d.asking = false;
+  dmSync();
+}
+// 「開視窗」是選用的：只是讓他在電腦上看，開的時候照樣能打字（那幾則等視窗起來才送）。開好了沒看總覽的 window（小幫手一看到視窗就回報核心）
+const dmCanOpen = a => !!a && canOpen(a) && !dmRemote(a) && !a.window && !a.off;
+async function dmWindow(roomId) {
+  const d = S.wins[roomId]?.dm; if (!d || d.phase === "asking") return;
+  Object.assign(d, { phase: "asking", why: "", at: Date.now() });
   dmSync();
   try {
-    if (agentBy(d.session)?.off) { await api("POST", "/api/dm", { session: d.session }); await refresh(); }
-    const r = noWindow(agentBy(d.session)) ? { state: "" } : await local("POST", "/local/chat", { session: d.session });
+    const r = await local("POST", "/local/chat", { session: d.session });
+    if (r.error) throw new Error(r.error);
     Object.assign(d, { phase: r.state, why: r.why || "", at: Date.now() });
   } catch (e) { Object.assign(d, { phase: "failed", why: e.message }); }
-  d.asking = false;
   await refresh();
   dmSync();
   setTimeout(dmSync, DM_SLOW + 500);
+}
+// 開視窗的進度：沒在開就是空的
+function dmOpening(d) {
+  if (d.phase === "queued") return { text: "它正在背景跑一輪，做完就開視窗…" };
+  if (["asking", "opening", "open"].includes(d.phase)) return Date.now() - d.at < DM_SLOW ? { text: "正在開視窗…" }
+    : { bad: true, text: "視窗還沒開好，看一下電腦上是不是停在確認畫面", retry: "再開一次" };
+  return d.phase === "failed" ? { bad: true, text: "開不了視窗：" + d.why, retry: "再試一次" } : null;
 }
 // 送出之後上面那條寫什麼。doing：可以點開看步驟的那顆鈕寫的字。
 // 它還在回答前一則（waiting 有東西）時又傳一則，核心的 state 會變回 sent；它在做的事沒變，那顆鈕要留著。
@@ -2761,30 +2774,15 @@ function queueSync(roomId) {
   }
   if (bottom) w.log.scrollTop = w.log.scrollHeight;
 }
-// 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad, doing }
+// 這個對話現在能不能打字、上面那條寫什麼：{ lock, text, retry（重試鈕的字）, bad, doing }。只有下線、送不到的才鎖
 function dmState(d) {
   const a = agentBy(d.session);
   if (!a) return { lock: true, text: "找不到這個成員" };
-  if (a.window && !a.off) {
-    Object.assign(d, { phase: "ready", lost: 0 });
-    return dmProgress(a);
-  }
-  if (a.dm_blocked) return { lock: true, bad: true, text: a.dm_blocked };
-  const quiet = a.background || dmRemote(a);
-  if (a.off) return d.asking ? { lock: true, text: quiet ? "正在叫回來…" : "正在開視窗…" }
-    : { lock: true, bad: true, text: "它下線了", retry: quiet ? "叫回來" : "叫回來並開視窗" };
-  if (noWindow(a)) return dmProgress(a);
-  if (d.phase === "ready") {
-    d.lost ||= Date.now();
-    if (Date.now() - d.lost < DM_LOST) { setTimeout(dmSync, DM_LOST + 500); return { text: "" }; }
-    d.phase = "closed";
-  }
-  if (d.phase === "queued") return { lock: true, text: "它正在背景跑一輪，做完就開視窗…" };
-  if (d.phase === "opening" || d.phase === "open")
-    return Date.now() - d.at < DM_SLOW ? { lock: true, text: "正在開視窗…" }
-      : { lock: true, bad: true, text: "視窗還沒開好，看一下電腦上是不是停在確認畫面", retry: "再開一次" };
-  if (d.phase === "failed") return { lock: true, bad: true, text: "開不了視窗：" + d.why, retry: "再試一次" };
-  return { lock: true, text: "它的視窗沒開著", retry: "開視窗" };        // 從通知點進來，或視窗關了
+  if (a.dm_blocked && !a.window) return { lock: true, bad: true, text: a.dm_blocked };
+  if (a.off) return d.asking ? { lock: true, text: "正在叫回來…" } : { lock: true, bad: true, text: "它下線了", retry: "叫回來" };
+  if (a.window) d.phase = "";
+  const s = dmProgress(a), opening = dmOpening(d);
+  return opening ? { ...s, ...opening } : s;
 }
 const runKey = d => JSON.stringify([!!d.busy, d.now && [d.now.name, d.now.text, d.now.since, d.now.usual]]);
 function dmSync() {
@@ -2795,6 +2793,7 @@ function dmSync() {
     if (!agentBy(w.dm.session)?.dm?.waiting?.length) showSpeech(id, w.dm, []);
     const s = dmBusy(dmState(w.dm), w.dm), strip = w.el.querySelector(".dmbar"), form = w.el.querySelector(".wform");
     if (!s.doing) doingOpen(id, w.dm, false);
+    w.el.querySelector("[data-act=window]").hidden = !dmCanOpen(agentBy(w.dm.session)) || !!w.dm.phase;
     const key = JSON.stringify([s, !!w.dm.doing]) + (s.wait ? nowKey([w.dm.session], id) + runKey(w.dm) : "");
     if (strip.dataset.key !== key) {
       strip.dataset.key = key;
@@ -2802,7 +2801,7 @@ function dmSync() {
       strip.classList.toggle("bad", !!s.bad);
       strip.replaceChildren(...(s.doing ? [doingBtn(id, w.dm, s.doing)] : []), ...(s.text ? [el("span", { text: s.text })] : []),
         ...(s.wait ? nowParts([w.dm.session], id, w.dm) : []),
-        ...(s.retry ? [el("button", { text: s.retry, on: { click: () => dmStart(id) } })] : []));
+        ...(s.retry ? [el("button", { text: s.retry, on: { click: () => s.lock ? dmStart(id) : dmWindow(id) } })] : []));
       if (bottom) w.log.scrollTop = w.log.scrollHeight;
     }
     const box = form.querySelector("textarea"), was = box.disabled;
@@ -3359,6 +3358,8 @@ async function openWin(roomId) {
     el("header", {}, el("span", { class: "t", text: r.desk || r.dm ? r.name : `${r.name}（${r.room_id}）` }),
       el("span", { class: "wtools" }),
       el("button", { class: "ico", "data-act": "find", title: "搜尋這間房的對話", "aria-label": "搜尋", on: { click: () => openFind(roomId) } }, icon("find")),
+      r.dm ? el("button", { "data-act": "window", hidden: "", text: "開視窗", title: "在電腦上開它的視窗來看。不開也能私訊",
+        on: { click: () => dmWindow(roomId) } }) : null,
       r.dm ? null : el("button", { class: "ico", "data-act": "board", title: "白板", "aria-label": "白板", on: { click: () => showBoard(roomId) } }, icon("board")),
       r.dm ? null : el("button", { class: "ico", "data-act": "folder", title: "資料夾：用檔案管理員打開這間房的資料夾（附件、成員放的檔）", "aria-label": "資料夾", on: { click: () => openFolder(roomId) } }, icon("folder")),
       r.dm ? null : el("button", { class: "mobile", "data-act": "manage", text: "管理", on: { click: () => mobileManage(roomId) } }),
@@ -4189,7 +4190,7 @@ function msgEl(e) {
       e.quote.source === "uploaded" ? "對方上傳的紀錄，未經本機驗證" : e.quote.source === "conversation" ? "對話紀錄" : "房間 " + e.quote.source}〕，判官 ${e.quote.prob}）` : ""),
     linked: `把這間跟 ${e.other_name}（${e.other}）接上了，共用白板`, unlinked: `把這間跟 ${e.other_name}（${e.other}）拉開了`,
     notice: e.text, tool_linked: `把本機工具 ${e.tool_name} 接到這間房`, tool_unlinked: `把本機工具 ${e.tool_name} 從這間房拿掉`,
-    paused: e.text, released: e.text, delivery: `${e.action === "no_reply" ? "〔沒回應〕" : "〔送不到〕"}${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
+    paused: e.text, released: e.text, delivery: `${e.action === "no_reply" ? "〔沒回應〕" : e.action === "needs_approval" ? "〔等你核准〕" : "〔送不到〕"}${e.detail || ""}`, task: `任務 ${e.task_id} ${e.action}：${e.objective || ""}` };
   const body = el("span", { class: "body" }, document.createTextNode(`${at}　${e.from_name} `),
     messageRefs(el("span", { text: words[e.type] || e.type }), e.room_id, e.at));
   return el("div", { class: "msg sys", "data-seq": e.seq }, body);
@@ -7373,7 +7374,7 @@ const TOUR_TOPICS = [
     { sel: tourDot, where: "（房裡有對話時才看得到）", phone: { text: "在點上按住約半秒，拿起來再拖：拖到另一間房就是換房，拖到 ★ 就是換負責人，拖到空白處就是離開房間。直接滑是移動畫面。不想拖，就點一下點，選單裡有「移房」。移房不會改負責人。" }, title: "拖點換房與負責人",
       text: "拖到另一間房就是換房；拖到 ★ 就是換負責人；負責人從 ★ 拖回同一間的地板就是卸任；拖到最上面的狀態列就是離開房間。移房不會改負責人，一個對話同時只負責一間。成員自己申請上任或卸任要附你說過的原話，由決策模型查證。" },
     { sel: ".pop", where: "（房裡有對話時，點一下點就會出現這個選單）", demo: { panel: "dot" }, phone: { text: "導覽替你點開了一個成員的選單。「私訊」開一個只有你和它的對話框，有新訊息時按鈕角上有紅點。「開視窗」是在你的電腦上接回它的對話。再來是改名、寫「在做什麼」。「⋯ 更多」裡有 @ 他、移房、勿擾、標下線或叫回來、「做事中先不打擾」。導覽不會按任何一顆。" }, title: "點一下點",
-      text: "導覽替你點開了一個成員的選單。外面是常用的：「私訊」開一個只有你和它的對話框（房間裡的人看不到，視窗沒開會先幫你開；有新訊息時按鈕角上有紅點），「開視窗」在電腦上接回它的對話（要本機小幫手；成員正在背景跑一輪時，那顆會變成「做完自動開」），再來是改名、寫「在做什麼」。「⋯ 更多」裡有 @ 他、移房、勿擾、標下線（下線的人不會被叫醒）或叫回來、「做事中先不打擾」和 acc。導覽不會按任何一顆。" },
+      text: "導覽替你點開了一個成員的選單。外面是常用的：「私訊」開一個只有你和它的對話框（房間裡的人看不到，它沒開著視窗也收得到；有新訊息時按鈕角上有紅點），「開視窗」在電腦上接回它的對話（要本機小幫手；成員正在背景跑一輪時，那顆會變成「做完自動開」），再來是改名、寫「在做什麼」。「⋯ 更多」裡有 @ 他、移房、勿擾、標下線（下線的人不會被叫醒）或叫回來、「做事中先不打擾」和 acc。導覽不會按任何一顆。" },
     { sel: "#svg .abadge-dot", where: "（本機有 acc、而且有建議等你決定時，成員的點右側會掛一個橘色數字；沒有就不會出現）", title: "acc 鈕與橘色數字",
       text: "點右側的橘色數字（上面狀態列的對話旁也有），或點成員選單裡的「acc」鈕，打開這個對話在 acc 裡的紀錄：等你決定的建議（可以接受或拒絕）、Super Objective 改動建議、目前的目標與完成標準、擱置的事、已結案的事和工作紀錄。數字是等你決定的建議有幾則。要本機裝了 acc、本機小幫手也開著才有。" },
     { sel: "#svg .pile", where: "（房裡有人下線時，房間裡會出現一小疊「下線 N」）", phone: { text: "房裡下線的人收成一小疊。點一下列出他們，每個人可以「叫回來」或「移出」這間房。" }, title: "房裡的「下線 N」",
@@ -7385,7 +7386,7 @@ const TOUR_TOPICS = [
   ] },
   { id: "dm", name: "私訊", steps: [
     { sel: "#memberMenu [data-dm]", where: "（點成員的點，選單裡有「私訊」）", demo: { panel: "dot" }, side: "right", title: "開一對一私訊",
-      text: "<p>按「私訊」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「私訊主持」；下線的人在「下線 N」的名單裡也有這顆。</p><p>它的視窗沒開著時會先幫你開。背景成員和遠端成員不用開視窗，回答一樣貼回對話框。沒有路送得到的成員，按了會告訴你原因。</p>" },
+      text: "<p>按「私訊」開一個只有你和它的對話框，房間裡的人看不到。也可以點訊息標題列的名字；維修、常駐是點職位鈕再按「私訊主持」；下線的人在「下線 N」的名單裡也有這顆。</p><p>不用先開它的視窗：沒開著時它在背景回答，一樣貼回對話框；背景成員和遠端成員也是。想在電腦上看，按對話框上面的「開視窗」。沒有路送得到的成員，按了會告訴你原因。</p>" },
     { sel: "#svg .dmark", where: "（開著某個成員的對話框，或它回了你還沒看時，它的點左側才有）", title: "泡泡和紅點",
       text: "<p>開著跟它的對話框時，它的點左側有一個小泡泡。它回了、你還沒看，是小紅點，看過就消掉。維修和常駐的標在職位鈕上。</p><p>負責人和維修、常駐也會主動私訊你，一樣看紅點；開了通知會推到你的裝置。</p>" },
     { title: "看它這一輪在做什麼",

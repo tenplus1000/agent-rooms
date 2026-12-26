@@ -314,12 +314,16 @@ def execute(request):
     if method != 'thread/state':
         allowed |= {'input', 'clientUserMessageId'}
     if method == 'turn/start':
-        allowed |= {'sandbox', 'model', 'effort', 'friendPeer'}       # 房間開的成員：每一輪照開成員時指定的模型與推理強度
+        allowed |= {'sandbox', 'sandboxPolicy', 'model', 'effort', 'friendPeer'}       # 房間開的成員：每一輪照開成員時指定的模型與推理強度
     for key in ('model', 'effort'):
         if key in params and (not isinstance(params[key], str) or not params[key].strip()):
             raise BridgeError(f'{key} must be a non-empty string')
     if params.get('sandbox', 'workspace-write') not in ('danger-full-access', 'workspace-write', 'read-only'):
         raise BridgeError('sandbox can only be danger-full-access, workspace-write or read-only')
+    # 使用者自己開的對話在背景跑一輪：沙盒整份照它上一輪的
+    policy = params.get('sandboxPolicy', {'type': 'readOnly'})
+    if not isinstance(policy, dict) or policy.get('type') not in ('dangerFullAccess', 'workspaceWrite', 'readOnly'):
+        raise BridgeError('sandboxPolicy type can only be dangerFullAccess, workspaceWrite or readOnly')
     if method == 'turn/steer':
         allowed.add('expectedTurnId')
     if set(params) - allowed:
@@ -362,7 +366,7 @@ def execute(request):
         outgoing = {'threadId': thread_id, 'input': inputs}
         if 'clientUserMessageId' in params:
             outgoing['clientUserMessageId'] = params['clientUserMessageId']
-        for key in ('model', 'effort'):
+        for key in ('model', 'effort', 'sandboxPolicy'):
             if key in params:
                 outgoing[key] = params[key]
         if params.get('sandbox') == 'danger-full-access':

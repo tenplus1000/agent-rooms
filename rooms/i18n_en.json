@@ -1447,5 +1447,11 @@
 "它一共收到 {0} 則派給它的訊息、發了 {1} 則。最近的往來（舊到新）：": "It has received {0} messages addressed to it and sent {1}. Recent exchanges (oldest first):",
 "（沒寫）": "(not written)",
 "別人對它說": "to it",
-"它說": "it said"
+"它說": "it said",
+"私訊": "private message",
+"正在開它的視窗，開好就送進去": "Its window is opening; this goes in as soon as it is up",
+"它的視窗開了，沒有在背景補那一輪": "Its window opened, so the follow-up turn was not run in the background",
+"這台電腦上找不到這個對話的紀錄（可能是 Windows 桌面版或別台電腦的），沒辦法在背景跑；訊息留著，在它自己的視窗打一句話就會收到": "No record of this conversation on this computer (it may be from the Windows desktop app or another computer), so it can't run in the background. The message is kept; type anything in its own window and it will arrive",
+"它正在用另一個帳號在背景跑一輪，做完再換帳號開": "It is running a turn in the background on another account; switch accounts after it finishes",
+"它停下來等你按核准。按「開視窗」就看得到它在問什麼，按完它會接著做": "It has stopped and is waiting for your approval. Press \"Open window\" to see what it is asking; it carries on once you answer"
 }

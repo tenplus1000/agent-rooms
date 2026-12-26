@@ -88,6 +88,11 @@ def _codex_windows():
     return out
 
 
+def codex_watched(session):
+    """有沒有 codex 視窗可能正開著這個對話；看不出接哪個對話的視窗也算。"""
+    return any(_resumed(args) in (None, session) for _, _, args in _codex_windows())
+
+
 def _loaded(home):
     """這個帳號背景服務載入著的對話：{對話 id: 狀態}；服務沒開回 {}。"""
     sock = os.path.join(home, "app-server-control", "app-server-control.sock")

@@ -2435,7 +2435,7 @@ def check_gateway_page(mobile):
 
 
 def check_dm(mobile):
-    """成員對話：下線的成員按「私訊」標回線上並請小幫手開視窗、開好前鎖住輸入框、來回、地圖標記、私訊裡的 @ 不流到別房。
+    """成員對話：下線的成員按「私訊」標回線上、沒有視窗也直接能打字、「開視窗」是選用的、來回、地圖標記、私訊裡的 @ 不流到別房。
     開視窗那一段用假的小幫手回應；視窗狀態照轉送程式的方式回報給測試核心。"""
     device = "手機" if mobile else "電腦"
     who, name = ("a3", "工人B") if mobile else ("a2", "工人A")
@@ -2463,17 +2463,21 @@ def check_dm(mobile):
     js(f"goneMenu(S.ov.rooms.find(r => r.room_id === '{r1}'), 100, 200)"); until(f"!!document.querySelector('.pop [data-dm={who}]')")
     check(f"{device}：下線的成員也有「私訊」鈕", js(f"!!document.querySelector('.pop [data-dm={who}]')"))
     press(f".pop [data-dm={who}]")
-    until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
+    until("!!document.querySelector('.win[data-win^=D]')"); settle()
     room = js("document.querySelector('.win[data-win^=D]').dataset.win")
     me = next(a for a in call("GET", "/api/overview")["agents"] if a["session"] == who)
-    check(f"{device}：按對話就標回線上、請小幫手開視窗一次", not me["off"] and js("__chat") == [who])
-    check(f"{device}：視窗開好前不能打字，寫正在開視窗", js(f"document.querySelector('{box}').disabled && document.querySelector('{send}').disabled")
-          and "正在開視窗" in bar() and "正在開視窗" in js(f"document.querySelector('{box}').placeholder"))
+    locked, opener = lambda: js(f"document.querySelector('{box}').disabled"), ".win[data-win^=D] [data-act=window]"
+    check(f"{device}：按私訊就標回線上，不請小幫手開視窗", not me["off"] and js("__chat") == [])
+    check(f"{device}：沒有視窗也直接能打字，狀態列不佔位", not locked() and not js(f"document.querySelector('{send}').disabled") and not bar())
     check(f"{device}：對話框沒有白板、資料夾、管理", not js("!!document.querySelector('.win[data-win^=D] :is([data-act=board],[data-act=folder],[data-act=manage])')"))
+    check(f"{device}：對話框上面有選用的「開視窗」", visible(opener) and js(f"document.querySelector('{opener}').textContent") == "開視窗")
+    shot(f"成員對話-{device}-沒有視窗")
+    press(opener); until("__chat.length")
+    check(f"{device}：按了才請小幫手開，開的時候照樣能打字", js("__chat") == [who] and "正在開視窗" in bar() and not locked() and not visible(opener))
     shot(f"成員對話-{device}-正在開視窗")
     windows(who)
-    until(f"!document.querySelector('{box}').disabled")
-    check(f"{device}：視窗開好就解鎖", not js(f"document.querySelector('{box}').disabled") and not bar())
+    until("!document.querySelector('.win[data-win^=D] .dmbar').textContent")
+    check(f"{device}：視窗開好，狀態列和鈕都收起", not locked() and not bar() and not visible(opener))
     js(f"document.querySelector('{box}').focus()")
     type_text("@主持甲 這句只給你看"); settle()
     check(f"{device}：私訊裡打 @ 不跳名單", not visible("#suggest"))
@@ -2492,12 +2496,13 @@ def check_dm(mobile):
     check_sides(f"{device}對話框", ".win[data-win^=D]")
     shot(f"成員對話-{device}-來回")
     windows()
-    check(f"{device}：視窗狀態漏報一次不會馬上鎖住", not js(f"document.querySelector('{box}').disabled"))
-    js("Object.values(S.wins).find(w => w.dm).dm.lost = Date.now() - 60000; dmSync()"); settle()
-    check(f"{device}：視窗真的關了就鎖住、給開視窗鈕", js(f"document.querySelector('{box}').disabled") and js("!!document.querySelector('.dmbar button')"))
+    check(f"{device}：視窗關了照樣能打字，「開視窗」回來", not locked() and visible(opener) and not bar())
     js("__reply = { state: 'failed', why: '這台電腦找不到這個對話' }")
-    press(".dmbar button")
-    check(f"{device}：開不了時寫出原因", "這台電腦找不到這個對話" in bar() and js(f"document.querySelector('{box}').disabled"))
+    press(opener); until("document.querySelector('.win[data-win^=D] .dmbar').textContent.includes('這台電腦找不到這個對話')")
+    check(f"{device}：開不了時寫出原因、給重試，照樣能打字", "這台電腦找不到這個對話" in bar() and "再試一次" in bar() and not locked())
+    js("__reply = { state: 'queued' }"); press(".win[data-win^=D] .dmbar button")
+    until("document.querySelector('.win[data-win^=D] .dmbar').textContent.includes('做完就開視窗')")
+    check(f"{device}：背景正在跑一輪時寫做完就開，照樣能打字", "做完就開視窗" in bar() and not locked())
     windows(who)
     js(f"closeWin('{room}')"); settle()
     if mobile:
@@ -2866,7 +2871,7 @@ def check_app_pages():
     js("$('fit').click()"); settle()
     swipe(235)
     until("!!chatId && !!S.wins[chatId]?.fromPage")
-    check("上滑開現任常駐的同一個私訊", dm and js("chatId") == dm and js("__pageChat.splice(0)") == ["r"])
+    check("上滑開現任常駐的同一個私訊", dm and js("chatId") == dm and js("__pageChat.splice(0)") == [])
     check("不帶入地圖草稿", js("!$('input').value"))
     shot("獨立頁面-412-上滑後")
     gesture((*center("#input"), 0, -136))
@@ -2903,7 +2908,7 @@ def check_app_pages():
     check("電腦輸入框旁有翻頁鈕", visible("#flipPage") and center("#clip")[0] < center("#flipPage")[0] < center("#input")[0])
     shot("獨立頁面-1400-翻頁鈕")
     click(*center("#flipPage")); until("!!document.querySelector('.win')")
-    check("電腦按鈕開同一個私訊", dm and js("document.querySelector('.win')?.dataset.win") == dm and js("__pageChat.splice(0)") == ["r"])
+    check("電腦按鈕開同一個私訊", dm and js("document.querySelector('.win')?.dataset.win") == dm and js("__pageChat.splice(0)") == [])
     shot("獨立頁面-1400-私訊")
     key("Escape"); settle()
     check("電腦關閉回地圖", no_page())
@@ -3624,9 +3629,9 @@ def check_role_dm(mobile):
         width = js(f"document.querySelector('#roombar [data-dm={who}]').offsetWidth")
         if who == "m":
             shot(f"職位對話-{device}-按鈕列")
-        press(f"#roombar [data-dm={who}]"); until("!!document.querySelector('.win[data-win^=D]') && !!window.__chat.length")
+        press(f"#roombar [data-dm={who}]"); until("!!document.querySelector('.win[data-win^=D]')"); settle()
         room, desk = js("document.querySelector('.win[data-win^=D]').dataset.win"), js(f"S.ov.rooms.find(r => r.desk === '{who}')?.room_id")
-        check(f"{device}：{kind}開的是私訊頻道，不是專屬管道", room.startswith("D") and room != desk and js("__chat.splice(0)") == [who]
+        check(f"{device}：{kind}開的是私訊頻道，不是專屬管道", room.startswith("D") and room != desk and js("__chat") == []
               and "跟 " in js("document.querySelector('.win[data-win^=D] .t').textContent"))
         call("POST", "/api/windows", sessions=[who], windows=[who]); sync()
         call("POST", f"/api/rooms/{room}/post", text="在嗎")
@@ -3644,8 +3649,8 @@ def check_role_dm(mobile):
         if who == "m":
             shot(f"職位對話-{device}-紅點")
         press_dm_busy(mobile, press, f"#roombar [data-dm={who}]", who, kind)
-        until(f"!document.querySelector('{chip} [data-dm-unread]') && __chat.length")
-        check(f"{device}：重開同一個私訊後紅點消失", js("__chat.splice(0)") == [who]
+        until(f"!document.querySelector('{chip} [data-dm-unread]')")
+        check(f"{device}：重開同一個私訊後紅點消失", js("__chat") == []
               and visible(f'.win[data-win="{room}"]') and not has(chip + " [data-dm-unread]"))
         if who == "m":
             shot(f"職位對話-{device}-重開私訊")
@@ -4415,13 +4420,13 @@ def _():
     check_target_follows()
 
 
-@section("私訊（電腦）", 30, slow=True)
+@section("私訊（電腦）", 32, slow=True)
 def _():
     device(False)
     check_dm(False)
 
 
-@section("私訊（手機）", 32, slow=True)
+@section("私訊（手機）", 34, slow=True)
 def _():
     device(True)
     check_dm(True)

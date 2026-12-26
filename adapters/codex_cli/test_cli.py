@@ -246,6 +246,20 @@ class AdapterTests(unittest.TestCase):
                 bridge.execute(request('turn/start', sandbox='anything-else'))
             ws.assert_not_called()
 
+    def test_background_turn_of_a_users_own_thread_keeps_its_policy(self):
+        # 使用者自己開的對話在背景跑一輪（私訊）：沙盒整份照帶，核准設定不能改
+        policy = {'type': 'workspaceWrite', 'writableRoots': ['/a'], 'networkAccess': False}
+        daemon = FakeDaemon(('idle', 'idle'))
+        self.execute(daemon, request('turn/start', sandboxPolicy=policy))
+        sent = [c[1] for c in daemon.calls if c[0] == 'turn/start'][0]
+        self.assertEqual(sent['sandboxPolicy'], policy)
+        self.assertNotIn('approvalPolicy', sent)
+        with patch.object(bridge, 'WS') as ws:
+            for bad in ({'sandboxPolicy': {'type': 'other'}}, {'sandboxPolicy': 'readOnly'}, {'approvalPolicy': 'never'}):
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.execute(request('turn/start', **bad))
+            ws.assert_not_called()
+
     def test_invalid_input_never_connects(self):
         with patch.object(bridge, 'WS') as ws:
             for req in [None, {}, request('turn/start', input=[]), request('turn/start', model=3), request('turn/start', effort=''),

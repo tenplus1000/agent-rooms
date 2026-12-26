@@ -3323,9 +3323,10 @@ class Core(wakecheck.WakeCheck):
         return ""
 
     def _now_view(self, session, agent):
-        """畫面用：{can, why, asked}；不歸轉送程式送的（別家的雲端成員、關著視窗的 Claude、下線或勿擾的）回 None，不顯示。"""
+        """畫面用：{can, why, asked}；不歸轉送程式送的（別家的雲端成員、下線或勿擾的）、關著視窗又沒在背景跑的 Claude 回 None，不顯示。"""
+        up = time.time() - (agent.get("window_at") or 0) < ONLINE_SECONDS       # 有視窗，或房間正在背景替它跑一輪（私訊）
         if agent.get("off") or agent["dnd"] or not (agent["kind"] == "codex" or agent["kind"] == "claude" and (
-                self._has_window(agent) or agent.get("settings") or (agent.get("headless") or {}).get("spawned"))):
+                up or agent.get("settings") or (agent.get("headless") or {}).get("spawned"))):
             return None
         block, now = self._now_block(session, agent), agent.get("now") or {}
         return {"can": not block, "why": block or now.get("why", ""), "asked": bool(now) and not now.get("why")}
@@ -3815,11 +3816,14 @@ class Core(wakecheck.WakeCheck):
                 if notify:
                     members = self._members(rid) + [self.state["rooms"][rid].get("owner")]
                     wake = [m for m in notify if m in members and m != session]
-                    # 送不到多半是房間工具本身的問題，維修直接修（叫一次就好）；對方沒回（no_reply）是它自己的事，不叫維修
-                    for sid in self._woken_on("delivery") if k == 0 and action != "no_reply" else ():
+                    # 送不到多半是房間工具本身的問題，維修直接修（叫一次就好）；對方沒回（no_reply）是它自己的事、
+                    # 等使用者按核准（needs_approval）只有他能處理，都不叫維修
+                    for sid in self._woken_on("delivery") if k == 0 and action not in ("no_reply", "needs_approval") else ():
                         if sid != session and sid not in wake:
                             wake.append(sid)
                     self._emit(rid, "delivery", session, action=action, detail=detail, wake=wake)
+                if action == "needs_approval":
+                    self._push_user("dm", rid, session)      # 他多半在手機上等回答，不說的話它就一直停著
             self._commit()
             return row
 

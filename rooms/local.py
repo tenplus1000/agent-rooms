@@ -157,6 +157,9 @@ def open_window(session, account=""):
         from rooms import windows
         if dispatch.window_open(session) or session in windows.codex_open(dispatch.ACCOUNTS):
             return {"opened": False, "why": tr("這個對話已經有視窗開著了")}
+        if any(session in windows.codex_running([h]) for h in dispatch.ACCOUNTS if os.path.realpath(h) != os.path.realpath(home)):
+            # 同一個帳號的視窗會接上正在跑的那一輪；換帳號就是兩個背景服務各寫各的
+            return {"opened": False, "why": tr("它正在用另一個帳號在背景跑一輪，做完再換帳號開")}
         why = dispatch.open_codex(session, session[:8], home, codex[1])
         return {"opened": not why, "why": why, "cwd": codex[1]}
     home = found[3]
@@ -164,13 +167,14 @@ def open_window(session, account=""):
         home = dispatch.account_home("claude", account)
         if not home:
             raise ValueError(tr("沒有這個 Claude 帳號：{0}", account))
-    if dispatch.claude_running(session):
-        return {"opened": False, "background": True, "why": tr("正在背景跑一輪，做完才能開視窗（按「做完自動開」）")}
-    if dispatch.window_alive(session):
-        return {"opened": False, "why": tr("這個對話已經有視窗開著了")}
-    # 權限模式照實際開的那個帳號的設定：選了另一個帳號時，found[2] 是原帳號設定的，不能沿用
-    mode = (dispatch.configured_mode(home) or found[4]) if home != found[3] else found[2]
-    why = dispatch.open_claude(session, session[:8], found[1], mode, home, prompt=None)
+    with dispatch.claude_gate(session):         # 看完到開之間，轉送程式不能剛好在背景開一輪
+        if dispatch.claude_running(session):
+            return {"opened": False, "background": True, "why": tr("正在背景跑一輪，做完才能開視窗（按「做完自動開」）")}
+        if dispatch.window_alive(session):
+            return {"opened": False, "why": tr("這個對話已經有視窗開著了")}
+        # 權限模式照實際開的那個帳號的設定：選了另一個帳號時，found[2] 是原帳號設定的，不能沿用
+        mode = (dispatch.configured_mode(home) or found[4]) if home != found[3] else found[2]
+        why = dispatch.open_claude(session, session[:8], found[1], mode, home, prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
 
 
