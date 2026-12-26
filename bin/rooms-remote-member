@@ -1,0 +1,9 @@
+#!/bin/sh
+# 叫醒程式：成員住在這台、核心在別台（或好幾套）時用，見 docs/remote-member.md
+# 本機設定（ROOMS_USER_ID、ROOMS_LANG…）寫在 repo 根目錄的 local.env，跟核心那邊一樣
+# macOS 12.3 以前的 readlink 沒有 -f：改用 python 算真實路徑
+HERE=$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")
+if [ -f "$HERE/../local.env" ]; then
+    set -a; . "$HERE/../local.env"; set +a
+fi
+PYTHONPATH="$HERE/.." exec python3 -P -m rooms.remote_member "$@"

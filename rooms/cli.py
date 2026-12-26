@@ -15,6 +15,7 @@ import re
 import os
 import select
 import signal
+import socket
 import sys
 import threading
 import time
@@ -24,7 +25,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
-from rooms import i18n, perms
+from rooms import i18n, perms, remote
 from rooms.friends import turn as friend_turn
 from rooms.i18n import tr
 
@@ -53,6 +54,7 @@ def call(method, path, actor=None, **params):
         data = json.dumps(params, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json", "X-Rooms-Via": "cli"})
+    remote.sign(req)
     try:
         with urllib.request.urlopen(req, timeout=70) as resp:
             i18n.heard(resp.headers)
@@ -69,6 +71,8 @@ def call(method, path, actor=None, **params):
 
 def upload_file(room, actor, path):
     """附檔：本機核心收串流（上限 2 GB，邊讀邊送，不整檔進記憶體）。"""
+    if remote.active():
+        return upload_parts(room, actor, path)
     size = os.path.getsize(path)
     query = urllib.parse.urlencode({"as": actor, "name": os.path.basename(path)})
     with open(path, "rb") as fh:
@@ -90,6 +94,57 @@ def upload_file(room, actor, path):
     if not payload.get("ok"):
         sys.exit(tr("錯誤：{0}", payload.get('error')))
     return payload["result"]
+
+
+def upload_parts(room, actor, path):
+    """遠端入口只收 base64：大檔切段，照順序送。"""
+    import base64
+    import secrets
+    size, upload = os.path.getsize(path), secrets.token_urlsafe(12)
+    with open(path, "rb") as fh:
+        offset = 0
+        while True:
+            data = fh.read(remote.PART)
+            parts = {} if size <= remote.PART else {"upload": upload, "offset": offset, "final": fh.tell() >= size}
+            got = call("POST", f"/api/rooms/{room}/upload", actor, name=os.path.basename(path),
+                       data=base64.b64encode(data).decode(), **parts)
+            offset += len(data)
+            if offset >= size:
+                return got
+
+
+def fetch_file(rel, path):
+    """把核心上的一個附件抓到這台的 path。"""
+    req = remote.sign(urllib.request.Request(f"{BASE}/api/files/{urllib.parse.quote(rel)}"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.part"
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fh:
+            while chunk := resp.read(1 << 20):
+                fh.write(chunk)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+CORE_WAIT = 8
+
+
+def use_core(name):
+    """換一套核心（room --core）：之後這個程式的呼叫都送到那套。"""
+    global BASE
+    try:
+        os.environ.update(remote.core_env(remote.config(), name))
+    except (KeyError, OSError, ValueError) as error:
+        sys.exit(tr("錯誤：{0}", error.args[0] if isinstance(error, KeyError) else error))
+    BASE = os.environ["ROOMS_URL"]
+    i18n.follow(BASE)
+    url = urllib.parse.urlsplit(BASE)
+    try:                # 那台關機時，一般呼叫要等一分多鐘才放棄：先花幾秒看連不連得上
+        socket.create_connection((url.hostname, url.port or (443 if url.scheme == "https" else 80)), CORE_WAIT).close()
+    except OSError as error:
+        raise CoreDown(tr("連不上房間核心 {0}：{1}", BASE, error))
 
 
 def current_room(actor, given=None):
@@ -543,7 +598,7 @@ def hook(spent=0.0):
     started = time.time()
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        session = payload.get("session_id", "")
+        session = remote.identity(payload.get("session_id", ""))
         event_name = payload.get("hook_event_name", "UserPromptSubmit")
         if event_name == "PreToolUse" and friend_turn.local() and not friend_turn.valid(session):
             raise SystemExit(2)
@@ -561,6 +616,8 @@ def hook(spent=0.0):
         # 轉送程式自己跑的那一輪：這一批已經帶在 prompt 裡；做事中途有人找他（例如主持叫停）照樣插話
         if not session or (os.environ.get("ROOMS_DISPATCHED") and event_name != "PostToolUse"):
             return                # 轉送程式自己跑的那一輪（背景 Claude 成員）：訊息已經帶在 prompt 裡
+        if remote.active() and event_name == "PostToolUse":
+            return remote_hook(session, event_name)
         try:
             record_turn(payload, event_name, session)
         except Exception:
@@ -668,6 +725,32 @@ def hook(spent=0.0):
         return
     finally:
         _release_background()
+
+
+REMOTE_EVERY = 10        # 隔著網路問一次要半秒以上：做事途中最多每隔這麼久問一次有沒有人找它
+
+
+def remote_hook(session, event_name):
+    """在別台機器跑的那一輪，做事途中有人找它就插話。只問一次「有沒有找我的」，不抓總覽：
+    總覽有一兩 MB，隔著網路每用一個工具就抓一次會拖慢整輪。"""
+    mark = os.environ.get("ROOMS_TURN_LOG", "") + ".asked"
+    with contextlib.suppress(OSError):
+        if time.time() - os.path.getmtime(mark) < REMOTE_EVERY:
+            return
+    with contextlib.suppress(OSError):
+        with open(mark, "w"):
+            pass
+    got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "consume": "0", "triggers_only": "1"})
+    if not (got or {}).get("events"):
+        return
+    got = dict(got, events=[remote.plain(e) for e in dm_first(got["events"])])
+    names = {r["room_id"]: r["name"] for r in _quick("GET", "/api/rooms", {"as": session}) or []}
+    if any(e.get("files") for e in got["events"]):
+        _in_background(lambda: remote.fetch(got["events"], fetch_file))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": "\n".join(
+        [tr("房間的新訊息：\n").rstrip("\n"), *(line_for(e, names, session) for e in got["events"])])}}, ensure_ascii=False), flush=True)
+    remote.note_shown(got["events"])
+    _ack_shown(session, got)
 
 
 DM_RETRY = (0, 2, 5, 10, 20, 30, 60, 60, 60)     # 核心剛好在重啟：回答不能丟，隔幾秒再交（秒）
@@ -794,7 +877,8 @@ def pre_tool(payload, session):
     friend_turn.observe(session)
     if not perms.tool_verdict(tool, given, {"edit": False}, session):
         return
-    got = _quick("GET", "/api/perms", {"session": session}) or {}
+    got = _quick("GET", "/api/perms", {"session": session})
+    got = remote.perms(got) if remote.active() else got or {}
     why = perms.tool_verdict(tool, given, got.get("perms"), session)
     if not why:
         return
@@ -873,44 +957,48 @@ def global_hook(session, event_name, full, overview, mark=""):
     lines = [line_for(e, names, session) for e in (got or {}).get("events", [])]
     if not full and not lines:
         return
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
+                                             "additionalContext": global_text(session, overview, lines, mark) if full else calls_text(lines, CONTEXT_BUDGET - 1500)}},
+                     ensure_ascii=False), flush=True)
+    _ack_shown(session, got)
+
+
+def global_text(session, overview, lines, mark="", budget=None):
+    """全域角色一輪開頭要看的：規則、公告、找它的訊息（lines）、看板、工具、行程、各房間現況。總長不超過 budget。"""
+    budget = budget or CONTEXT_BUDGET
     parts = [mark] if mark else []
-    if full:
-        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        me = next((a for a in overview["agents"] if a["session"] == session), {"name": session[:8]})
-        g = overview["globals"][session]
-        rules = MAINTAINER_RULES if g["kind"] == "maintainer" else RESIDENT_RULES
-        keeper = next((call_of(s, k, overview) for s, k in overview["globals"].items() if k["kind"] == "maintainer"),
-                      tr("維修"))
-        desk = next((r["room_id"] for r in overview["rooms"] if r.get("desk") == session), None)
-        desk_line = (tr("你自己的房是 {0}（{1} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {2}`），不另開房。", desk, USER_NAME, desk)
-                     if desk else tr("你的專屬管道還沒開（{0} 第一次不選房間跟你講話時會自動開）；開成員前先問 {1} 放哪間，不另開房。", USER_NAME, USER_NAME))
-        parts.append(tr(rules).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), name=me["name"], call=call_of(session, g, overview), session=session,
-                                  room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
-        held = (overview.get("role_perms") or {}).get(g["kind"])
-        if held:
-            parts[-1] += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
-                          tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items() if k in perms.LABELS) +
-                          (tr("；另外放行：{0}", tr("、").join(held[perms.COMMANDS])) if held.get(perms.COMMANDS) else "") +
-                          tr("。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。"))
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    me = next((a for a in overview["agents"] if a["session"] == session), {"name": session[:8]})
+    g = overview["globals"][session]
+    rules = MAINTAINER_RULES if g["kind"] == "maintainer" else RESIDENT_RULES
+    keeper = next((call_of(s, k, overview) for s, k in overview["globals"].items() if k["kind"] == "maintainer"),
+                  tr("維修"))
+    desk = next((r["room_id"] for r in overview["rooms"] if r.get("desk") == session), None)
+    desk_line = (tr("你自己的房是 {0}（{1} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {2}`），不另開房。", desk, USER_NAME, desk)
+                 if desk else tr("你的專屬管道還沒開（{0} 第一次不選房間跟你講話時會自動開）；開成員前先問 {1} 放哪間，不另開房。", USER_NAME, USER_NAME))
+    parts.append(tr(rules).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), name=me["name"], call=call_of(session, g, overview), session=session,
+                              room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
+    held = (overview.get("role_perms") or {}).get(g["kind"])
+    if held:
+        parts[-1] += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
+                      tr("、").join(f"{tr(perms.LABELS[k])} {tr('開') if v else tr('關')}" for k, v in held.items() if k in perms.LABELS) +
+                      (tr("；另外放行：{0}", tr("、").join(held[perms.COMMANDS])) if held.get(perms.COMMANDS) else "") +
+                      tr("。被擋下時照擋下的說明處理，把要改的事交給負責的房間或成員，不要找別的路繞過。"))
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
     # 重要的排前面：規則 → 公告 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
-    if full:
-        parts.extend(notice_lines(overview))
+    parts.extend(notice_lines(overview))
     if lines:
-        parts.append(calls_text(lines, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts) - 1500))
-    if full:
-        # 看板管理者每輪帶看板摘要（找你的訊息之後、各房間現況之前）；另一個全域角色不帶
-        plan = _quick("GET", "/api/plan", {"as": session})
-        if plan and plan.get("keeper") == g["kind"]:
-            parts.append(keeper_plan_text(plan, min(PLAN_BUDGET, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts) - 1500)))
-        if desk and tools_text(overview, [desk]):
-            parts.append(tools_text(overview, [desk]))
-        if calendar_text(overview):
-            parts.append(calendar_text(overview))
-        parts.append(summary_of(overview, CONTEXT_BUDGET - sum(len(x) + 2 for x in parts)))
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
-                                             "additionalContext": "\n\n".join(parts)}}, ensure_ascii=False), flush=True)
-    _ack_shown(session, got)
+        parts.append(calls_text(lines, budget - sum(len(x) + 2 for x in parts) - 1500))
+    # 看板管理者每輪帶看板摘要（找你的訊息之後、各房間現況之前）；另一個全域角色不帶
+    plan = _quick("GET", "/api/plan", {"as": session})
+    if plan and plan.get("keeper") == g["kind"]:
+        parts.append(keeper_plan_text(plan, min(PLAN_BUDGET, budget - sum(len(x) + 2 for x in parts) - 1500)))
+    if desk and tools_text(overview, [desk]):
+        parts.append(tools_text(overview, [desk]))
+    if calendar_text(overview):
+        parts.append(calendar_text(overview))
+    parts.append(summary_of(overview, budget - sum(len(x) + 2 for x in parts)))
+    return "\n\n".join(parts)
 
 
 def notice_time(iso, fmt="%Y-%m-%d %H:%M"):
@@ -1356,9 +1444,9 @@ def _quick(method, path, params, body=None):
         if wait <= 0.05:
             return None
     try:
-        with _at_most(wait), urllib.request.urlopen(urllib.request.Request(
+        with _at_most(wait), urllib.request.urlopen(remote.sign(urllib.request.Request(
                 url, data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body else None, method=method,
-                headers={"Content-Type": "application/json"} if body else {}), timeout=wait) as resp:
+                headers={"Content-Type": "application/json"} if body else {})), timeout=wait) as resp:
             i18n.heard(getattr(resp, "headers", None))
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:
@@ -1829,12 +1917,14 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="room", description=tr(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--session", help=tr("自己的 session id（agent 用）"))
     p.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", help=tr("以使用者（{0}）的身分", USER_NAME))
+    p.add_argument("--core", help=tr("送到哪一套核心（在別台機器、設定了好幾套時；不填就是叫醒這一輪的那套）"))
     p.add_argument("--room", help=tr("指定房間；agent 不填就是自己所在的那間，人在別間時也能填自己負責的那間"))
     # 同一組參數寫在子指令後面也收得到（agent 習慣寫在最後）
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--session", default=argparse.SUPPRESS)
     common.add_argument("--user", *USER_FLAG, dest="as_user", action="store_true", default=argparse.SUPPRESS)
     common.add_argument("--room", default=argparse.SUPPRESS)
+    common.add_argument("--core", default=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", required=True)
     _add = sub.add_parser
     sub.add_parser = lambda *x, **k: _add(*x, parents=[common], **k)
@@ -1956,6 +2046,7 @@ def main(argv=None):
     s.add_argument("--effort", default=None, help=tr("這個成員的推理強度（low、medium、high、xhigh、max；Codex 有的模型另有 ultra）"))
     s.add_argument("--permission-mode", dest="mode", default=None, choices=["auto", "acceptEdits", "bypassPermissions", "dontAsk"],
                    help=tr("Claude 成員的權限模式，預設 auto（沒人能按核准；房間指令一律放行）"))
+    s.add_argument("--quote", default="", help=tr("從別台機器開時要附：{0}叫你開這個成員的原話，逐字", USER_NAME))
     s.add_argument("--worktree", action="store_true", help=tr("開在獨立的程式碼副本（git worktree，自己的分支），做完用 room merge 合回來；不加就開在同一個資料夾"))
     s.add_argument("--isolated", action="store_true",
                    help=tr("Claude 成員的隔離開法：只吃工作資料夾的設定，不吃使用者層的 CLAUDE.md、記憶、hook、MCP；"
@@ -2022,7 +2113,9 @@ def main(argv=None):
     stdin_text(a)
     if a.as_user and a.session:
         sys.exit(tr("--session 和 --user 只能選一個"))
-    actor = USER if a.as_user else a.session
+    if a.core:
+        use_core(a.core)
+    actor = USER if a.as_user else remote.identity(a.session)
     if a.cmd == "hook":
         return hook(process_age())
     if a.cmd == "local":
@@ -2183,6 +2276,12 @@ def main(argv=None):
             return print(isolate.install(a.folder))
         except (RuntimeError, OSError) as error:
             sys.exit(tr("錯誤：{0}", error))
+    if a.cmd == "spawn" and remote.active():
+        # 這台開不出那台的對話：附使用者的原話申請，那台的轉送程式代開（docs/remote-spawn.md）
+        if not a.quote:
+            sys.exit(tr("錯誤：在別台機器開成員要附 {0} 的原話：spawn … --quote \"<他叫你開這個成員的那句，逐字>\"", USER_NAME))
+        return show(call("POST", f"/api/rooms/{current_room(actor, a.room)}/spawn", actor, name=a.name, role=a.role, text=a.text,
+                         quote=a.quote, account=a.account, model=a.model))
     if a.cmd == "spawn":
         return spawn(actor, current_room(actor, a.room), a.name, a.role, a.text, a.cwd or os.getcwd(), a.account,
                      a.model, a.effort, a.mode, a.worktree, a.isolated)
@@ -2271,7 +2370,10 @@ def main(argv=None):
     if a.cmd == "read":
         name = call("GET", f"/api/rooms/{room}", actor)["name"]
         page = {"before": a.before} if a.before else {"since": a.since}
-        for event in call("GET", f"/api/rooms/{room}/history", actor, limit=a.limit, **page):
+        events = call("GET", f"/api/rooms/{room}/history", actor, limit=a.limit, **page)
+        if remote.active():
+            remote.fetch(events, fetch_file)
+        for event in events:
             print(f"#{event['seq']} {local_time(event['at'], '%Y-%m-%d %H:%M:%S %Z')} " + line_for(event, name))
         return
     if a.cmd == "say":

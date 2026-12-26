@@ -40,7 +40,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import claude_run, i18n, isolate, paths, perms, procs, ptyshell, turntext, worktree
+from rooms import claude_run, i18n, isolate, paths, perms, procs, ptyshell, remote, turntext, worktree
 from rooms.i18n import tr
 from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
@@ -124,7 +124,7 @@ def call(method, path, **params):
         url += "?" + urllib.parse.urlencode(params)
     else:
         data = json.dumps(params, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = remote.sign(urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"}))
     try:
         with urllib.request.urlopen(req, timeout=70) as resp:
             i18n.heard(resp.headers)
@@ -1023,6 +1023,7 @@ def isolation(session, cwd):
 
 
 def claude_member_hint(session, member):
+    session = member.get("conversation") or session          # 在別台機器跑的：核心登記的身分不是對話的 id
     args, env = isolation(session, member["cwd"])
     if args:
         return tr("{0} CLAUDE_CONFIG_DIR={1} claude --resume {2} {3}（在 {4}）", " ".join(f"{k}={v}" for k, v in env.items()),
@@ -1895,11 +1896,7 @@ class HeadlessClaudeWorker(Worker):
         if not self.copy_ready(events):
             return
         member = self.member()
-        if prompt is None:
-            room = call("GET", f"/api/rooms/{room_id}", **{"as": self.session})
-            text = render_claude(room, self.session, events)
-        else:
-            text = prompt
+        text = self.compose(room_id, events) if prompt is None else prompt
         is_56 = claude_is_56(member)
         proc = self.launch(member, is_56)
         if not proc:                        # 視窗剛好開了：訊息還沒收下，下一圈交給視窗
@@ -1940,7 +1937,7 @@ class HeadlessClaudeWorker(Worker):
                 pass
             out.write(json.dumps({"at": time.time(), "seq": events[-1]["seq"], "code": done.returncode,
                                   "output": done.stdout[-20000:], "stderr": done.stderr[-5000:]}, ensure_ascii=False) + "\n")
-        events = events + asked             # 途中送進去的也算這一輪的：撞額度要一起倒回，沒回話要一起代貼
+        events = events + self.asked_during(asked)             # 途中送進去的也算這一輪的：撞額度要一起倒回，沒回話要一起代貼
         result, model, refusals = read_claude_output(done.stdout, done.stderr)
         said = str(result.get("result") or "")
         errored = bool(done.returncode or result.get("is_error"))
@@ -1959,13 +1956,11 @@ class HeadlessClaudeWorker(Worker):
             member["blocked_streak"] = member.get("blocked_streak", 0) + 1 if blocked else 0
         if member != before:
             self.save_member(member)
-        call("POST", "/api/touch", session=self.session)
+        self.touch()
         if (done.returncode or result.get("is_error")) and QUOTA_HIT.search(said):
             until = quota_reset(said)
             quota_until(member["account"], until)
-            for rid in last_seqs(events, room_id):     # 每間倒回這一批在那間的第一則之前
-                first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
-                call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
+            self.put_back(room_id, events)
             at = datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M")
             self.fail("quota_wait", tr("{0} 的額度用完了，這一批留著，約 {1} 重置後自動補送", member['account'], at), events)
             return
@@ -2023,6 +2018,27 @@ class HeadlessClaudeWorker(Worker):
             self.private_turn(room_id, events)
             return
         self.relay_if_silent(room_id, events, answer, retry=prompt is None)
+
+    def compose(self, room_id, events):
+        """這一輪開頭送進去的內容。"""
+        return render_claude(call("GET", f"/api/rooms/{room_id}", **{"as": self.session}), self.session, events)
+
+    def touch(self):
+        """記一次心跳。核心剛好連不上也不能打斷後面的事（例如交這一輪的回答）。"""
+        try:
+            call("POST", "/api/touch", session=self.session)
+        except Exception as error:
+            log(self.session, tr("記錄失敗"), error)
+
+    def asked_during(self, asked):
+        """這一輪做到一半才送進去的那幾則。"""
+        return asked
+
+    def put_back(self, room_id, events):
+        """這一批沒跑成（撞到額度）：放回去，之後重送。"""
+        for rid in last_seqs(events, room_id):     # 每間倒回這一批在那間的第一則之前
+            first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
+            call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
 
     def launch(self, member, is_56):
         """開這一輪的 claude -p，回那個程式；這個對話有視窗開著、或剛要開，就不開、回 None。
@@ -2918,6 +2934,8 @@ def targets(agents, slack_members, fire_members=()):
     for a in agents:
         if a["session"] in slack_members or a["session"] in fire_members:
             wanted[a["session"]] = a["kind"]
+        elif a.get("dm_reach") == "self":
+            continue                # 在別台機器跑、自己用鑰匙來拿訊息的（remote_member）：這台找不到它的對話，盯著只會報送不到
         elif (a.get("room_id") or a.get("dm")) and a["kind"] in ("codex", "claude"):
             if not a.get("off"):
                 wanted[a["session"]] = a["kind"]

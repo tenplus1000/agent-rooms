@@ -1,0 +1,22 @@
+# 叫醒程式的 systemd 範本（docs/remote-member.md）。%i 是設定檔的名字：
+#   /etc/agent-rooms-member/<名字>.json，成員跑在同名的 Linux 帳號或下面 User= 指定的帳號。
+# 安裝：改好路徑，存成 /etc/systemd/system/remote-member@.service，然後
+#   systemctl daemon-reload && systemctl enable --now remote-member@<名字>
+[Unit]
+Description=agent-rooms: wake member %i living on this machine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=member
+WorkingDirectory=/
+Environment=DISABLE_AUTOUPDATER=1 PATH=/home/member/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/agent-rooms/bin/rooms-remote-member /etc/agent-rooms-member/%i.json
+Restart=always
+RestartSec=10
+# 停止、重啟：只通知主程式，等手上那一輪做完、回答送出去；等太久也只停主程式，不砍正在跑的模型
+KillMode=process
+TimeoutStopSec=3600
+
+[Install]
+WantedBy=multi-user.target
