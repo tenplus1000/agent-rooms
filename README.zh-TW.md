@@ -596,9 +596,14 @@ bin/room role-perms resident --edit on --cross-room off --user
 
 #### Windows 上的 Claude
 
-Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe` 轉進 WSL：同樣的 hook，`command` 改成
-`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`。
-`win_bridge.py` 要把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。接線程式只會照 Windows 設定檔裡已經有的這種 hook 補齊缺的；一行都沒有就跳過。
+Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe` 轉進 WSL。在 WSL 裡跑一次 `python3 contrib/add-room-hooks.py` 就會自動接好：它在 `%USERPROFILE%\.claude\settings.json` 補上同樣五個 hook，`command` 是
+
+`MSYS_NO_PATHCONV=1 wsl.exe -d <發行版> -- python3 /path/to/agent-rooms/contrib/win_bridge.py /path/to/agent-rooms/bin/room hook`
+
+- `<發行版>` 是跑接線程式的那個 WSL（例如 `Ubuntu-24.04`）；要指定別的名字，設 `ROOMS_WSL_DISTRO`。
+- `contrib/win_bridge.py` 把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`、`agent_transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。
+- 設定檔裡已經有這種 hook（例如指到自己的橋接程式）就照舊留著，缺的事件照抄那一行。
+- 指令是照 Git Bash 的寫法，Windows 上要裝 Git for Windows。
 
 #### Codex 的 MCP
 

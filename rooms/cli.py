@@ -25,7 +25,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
-from rooms import i18n, perms, remote
+from rooms import i18n, paths, perms, remote
 from rooms.friends import turn as friend_turn
 from rooms.i18n import tr
 
@@ -690,7 +690,7 @@ def hook(spent=0.0):
         room_cmd = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "room")
         if str(payload.get("transcript_path", "")).startswith("/mnt/"):
             # Windows 那邊的 Claude（桌面版）：hook 經 wsl.exe 轉進來，它自己的 shell 要用 wsl.exe 叫房間
-            room_cmd = f"MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- {room_cmd}"
+            room_cmd = paths.from_windows(room_cmd)
         info = dict(room=room["name"], room_id=room["room_id"], name=me["name"], owner=room["owner_name"],
                     session=session, room_cmd=room_cmd, maintainer_line=maintainer_line(overview),
                     commit_line=commit_line(session, me["kind"] == "codex"),

@@ -1168,7 +1168,6 @@
 "加了 {0}": "added {0}",
 "{0} 的等待時間拉長": "made the wait of {0} longer",
 "房間 hook 都已經在了": "all room hooks are already there",
-"{0}：沒有現成的 wsl.exe 房間 hook 可以照抄，跳過（做法見 README「Windows 上的 Claude」）": "{0}: there is no existing wsl.exe room hook to copy, skipped (see \"Claude on Windows\" in the README)",
 "{0}：房間工具已經在了": "{0}: the rooms tool is already there",
 "{0}：加了房間工具（MCP）": "{0}: added the rooms tool (MCP)",
 "看或改語言：畫面、指令、送給成員的規則一起換（改只有使用者能做，例如 lang en --user）": "show or change the language of the page, commands and the rules sent to members (only the user can change it, for example lang en --user)",

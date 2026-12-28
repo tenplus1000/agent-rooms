@@ -69,6 +69,21 @@ def command():
     return f"{shlex.quote(str(ROOT / 'bin' / 'room'))} hook"
 
 
+def windows_command():
+    """Windows 版 Claude 的 hook 指令：經 wsl.exe 轉進 WSL，橋接程式先把 C:\\… 的路徑換成 /mnt/c/… 再交給 room hook。"""
+    return paths.from_windows(f"python3 {shlex.quote(str(ROOT / 'contrib' / 'win_bridge.py'))} {command()}")
+
+
+def add_windows_hooks(path):
+    """補 Windows 版 Claude 的 settings.json。那份檔裡已經有經 wsl.exe 叫這套房間的 hook，就照抄那一行（可能指到使用者自己的橋接程式）；沒有才自己組。"""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    room = f"{ROOT / 'bin' / 'room'} hook"
+    old = next((h["command"] for groups in (data.get("hooks") or {}).values() for g in groups for h in g.get("hooks", [])
+                if "wsl.exe" in h.get("command", "") and (room in h["command"] or command() in h["command"])), None)
+    return add_hooks(path, old or windows_command())
+
+
 def add_hooks(path, cmd):
     """把房間 hook 補進一份 settings.json：別的 hook 和設定都留著，已經有的不重複加，改之前備份成 .bak。回傳給人看的一行。"""
     path = Path(path)

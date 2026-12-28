@@ -596,9 +596,14 @@ Conversations that are not in any room are not affected.
 
 #### Claude on Windows
 
-Claude on Windows (for example the desktop app) runs on Windows, so the hooks go through `wsl.exe` into WSL: the same hooks, with `command` set to
-`MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- python3 <win_bridge.py> /path/to/agent-rooms/bin/room hook`.
-`win_bridge.py` has to turn `C:\...` paths in the hook JSON (`cwd`, `transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command. The setup script only fills in missing hooks by copying such a hook already present in the Windows settings file; if there is none, it skips the file.
+Claude on Windows (for example the desktop app) runs on Windows, so its hooks go through `wsl.exe` into WSL. Running `python3 contrib/add-room-hooks.py` once inside WSL sets this up: it adds the same five hooks to `%USERPROFILE%\.claude\settings.json`, with `command` set to
+
+`MSYS_NO_PATHCONV=1 wsl.exe -d <distro> -- python3 /path/to/agent-rooms/contrib/win_bridge.py /path/to/agent-rooms/bin/room hook`
+
+- `<distro>` is the WSL distribution the setup script runs in (for example `Ubuntu-24.04`); set `ROOMS_WSL_DISTRO` to use another name.
+- `contrib/win_bridge.py` turns `C:\...` paths in the hook JSON (`cwd`, `transcript_path`, `agent_transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command.
+- If the settings file already has such a hook (for example one pointing at your own bridge script), it is kept, and missing events copy that line.
+- The command is written for Git Bash, so Git for Windows must be installed.
 
 #### Codex MCP
 

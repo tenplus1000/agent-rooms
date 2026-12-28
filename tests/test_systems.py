@@ -53,6 +53,30 @@ class SystemDetection(unittest.TestCase):
                     mock.patch("shutil.which", return_value=None):
                 self.assertEqual(raw(), Path("/mnt/c/Users/a"))
 
+    @covers("rooms.paths.wsl_distro", os=("darwin", "wsl", "linux"))
+    def test_distro_name(self):
+        raw = paths.wsl_distro.__wrapped__
+        run = lambda root: mock.patch("subprocess.run", side_effect=fake_run({("wslpath", "-w", "/"): root}))
+        with mock.patch.dict(os.environ, {"ROOMS_WSL_DISTRO": "", "WSL_DISTRO_NAME": "Ubuntu-24.04"}):
+            for name in ("darwin", "linux"):
+                with simulate(name):
+                    self.assertIsNone(raw())
+            with simulate("wsl"):
+                self.assertEqual(raw(), "Ubuntu-24.04")
+                os.environ["WSL_DISTRO_NAME"] = ""            # 系統服務裡沒有這個變數：問 wslpath
+                for root, want in (("\\\\wsl.localhost\\Debian\\\n", "Debian"), ("\\\\wsl$\\Ubuntu-24.04\\\n", "Ubuntu-24.04"), ("", None)):
+                    with run(root):
+                        self.assertEqual(raw(), want)
+                with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                    self.assertIsNone(raw())
+
+    def test_command_as_windows_calls_it(self):
+        for name, want in (("Ubuntu-24.04", "MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- /r/bin/room"),
+                           ("My Linux", "MSYS_NO_PATHCONV=1 wsl.exe -d 'My Linux' -- /r/bin/room"),
+                           (None, "MSYS_NO_PATHCONV=1 wsl.exe -- /r/bin/room")):
+            with mock.patch.object(paths, "wsl_distro", return_value=name):
+                self.assertEqual(paths.from_windows("/r/bin/room"), want)
+
 
 class Procs(unittest.TestCase):
     MAC = {("ps", "-p", "42", "-o", "args="): "/usr/local/bin/codex resume\n",

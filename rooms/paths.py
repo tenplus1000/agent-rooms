@@ -2,6 +2,7 @@
 
 import functools
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -42,6 +43,29 @@ def windows_home():
         return Path(path) if path else None
     except Exception:
         return None
+
+
+@functools.lru_cache(maxsize=1)
+def wsl_distro():
+    """這個 WSL 發行版在 Windows 那邊的名字（wsl.exe -d 後面要接的，例如 Ubuntu、Ubuntu-24.04）；不是 WSL 或問不到就回 None。"""
+    if system() != "wsl":
+        return None
+    name = os.environ.get("ROOMS_WSL_DISTRO", "").strip() or os.environ.get("WSL_DISTRO_NAME", "").strip()
+    if name:
+        return name
+    try:        # 系統服務、背景開的程式沒有 WSL_DISTRO_NAME：根目錄的 Windows 路徑是 \\wsl.localhost\<名字>\（舊版是 \\wsl$\<名字>\）
+        root = subprocess.run(["wslpath", "-w", "/"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parts = [p for p in root.split("\\") if p]
+    return parts[1] if len(parts) > 1 else None
+
+
+def from_windows(command):
+    """Windows 那邊的 Claude（shell 是 Git Bash）要怎麼叫 WSL 裡的這條指令。"""
+    name = wsl_distro()
+    # MSYS_NO_PATHCONV：不讓 Git Bash 把 /home/… 改寫成 C:/Program Files/Git/home/…
+    return "MSYS_NO_PATHCONV=1 wsl.exe " + (f"-d {shlex.quote(name)} " if name else "") + f"-- {command}"
 
 
 def acc_sessions():
