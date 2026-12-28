@@ -1,4 +1,4 @@
-"""邀請人那台：一套已經設好中繼的測試核心，加上有 HTTPS 的測試中繼。跑在自己的容器，用同一份公開版內容。
+"""邀請人那台：一套已經設好中繼的測試核心，加上有 HTTPS 的測試中繼；另外一套什麼都沒設的核心，是陌生人再邀的人（聽 8785）。跑在自己的容器，用同一份公開版內容。
 
   python inviter.py <公開版資料夾> <中繼網域>     （核心聽 8775，中繼聽 443）
 憑證是臨時自簽的；check.py 另外把它加進陌生人核心的信任清單（正式的中繼用公開憑證，不用這一步）。
@@ -35,4 +35,6 @@ threading.Thread(target=queue.serve_forever, daemon=True).start()
 relay.HOST = "127.0.0.1"
 # 邀請人的核心在同一台，也走同一個 HTTPS 網址
 os.environ["SSL_CERT_FILE"] = str(data / "cert.pem")
+subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from rooms import server; server.serve('/third', '0.0.0.0', 8785)", root],
+                 env=dict(os.environ, ROOMS_USER_ID="ho", ROOMS_USER_NAME="小何"))
 server.serve(str(data), "0.0.0.0", 8775)

@@ -73,7 +73,7 @@ def check():
         guest = turn.read(cores[1].data / "friends" / "config.json")
         for name in ("guest", "desktop", "android"):
             assert (root / (name + "-home") / ".config/agent-rooms/keys/user.key").stat().st_mode & 0o777 == 0o600
-        assert guest == dict(name="小林", origin=origin, wake_enabled=True, guarded_sessions={}), guest
+        assert guest == dict(name="小林", origin=origin, wake_enabled=True), guest
 
 
 if __name__ == "__main__":

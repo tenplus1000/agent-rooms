@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -128,11 +129,43 @@ def check():
         phone = enter(b)
         expect(phone.locator(".letter").first).to_be_visible()
         shot(b, "phone-personal")
+
+        def assistant_writes(text):
+            """The guest's contact assistant asks to send a letter, as `room friend send` does."""
+            urllib.request.urlopen(urllib.request.Request(dest + "api/friends/send", json.dumps(
+                {"as": "assistant", "to": "小安", "text": text}).encode(), {"Content-Type": "application/json"}), timeout=10).read()
+
+        mail = phone.locator(".draft")
+        assistant_writes("週六的活動我可以帶點心。")
+        assistant_writes("這封不寄。")
+        expect(mail).to_have_count(2)
+        expect(mail.first).to_contain_text("待核准 · 給 小安 的信 · 維修 寫的")
+        expect(phone.locator("#friends")).to_contain_text("2 封待核准")
+        expect(b.locator("[data-mecard]")).to_contain_text("朋友 2")
+        mail.first.scroll_into_view_if_needed()
+        shot(b, "phone-assistant-letter")
+        click(mail.last, "不寄")
+        click(phone, "確認")
+        expect(mail).to_have_count(1)
+        click(mail, "修改")
+        phone.locator("#letter").fill("週六我帶點心和飲料。")
+        click(phone, "預覽全文")
+        expect(mail).to_have_count(1)       # the rewritten letter takes the place of the assistant's
+        expect(mail).to_contain_text("週六我帶點心和飲料。")
+        assistant_writes("另外，停車場在東門旁邊。")
+        expect(mail).to_have_count(2)
+        click(mail.last, "確認送出這一則")
+        expect(mail).to_have_count(1)
+        click(mail, "確認送出這一則")
+        expect(mail).to_have_count(0)
+        expect(b.locator("[data-mecard]")).not_to_contain_text("朋友")
         b.click("[data-metab=cal]")
         expect(b.locator(".mep iframe")).to_have_count(0)
 
         left = enter(a)
         expect(left.locator("#grid")).to_be_visible()
+        expect(left.locator(".letter:not(.mine)")).to_have_count(3)
+        assert "這封不寄" not in left.locator("#page").inner_text() and "帶點心。" not in left.locator("#page").inner_text()
         c.goto(local)
         paste = enter(c)
         expect(paste.locator("#setup")).to_be_visible()
@@ -164,7 +197,7 @@ def check():
         for p in (b, c, d):
             expect(p.locator(".friend-key")).to_have_count(0)
         assert not errors, errors
-        print("PASS 412/1400 cores without configuration or typed key connect by link, paste and App handoff, refusals, owner bearer, deep link, pairing, send, notification route, unread/read and reply", flush=True)
+        print("PASS 412/1400 cores without configuration or typed key connect by link, paste and App handoff, refusals, owner bearer, deep link, pairing, send, notification route, unread/read, reply and letters written by the assistant (hold, discard, rewrite, approve)", flush=True)
 
 
 if __name__ == "__main__":

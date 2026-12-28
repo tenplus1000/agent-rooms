@@ -37,7 +37,8 @@ PRIVATE = ("100.64.0.0/10", "10.0.0.0/8", "192.168.0.0/16")
 # 整趟要跑的每一項。少一項、多一項、沒跑到，都不算過（verdict）
 INSTALL = ("isolated", "readme", "links", "clone", "settings", "language", "core", "hooks", "hooks-again", "dispatch", "service")
 BROWSER = ("page", "empty-map", "new-room", "folder", "new-talk", "hook-registers", "drag-in", "reply", "window-button",
-           "friends-entry", "friends-no-key", "friends-join", "friends-letters", "no-errors")
+           "friends-entry", "friends-no-key", "friends-join", "friends-letters", "friends-invite", "friends-away", "friends-told", "friends-reply",
+           "friends-assistant", "friends-auto", "friends-busy", "friends-full", "no-errors")
 
 
 class Broken(Exception):
@@ -274,7 +275,8 @@ class Check:
         for line in talk.stdout:
             row = json.loads(line)
             if "ask" in row:
-                done = self.alex(row["ask"], 60)
+                done = self.alex(row["ask"], 120) if row.get("on") != "inviter" else sh(
+                    "docker", "exec", "-e", "ROOMS_USER_ID=ann", "-w", "/public", self.inviter, "sh", "-c", row["ask"], check=False)
                 talk.stdin.write(json.dumps(dict(out=done.stdout, code=done.returncode)) + "\n")
                 talk.stdin.flush()
             else:

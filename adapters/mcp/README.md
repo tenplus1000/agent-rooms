@@ -61,6 +61,8 @@ MCP 伺服器的環境變數裡沒有對話 id，同一個背景服務的多個�
 | `room_say` | `room_id?`, `text`, `files?`, `quotes?` | `POST /api/rooms/{room_id}/post`；`quotes` 是使用者原話，先用 `GET /api/quote` 查，查無再用這台的 HS 查 |
 | `room_quote` | `text`, `at?`, `conversation?` | `GET /api/quote`；查無再用這台的 HS 查 |
 | `room_dm` | `text`, `files?` | `POST /api/dm`（開自己和使用者的對話頻道）→ `POST /api/rooms/{那個頻道}/post`；負責人和全域角色才能用 |
+| `room_friends` | — | `GET /api/friends/list`；只有使用者指定的聯絡助手能用 |
+| `room_friend_send` | `friend`, `text` | `POST /api/friends/send`；逐封核准時先等使用者核准（`held: true`），自動回覆時直接寄 |
 | `room_whiteboard_get` | `room_id?` | `GET /api/rooms/{room_id}/whiteboard` |
 | `room_whiteboard_set` | `room_id?`, `text` | `PUT /api/rooms/{room_id}/whiteboard` |
 | `room_threads` | `room_id?`, `all?` | `GET /api/rooms/{room_id}/threads` |

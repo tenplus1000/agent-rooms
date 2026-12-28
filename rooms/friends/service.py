@@ -33,12 +33,11 @@ def configure(core, account=None):
         with pin.open("x", encoding="utf-8") as out:
             out.write(client.origin)
     require(pin.read_text(encoding="utf-8") == client.origin)
-    allowed = settings.get("guarded_sessions", {}) if settings.get("wake_enabled", True) is True else {}
-    contacts = turn.contacts(directory / "turns", allowed)
-    box = Inbox(core, plain(settings["name"], 60), client, contacts)
+    letters = turn.Letters(core, enabled=settings.get("wake_enabled", True) is True)
+    box = Inbox(core, plain(settings["name"], 60), client, letters)
     box.invite_base = "agentrooms://friends/"
     box.on_letter = core.friend_notification
-    core.friends = box
+    core.letters, core.friends = letters, box
     return box
 
 
@@ -96,7 +95,7 @@ def connect(core, data):
         directory.mkdir(mode=0o700, exist_ok=True)
         config, pin = directory / "config.json", directory / "trusted-origin"
         pinned = pin.exists()
-        turn.write(config, dict(name=name, origin=msg["relay"], wake_enabled=True, guarded_sessions={}))
+        turn.write(config, dict(name=name, origin=msg["relay"], wake_enabled=True))
         try:
             start(core, account)
         except Exception:

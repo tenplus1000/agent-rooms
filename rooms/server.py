@@ -49,7 +49,7 @@ SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
 #    （text=1 和 fcm 登記的 text 不升版：舊核心不認得就照舊不帶內容，App 不必擋。）
 API_HEADER, API = "X-Rooms-Api", 2
 
-LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/not_now", "/api/clipboard", "/api/notice", "/api/wake_check")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
+LOCAL_ONLY = ("/api/keys", "/api/pubkeys", "/api/global", "/api/role_title", "/api/role_perms", "/api/windows", "/api/autonames", "/api/accounts", "/api/spawn_queue", "/api/dm/answer", "/api/dm/typed", "/api/letters", "/api/not_now", "/api/clipboard", "/api/notice", "/api/wake_check")   # 發鑰匙、登記公鑰、指定全域角色只在本機做
 
 INDEX_HTML = Path(__file__).parent / "web" / "index.html"
 # 網頁殼的靜態檔（不用鑰匙）：分頁圖示（瀏覽器也會自己來要 /favicon.ico，一併給 SVG）、PWA 的 manifest、
@@ -568,6 +568,13 @@ def make_handler(core, remote=False):
                 return core.hosts(actor)
             if method == "GET" and path == "/api/quote":
                 return core.verify_quote(actor, a.get("session", ""), a.get("at", ""), a.get("text", ""))
+            if (method, path) in (("GET", "/api/friends/list"), ("POST", "/api/friends/send")):
+                if not core.friends:
+                    raise RoomError(tr("這套核心還沒接上朋友功能，主人可在「個人 → 朋友」貼上邀請連結"), 409)
+                from rooms.friends import contact
+                if method == "GET":
+                    return contact.listing(core.friends, actor)
+                return contact.send(core.friends, actor, a.get("to"), a.get("text"))
             if path == "/api/friends":
                 if core.identity_for_key(self._bearer_token()) != USER:
                     raise RoomError("Owner bearer required", 403 if self._bearer_token() else 401)
@@ -582,6 +589,8 @@ def make_handler(core, remote=False):
                     view["remote"] = True      # 網頁靠它分入口：工具換票只有遠端入口能做
                 if core.friends and core.identity_for_key(self._bearer_token()) == USER:
                     view["friend_unread"] = core.friends.unread
+                if core.friends and (told := core.friends.told(actor)):
+                    view["contact"] = told          # 只給聯絡助手自己：每一輪的提示要用
                 return roster.slim(view) if a.get("slim") in ("1", "true") else view      # 網頁要精簡版；沒說的照舊給完整的
             if method == "GET" and path == "/api/offline":
                 return core.offline(actor, a.get("room") or None, a["sids"].split(",") if "sids" in a else None)
@@ -647,7 +656,8 @@ def make_handler(core, remote=False):
                 flag = lambda k, d: str(a.get(k, d)).lower() in ("1", "true")
                 got = core.listen(a["session"], float(a.get("wait", 50)), int(a.get("limit", 200)),
                                    triggers_only=flag("triggers_only", "0"), consume=flag("consume", "1"),
-                                   heartbeat=flag("heartbeat", "1"), now_only=flag("now_only", "0"), dm_alone=remote)
+                                   heartbeat=flag("heartbeat", "1"), now_only=flag("now_only", "0"), dm_alone=remote,
+                                   letters=not remote and flag("letters", "0"))
                 return self._explain_posts(got) if remote else got
             if method == "POST" and path == "/api/send_now":
                 return core.send_now(actor, a["session"])
@@ -671,9 +681,21 @@ def make_handler(core, remote=False):
                 return core.dm_read(actor, a.get("session", ""), int(a.get("since") or 0), int(a.get("limit") or 50),
                                     int(a["before"]) if a.get("before") else None)
             if method == "POST" and path == "/api/dm/answer":
-                return core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
-                                      float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"),
-                                      final=a.get("final") is not False)
+                got = core.dm_answer(a["session"], a.get("text", ""), a.get("turn", ""), a.get("seqs"), a.get("why", ""),
+                                     float(a["ended"]) if a.get("ended") else None, a.get("parts"), a.get("typed"),
+                                     final=a.get("final") is not False)
+                if got.get("letter") and core.friends:
+                    core.friends.answered(**got.pop("letter"))
+                return got
+            if method == "POST" and path.startswith("/api/letters/"):
+                if path == "/api/letters/owner":
+                    return core.owner_typed(a["session"])
+                if core.letters and path == "/api/letters/take":
+                    return core.letters.take(a["session"], a.get("busy") in (True, "1", "true", 1))
+                if core.letters and path == "/api/letters/started":
+                    return core.letters.started(a["session"], a.get("turn"))
+                if core.letters and path == "/api/letters/blocked":
+                    return core.letters.why(a["session"], a.get("why"))
             if method == "POST" and path == "/api/dm/typed":
                 return core.dm_typed(a["session"], a.get("text", ""), a.get("turn", ""))
             if method == "POST" and path == "/api/accounts":

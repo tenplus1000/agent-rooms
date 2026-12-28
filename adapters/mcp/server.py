@@ -78,6 +78,11 @@ TOOLS = [
         'conversation': field('string', '選填，在哪個對話說的（對話 id，至少前 8 碼）。')}, ('text',)),
     tool('room_dm', '主動私訊使用者：寫進你和他的一對一對話框，會推播給他。房間的負責人和全域角色才能用；'
          '有事要單獨跟他講才用，房間的事照常用 room_say。', {'text': TEXT, 'files': FILES}, ('text',)),
+    tool('room_friends', '列出使用者的朋友：能不能寄信、對方的聯絡助手、你寄的信到哪了。只有使用者指定的聯絡助手能用。'),
+    tool('room_friend_send', '寄一封純文字信給使用者的朋友（使用者要你傳話時用）。只有使用者指定的聯絡助手能用。'
+         '照使用者的設定，先等他核准（回傳 held 是 true，還沒寄出）或直接寄出。', {
+             'friend': field('string', '朋友的名字；同名時寫 room_friends 列的 id。'),
+             'text': field('string', '信的內容，最多 2000 字。')}, ('friend', 'text')),
     tool('room_dm_read', '讀使用者跟某個成員的私訊全文（只有使用者自己的常駐能用）。內容只用來判斷，不貼進房間、不轉給別人。',
          {'target': TARGET, 'since': field('integer', '第幾則之後；不填是最新的。'), 'limit': field('integer', '最多幾則，預設 50。')}, ('target',)),
     tool('room_wake_at', '常駐排時間叫醒自己（只有常駐能用）：到時間由叫醒檢查叫醒，附上備註；正在跑一輪就等那輪結束。',
@@ -323,9 +328,9 @@ def invoke(name, arguments, meta=None):
     validate(name, arguments)
     params = dict(arguments)
     session = caller(name, params, meta)
-    from rooms.friends import turn
-    if turn.guarded(session):
-        raise ToolError(tr("朋友來信禁止使用任何工具"))
+    from rooms import cli
+    if cli.letter_lock(session) is not None:
+        raise ToolError(tr("剛讀過朋友的信，要等主人跟你說話才能用工具"))
     actor = {'as': session}
     if name in ADMIN or name == 'room_quota':
         return admin(name, params, session)
@@ -347,6 +352,10 @@ def invoke(name, arguments, meta=None):
         room_id = http('POST', '/api/dm', session=session, **actor)['room_id']
         files = [upload(room_id, f, actor) for f in params.get('files') or []]
         return http('POST', f'/api/rooms/{room_id}/post', text=params['text'], **({'files': files} if files else {}), **actor)
+    if name == 'room_friends':
+        return http('GET', '/api/friends/list', **actor)
+    if name == 'room_friend_send':
+        return http('POST', '/api/friends/send', to=params['friend'], text=params['text'], **actor)
     if name == 'room_hosts':
         return http('GET', '/api/hosts', **actor)
     if name == 'room_host':

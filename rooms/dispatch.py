@@ -441,9 +441,9 @@ def user_active(session, last_sent):
 
 def render(room, session, events):
     """送進 Codex 的內容：房間規則（它沒有房間 hook）＋這一批訊息。"""
-    from rooms.cli import notice_lines
+    from rooms.cli import contact_lines, notice_lines
     overview = call("GET", "/api/overview", **{"as": session})
-    notices = notice_lines(overview)
+    notices = notice_lines(overview) + contact_lines(overview, session, codex=True)
     if is_dm(events):
         return render_dm(events, notices)
     from rooms.cli import CODEX_RULES as RULES, codex_global_rules, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
@@ -660,7 +660,10 @@ class Worker(threading.Thread):
             try:
                 self.check_user()
                 got = call("GET", "/api/listen", session=self.session, wait=30, triggers_only=1,
-                           consume=0, heartbeat=0)
+                           consume=0, heartbeat=0, **self.letters())
+                if got.get("letter"):
+                    self.read_letter()
+                    continue
                 off = got.get("off")
                 if off and last_seen(self.session) > off["at"] + OWN_ECHO:
                     #使用者回到這個對話打字了：標回線上，留著的訊息下一圈就補送
@@ -686,6 +689,47 @@ class Worker(threading.Thread):
                 log(self.session, tr("錯誤"), error)
                 time.sleep(BACKOFF["error"])
 
+    def letters(self):
+        """能不能收朋友的信：開著（房間開的成員不用視窗）、閒著，而且這一輪擋得住工具。Codex 用唯讀沙盒擋寫檔；
+        沙盒管不到它另外接的 MCP 工具，接了又沒有 PreToolUse hook 就不收，把原因給使用者看。"""
+        if not wants_letters(self.session):
+            return {}
+        member = codex_member(self.session)
+        if not member and not window_open(self.session) or codex_turn_running(self.session):
+            return {}
+        extra = codex_other_tools(member.get("home") or _seen_home(self.session))
+        if extra:
+            call("POST", "/api/letters/blocked", session=self.session,
+                 why=tr("這個 Codex 帳號另外接了工具（{0}），讀信那一輪擋不住", tr("、").join(extra)))
+            return {}
+        return {"letters": 1}
+
+    def read_letter(self):
+        """朋友的信自己一輪、唯讀沙盒。原本的沙盒先記下來，使用者之後說話時還給它。"""
+        where = locate(self.session)
+        kind, sock, _ = where or ("", None, "")
+        state, error = adapter("cli", sock, {"method": "thread/state", "params": {"threadId": self.session}}) if kind == "cli" and sock else ({}, "closed")
+        status = (state.get("threadRuntimeStatus") or {}).get("type") if not error else ""
+        ready = status == "idle" or status == "notLoaded" and bool(codex_member(self.session))
+        policy = codex_last_policy(self.session).get("sandboxPolicy") if ready else None
+        if policy and (policy["type"] != "readOnly" or not letter_sandbox(self.session)):      # 唯讀可能是上一封信留下的
+            letter_sandbox(self.session, policy)
+        letter = call("POST", "/api/letters/take", session=self.session, busy=not ready)
+        if not letter:
+            time.sleep(2)
+            return
+        chosen = codex_member(self.session)
+        result, error = adapter("cli", sock, {"method": "turn/start", "params": {
+            "threadId": self.session, "input": [{"type": "text", "text": letter["text"]}], "sandbox": "read-only",
+            **{k: v for k, v in chosen.items() if v and k in ("model", "effort")}}})
+        turn = ((result or {}).get("turn") or {}).get("id") or ""
+        self.last_sent = time.time()
+        if error or not turn:
+            call("POST", "/api/dm/answer", session=self.session, text="", why=tr("這封信沒有送進 Codex：{0}", error or tr("沒有回應")))
+            return
+        call("POST", "/api/letters/started", session=self.session, turn=turn)
+        self.note("letter", tr("朋友的信送進去了，等它轉述"))
+
     def confirm_closed(self, wait=10):
         """看起來沒載入（notLoaded）時，隔一下再問一次：剛好在換輪、服務剛重啟時會短暫問不到，
         一次就標下線會誤判（2026-12-15 編曲：交件後立刻被標「視窗關了」）。兩次都沒載入才算關了。"""
@@ -708,10 +752,6 @@ class Worker(threading.Thread):
 
     def deliver(self, room_id, events):
         from rooms import windows
-        from rooms.friends import turn as friend_turn
-        if friend_turn.guarded(self.session):
-            self.hold(1)
-            return
         where = locate(self.session)
         if where is None:
             self.fail("not_found", tr("找不到這個 Codex 對話的紀錄（不是 Codex，或還沒開始過）"), events)
@@ -809,9 +849,9 @@ class Worker(threading.Thread):
         if kind == "cli" and method == "turn/start":
             chosen = codex_member(self.session)       # 開成員時指定的模型／推理強度，每一輪都帶上
             params.update({k: v for k, v in chosen.items() if v and k in ("model", "effort")})
-        if friend_turn.guarded(self.session):
-            self.hold(1)
-            return
+        if method == "turn/start" and "sandbox" not in params and (saved := letter_sandbox(self.session)) \
+                and codex_last_policy(self.session).get("sandboxPolicy", {}).get("type") == "readOnly":
+            params["sandboxPolicy"] = saved         # 讀朋友來信那一輪改成了唯讀，Codex 會一直沿用：還給它原本的
         result, error = adapter(kind, sock, {"method": method, "params": params})
         if error and "No message sent" in error:
             log(self.session, tr("狀態剛好變了，重試"), error)
@@ -822,6 +862,8 @@ class Worker(threading.Thread):
                       "關掉那個視窗、用 {0} 重開後會自動補送", resume_hint(self.session, window_holder(self.session))), events)
             self.hold(BACKOFF["detached"])
             return
+        if method == "turn/start":
+            letter_sandbox(self.session, clear=True)
         # 送出去了，或結果不確定：都推進游標，不自動重送
         turn = result if isinstance(result, dict) else {}
         turn = (turn.get("turn") or {}).get("id") or turn.get("turnId") or ""      # turn/start、turn/steer 的回應欄位不同
@@ -926,8 +968,81 @@ def codex_turn_ends(thread_id):
     return ends
 
 
+_contacts = set()          # 使用者指定的聯絡助手（主迴圈每圈更新）
+
+
+def wants_letters(session):
+    return session in _contacts
+
+
+def codex_other_tools(home):
+    """這個 Codex 帳號接了哪些房間以外的 MCP 工具；有房間的 PreToolUse hook 就回空的，那些工具它擋得住。"""
+    import tomllib
+    try:
+        with open(os.path.join(home or "", "config.toml"), "rb") as fh:
+            servers = tomllib.load(fh).get("mcp_servers") or {}
+    except (OSError, ValueError):
+        return []
+    others = sorted(n for n, s in servers.items() if n != "agent-rooms" and isinstance(s, dict) and s.get("enabled") is not False)
+    return others if others and not isolate.locks_tools(os.path.join(home, "hooks.json")) else []
+
+
+def letter_sandbox(session, policy=None, clear=False):
+    """讀信之前這個 Codex 對話用的沙盒（policy：記下來；clear：還過了，忘掉）。"""
+    path = os.path.expanduser(f"~/.local/state/agent-rooms/letter-sandbox/{session}.json")
+    if policy:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(policy, fh)
+    try:
+        if clear:
+            return os.remove(path)
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+LETTER_LOST = 10           # 讀信那一輪沒在跑了、也沒交回話，過這麼久就當它斷了（Stop hook 交回話要幾秒）
+_letters_quiet = {}        # {session: 從什麼時候起沒看到它在跑}
+
+
+def codex_last_start(session):
+    """這個 Codex 對話最近一輪是什麼時候開始的。"""
+    path = codex_rollout(session)
+    for line in reversed(_tail_lines(path, 1_000_000) if path else []):
+        if '"task_started"' in line:
+            try:
+                return datetime.datetime.fromisoformat(json.loads(line)["timestamp"].replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError):
+                continue
+    return 0
+
+
+def letter_ends(agents, now=None):
+    """讀朋友來信的那一輪，沒有 hook 可以說它結束的兩種情況：
+      - 被按掉、視窗關了：跟核心說它沒讀完，工具才等得到使用者來解開
+      - Codex 的視窗：讀完之後又開始的一輪，一定是使用者自己打的（工具鎖著時房間什麼都不送），把工具還給它"""
+    now = now or time.time()
+    _contacts.clear()
+    _contacts.update(a["session"] for a in agents if a.get("contact"))
+    for a in agents:
+        sid, letter = a["session"], a.get("letter")
+        if not letter:
+            _letters_quiet.pop(sid, None)
+            continue
+        if not letter["reading"]:
+            if a.get("kind") == "codex" and codex_last_start(sid) > letter["at"] + 1:
+                call("POST", "/api/letters/owner", session=sid)
+            continue
+        if in_turn(sid) or a.get("kind") == "claude" and hook_waiting(sid) and now - letter["at"] < LETTER_LOST:
+            _letters_quiet.pop(sid, None)
+        elif now - _letters_quiet.setdefault(sid, now) >= LETTER_LOST:
+            _letters_quiet.pop(sid)
+            call("POST", "/api/dm/answer", session=sid, text="", why=tr("它讀信讀到一半停了，沒有轉述完。"))
+
+
 BACKGROUND_SETTLE = 5     # 沒對到私訊的一輪，結束這麼久之後才當成背景：剛插進去的私訊，核心可能還沒記到是哪一輪（秒）
-FRIEND_REPLY = re.compile(r"\s*\[[0-9a-f]{32}\]")      # 朋友來信那一輪的回答開頭（rooms/friends/turn.py 的 ticket）
 _codex_background = {}    # 有私訊頻道的 Codex：{session: {"since": 從什麼時候起算, "done": 交過的 turn, "path", "looked", "size"}}
 
 
@@ -951,7 +1066,6 @@ def codex_dm_answers(agents, now=None):
     """Codex 的一輪結束了就把寫的文字交給核心：有私訊在等的貼進對話頻道，房間叫醒的存過程，有頻道但沒人在等的標成背景貼。
     在等什麼記在核心，轉送程式重啟後接著等。知道 turn id 的照 id 對；不知道的（送出結果不確定）取送進去之後最先結束的那一輪。
     now：agents 是什麼時候問來的。"""
-    from rooms.friends import turn as friend_turn
     now = now or time.time()
     for a in agents:
         waiting = (a.get("dm") or {}).get("waiting") or []
@@ -972,10 +1086,6 @@ def codex_dm_answers(agents, now=None):
                     continue
                 if a.get("dm") and end["at"] > now - BACKGROUND_SETTLE:
                     early = True                      # 下一圈再看
-                    continue
-            if not seqs and not woken:
-                if friend_turn.guarded(a["session"]) or FRIEND_REPLY.match(end["text"]):
-                    done.add(end["turn"])             # 朋友來信那一輪：不進私訊（Claude 那邊由 friend_turn.intercept 擋）
                     continue
             waiting = [w for w in waiting if w["seq"] not in seqs]
             parts = turntext.codex_rollout(codex_rollout(a["session"]) or "", end["turn"])
@@ -1867,7 +1977,10 @@ class HeadlessClaudeWorker(Worker):
         while not self.stop:
             try:
                 got = call("GET", "/api/listen", session=self.session, wait=30, triggers_only=1,
-                           consume=0, heartbeat=0)
+                           consume=0, heartbeat=0, **self.letters())
+                if got.get("letter"):
+                    self.read_letter()
+                    continue
                 if not got["events"] or self.stop:
                     continue
                 self.now = bool(got.get("now"))
@@ -1929,14 +2042,37 @@ class HeadlessClaudeWorker(Worker):
         self.hold(min(wait, 60))
         return True
 
-    def turn(self, room_id, events, prompt=None):
-        """prompt：不送這批訊息，改送這段（房間拒收代貼時補的那一輪）。"""
+    def letters(self):
+        """能不能收朋友的信：沒有視窗、手上沒有一輪在跑、額度還有，而且它讀的設定裡有擋工具的 hook。"""
+        member = self.member()
+        if (not wants_letters(self.session) or claude_running(self.session) or window_alive(self.session) or window_coming(self.session)
+                or os.path.exists(open_after_path(self.session)) or quota_until(member["account"]) > time.time()):
+            return {}
+        project = [os.path.join(member["cwd"], ".claude", name) for name in ("settings.json", "settings.local.json")]
+        if not isolate.locks_tools(*([] if member.get("isolated") else [os.path.join(member["home"], "settings.json")]), *project):
+            call("POST", "/api/letters/blocked", session=self.session, why=tr("它的帳號沒有接上擋工具的 hook，再跑一次 contrib/add-room-hooks.py"))
+            return {}
+        return {"letters": 1}
+
+    def read_letter(self):
+        letter = call("POST", "/api/letters/take", session=self.session, busy=window_alive(self.session))
+        if letter:
+            self.turn(letter["room_id"], [{"seq": letter["seq"], "room_id": letter["room_id"], "dm": True, "wake": [self.session],
+                                           "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}], letter=letter["text"])
+
+    def turn(self, room_id, events, prompt=None, letter=None):
+        """prompt：不送這批訊息，改送這段（房間拒收代貼時補的那一輪）。letter：朋友的信，這一輪工具鎖著（見 rooms/friends/turn.py）。"""
         if not self.copy_ready(events):
+            if letter:
+                self.dm_done("", tr("這一輪沒跑完。"))
             return
         member = self.member()
-        text = self.compose(room_id, events) if prompt is None else prompt
+        text = letter or (self.compose(room_id, events) if prompt is None else prompt)
         is_56 = claude_is_56(member)
-        proc = self.launch(member, is_56)
+        proc = self.launch(member, is_56, **({"locked": True} if letter else {}))
+        if not proc and letter:
+            self.dm_done("", tr("它的視窗剛好開了，這封信沒有讀"))
+            return
         if not proc:                        # 視窗剛好開了：訊息還沒收下，下一圈交給視窗
             if prompt is not None:
                 self.note("relay_refused", tr("它的視窗開了，沒有在背景補那一輪"), light=True, rooms=[room_id])
@@ -1947,7 +2083,7 @@ class HeadlessClaudeWorker(Worker):
             run = claude_run.ClaudeRun(proc, text)
             # 起得來才推進游標（起不來這一批留著，下一圈重送）；跑起來之後轉送程式重啟也不會重送；撞到額度上限才倒回
             try:
-                for rid, seq in last_seqs(events, room_id).items():
+                for rid, seq in last_seqs(events, room_id).items() if not letter else ():
                     call("POST", "/api/ack", session=self.session, room_id=rid, seq=seq)
                 call("POST", "/api/touch", session=self.session)
                 self.last_sent = time.time()
@@ -1998,6 +2134,9 @@ class HeadlessClaudeWorker(Worker):
         if (done.returncode or result.get("is_error")) and QUOTA_HIT.search(said):
             until = quota_reset(said)
             quota_until(member["account"], until)
+            if letter:
+                self.dm_done("", tr("它的額度用完了，這封信沒有讀完"))
+                return
             self.put_back(room_id, events)
             at = datetime.datetime.fromtimestamp(until).astimezone().strftime("%H:%M")
             self.fail("quota_wait", tr("{0} 的額度用完了，這一批留著，約 {1} 重置後自動補送", member['account'], at), events)
@@ -2078,7 +2217,7 @@ class HeadlessClaudeWorker(Worker):
             first = min(e["seq"] for e in events if (e.get("room_id") or room_id) == rid)
             call("POST", "/api/rewind", session=self.session, room_id=rid, seq=first - 1)
 
-    def launch(self, member, is_56):
+    def launch(self, member, is_56, locked=False):
         """開這一輪的 claude -p，回那個程式；這個對話有視窗開著、或剛要開，就不開、回 None。
         從看有沒有視窗到記下 pid 都鎖著（claude_gate）：小幫手開視窗前看的是那個 pid。"""
         room_cmd = os.path.join(ROOT, "bin", "room")
@@ -2100,7 +2239,9 @@ class HeadlessClaudeWorker(Worker):
             args += ["--model", member["model"]]
         if member.get("effort"):
             args += ["--effort", member["effort"]]
-        if edit_blocked(self.session):
+        if locked:
+            args += ["--disallowedTools", " ".join(sorted(perms.EDIT_TOOLS | perms.SHELL_TOOLS))]     # 其餘的由 PreToolUse hook 擋
+        elif edit_blocked(self.session):
             args += ["--disallowedTools", " ".join(sorted(perms.EDIT_TOOLS))]   # shell 寫檔仍由 PreToolUse hook 擋
         env = dict(os.environ, ROOMS_DISPATCHED="1", **alone_env)
         remember_claude_home(self.session, member["home"])
@@ -2382,10 +2523,6 @@ class ClaudeWorker(HeadlessClaudeWorker):
                            consume=0, heartbeat=0)
                 if not got["events"] or self.stop:
                     continue
-                from rooms.friends import turn as friend_turn
-                if friend_turn.guarded(self.session):
-                    self.hold(1)
-                    continue
                 seq, at = reopened(self.session)
                 if at > opened:                     # 使用者按「對話」剛開過視窗：等它起來，不再開一個
                     opened_seq, opened = seq, at
@@ -2454,9 +2591,9 @@ class ClaudeWorker(HeadlessClaudeWorker):
 
 def render_claude(room, session, events):
     """送進背景 Claude 的內容：房間規則（它沒有房間 hook，用命令列跟房間說話）＋這一批訊息。"""
-    from rooms.cli import notice_lines
+    from rooms.cli import contact_lines, notice_lines
     overview = call("GET", "/api/overview", **{"as": session})
-    notices = notice_lines(overview)
+    notices = notice_lines(overview) + contact_lines(overview, session)
     if is_dm(events):
         return render_dm(events, notices)
     from rooms.cli import RULES, commit_line, line_for, maintainer_line, room_names, scope_line, tools_text
@@ -2998,7 +3135,7 @@ def targets(agents, slack_members, fire_members=()):
             wanted[a["session"]] = a["kind"]
         elif a.get("dm_reach") == "self":
             continue                # 在別台機器跑、自己用鑰匙來拿訊息的（remote_member）：這台找不到它的對話，盯著只會報送不到
-        elif (a.get("room_id") or a.get("dm")) and a["kind"] in ("codex", "claude"):
+        elif (a.get("room_id") or a.get("dm") or a.get("contact")) and a["kind"] in ("codex", "claude"):
             if not a.get("off"):
                 wanted[a["session"]] = a["kind"]
             elif a["kind"] == "codex":
@@ -3175,9 +3312,6 @@ def main():
     workers = {}
     start_local_helper()
     threading.Thread(target=keep_wsl_awake, daemon=True).start()
-    if directory := os.environ.get("ROOMS_FRIENDS_DIR"):
-        from rooms.friends import presence
-        threading.Thread(target=presence.loop, args=(directory, sys.modules[__name__]), daemon=True).start()
     threading.Thread(target=window_loop, daemon=True).start()
     threading.Thread(target=records_loop, daemon=True).start()
     threading.Thread(target=hint_loop, daemon=True).start()
@@ -3202,6 +3336,7 @@ def main():
             try:
                 codex_dm_answers(agents, asked_at)
                 codex_approvals(agents)
+                letter_ends(agents)
             except Exception as error:
                 log(tr("交 Codex 私訊的回答失敗"), error)
             for session in wanted.keys() - workers.keys():

@@ -818,7 +818,7 @@ class CodexTest(DmBase):
         self.assertNotIn("第一段", str(self.core.history("s-claude", self.room)))
 
     def test_background_turns_of_codex(self):
-        """房間叫醒的、別的原因跑的都貼一次；頻道開之前的舊輪、剛結束還沒確定的、朋友來信那一輪不貼。"""
+        """房間叫醒的、別的原因跑的都貼一次；頻道開之前的舊輪、剛結束還沒確定的不貼。"""
         dispatch._codex_background.clear()
         self.addCleanup(dispatch._codex_background.clear)
         room, now = self.dm("s-cx"), time.time()
@@ -830,7 +830,7 @@ class CodexTest(DmBase):
         self.core.post("s-claude", self.room, "@工人 房間的事")
         self.deliver(result={"turn": {"id": "t-room"}})
         self.core.state["agents"]["s-cx"]["room_turn"]["at"] = now - 50
-        rows = [old, end(now - 40, "t-room", "房間的做完了"), end(now - 30, "t-friend", "[" + "a" * 32 + "]\n給朋友的"),
+        rows = [old, end(now - 40, "t-room", "房間的做完了"),
                 end(now - 20, "t-other", "別的原因"), end(now + 1, "t-new", "剛結束")]
         for _ in range(2):
             self.rollout(*rows)

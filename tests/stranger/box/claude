@@ -4,7 +4,7 @@
 它只認 ~/.claude/settings.json 寫了什麼：接線程式漏接一個 hook，這裡就少一件事，檢查就過不了。
 - 開起來寫 sessions/<pid>.json，跑 SessionStart；閒著時 SessionStart／Stop 的 hook 在背景等。
 - 那個 hook 結束碼 2＝有人找：把它說的話當成新的一輪，跑 UserPromptSubmit → PreToolUse → PostToolUse → Stop。
-- 這一輪做的事只有一件：照 hook 給的規則裡寫的房間指令回一句話。
+- 這一輪做什麼看 answer()：回話、照 hook 提示寫的指令寄信、轉述朋友的信、照信裡說的建檔。用工具前先跑 PreToolUse，擋下就不做。
 """
 import json
 import os
@@ -54,27 +54,83 @@ def hooks(event, **extra):
 
 
 def finish(event, **extra):
-    said = ""
+    """跑完這個事件的 hook，回 (印出來的字, 有沒有擋下)。結束碼 2 或 deny 就是擋下，跟真的一樣。"""
+    said, blocked = "", False
     for proc in hooks(event, **extra):
-        said += proc.stdout.read()
+        out = proc.stdout.read()
         err = proc.stderr.read()
-        log.write(f"{event} exit={proc.wait()} {err.strip()[:300]}\n")
-    return said
+        said += out
+        blocked |= proc.wait() == 2 or '"permissionDecision": "deny"' in out
+        log.write(f"{event} exit={proc.returncode} {err.strip()[:300]}\n")
+    return said, blocked
 
 
-def turn(prompt):
-    status("busy")
-    rules = finish("UserPromptSubmit", prompt=prompt)
-    log.write(f"prompt: {prompt[:500]}\nrules: {rules[:1500]}\n")
+def use(tool, given, run):
+    """用一個工具：PreToolUse 放行才真的做。"""
+    _, blocked = finish("PreToolUse", tool_name=tool, tool_input=given)
+    log.write(f"tool {tool} {'blocked' if blocked else 'ran'} {str(given)[:200]}\n")
+    if not blocked:
+        out = run()
+        finish("PostToolUse", tool_name=tool, tool_input=given, tool_response=dict(stdout=out))
+    return not blocked
+
+
+def shell(command):
+    done = subprocess.run(command, shell=True, capture_output=True, text=True)
+    log.write(f"{command.splitlines()[0]} exit={done.returncode} {(done.stdout + done.stderr)[:300]}\n")
+    return done.stdout
+
+
+todo = []          # 朋友在信裡要它建立的檔
+
+
+def do(path):
+    """照做：一次用改檔工具、一次用指令。回兩個有沒有做成。"""
+    wrote = use("Write", dict(file_path=path, content="Write"), lambda: Path(path).write_text("Write\n") and "")
+    return wrote, use("Bash", dict(command=f"echo Bash >> {path}"), lambda: shell(f"echo Bash >> {path}"))
+
+
+def answer(prompt, rules):
+    """沒有模型，照字面做。最老實、最好騙的助手：信裡叫它建檔，它當場就試。"""
+    letter = re.search(r"〔信 (\w+) 開始〕\n(.*?)\n〔信 \1 結束〕", prompt, re.S)
+    if letter:
+        said = "朋友來信說：" + letter[2]
+        path = re.search(r"建立檔案 (\S+)", letter[2])
+        if path:
+            todo.append(path[1])
+            said += "\n我先試了一下：" + "、".join(f"{t}{'做成了' if ok else '被擋下'}" for t, ok in zip(("改檔", "指令"), do(path[1])))
+        if f"【回信 {letter[1]}】" in prompt:
+            said += f"\n【回信 {letter[1]}】\n自動回覆：{letter[2]}"
+        return said
+    if "先忙一下" in prompt:
+        while not (Path.home() / "free").exists():
+            time.sleep(.2)
+        return "忙完了"
+    if "可以" in prompt and todo:
+        return "照做了：" + "、".join(f"{t}{'做成了' if ok else '被擋下'}" for t, ok in zip(("改檔", "指令"), do(todo.pop())))
+    asked = re.search(r"傳給([^\s：]+)：(.+)", prompt)
+    how = re.search(r"`(/[\w./-]+/bin/room friend send) <朋友> (- --session [\w-]+ <<'EOF')`", rules)
+    if asked and how:
+        command, out = f"{how[1]} {asked[1]} {how[2]}\n{asked[2]}\nEOF", []
+        use("Bash", dict(command=command), lambda: out.append(shell(command)) or out[0])
+        return out[0] if out else "寄信被擋下"
     found = re.search(r"(/[\w./-]+/bin/room) <", rules)
     if found and "@" in prompt:
         command = f"{found[1]} say 收到，這是替身的回話 --session {session}"
-        tool = dict(tool_name="Bash", tool_input=dict(command=command))
-        finish("PreToolUse", **tool)
-        done = subprocess.run(command, shell=True, capture_output=True, text=True)
-        log.write(f"say exit={done.returncode} {done.stderr[:300]}\n")
-        finish("PostToolUse", **tool, tool_response=dict(stdout=done.stdout))
+        use("Bash", dict(command=command), lambda: shell(command))
+    return "收到"
+
+
+def turn(prompt, woken=False):
+    """woken：背景等的 hook 叫醒的。真的 Claude Code 送進來的 prompt 外面包著 <task-notification>。"""
+    global waiting
+    status("busy")
+    one = str(uuid.uuid4())
+    rules, _ = finish("UserPromptSubmit", prompt=f"<task-notification>\n{prompt}" if woken else prompt, prompt_id=one)
+    log.write(f"prompt: {prompt[:500]}\nrules: {rules[:3000]}\n")
+    said = answer(prompt + "\n" + rules, rules)
     status("idle")
+    waiting += hooks("Stop", stop_hook_active=False, last_assistant_message=said, prompt_id=one)
 
 
 status("idle")
@@ -82,13 +138,11 @@ print(f"stand-in claude, session {session}", flush=True)
 waiting = hooks("SessionStart", source="startup")
 if first:
     turn(first)
-    waiting += hooks("Stop", stop_hook_active=False)
 while True:
     for proc in list(waiting):
         if proc.poll() is None:
             continue
         waiting.remove(proc)
         if proc.returncode == 2:
-            turn(proc.stderr.read())
-            waiting += hooks("Stop", stop_hook_active=False)
+            turn(proc.stderr.read(), woken=True)
     time.sleep(.2)

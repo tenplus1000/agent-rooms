@@ -167,6 +167,7 @@ class Core(wakecheck.WakeCheck):
         self._tool_grants = {}  # 短票和轉送 cookie 只在記憶體，核心重開就失效
         self._downloads = {}    # 附件的下載票，同樣只在記憶體（見 download_ticket）
         self.friends = None
+        self.letters = None         # 朋友來信交給聯絡助手的那一段（rooms/friends/turn.py）；沒接朋友功能就是 None
         self._push = None       # Web Push，第一次用到才載入（見 _pusher）
         from rooms import fcm, handoff, notifications
         self.notifications = notifications.Notifications(self.data / "notifications.log")
@@ -2074,6 +2075,9 @@ class Core(wakecheck.WakeCheck):
             if files:
                 extra["files"] = [{k: f.get(k) for k in ("rel", "name", "size", "type")} for f in files]
             event = self._emit(room_id, "post", actor, text=text, mentions=mentions, wake=wake, held=held, **extra)
+            if actor == USER and via == "page":
+                for sid in wake:
+                    self._owner_spoke(sid)
             for target in mentions:
                 self._open_thread(room_id, target, actor, text, "mention", ref=event["seq"])
             relayed = []
@@ -2200,7 +2204,7 @@ class Core(wakecheck.WakeCheck):
         turn：這一輪的編號（Claude 的 prompt_id、Codex 的 turn_id），回答照它對。"""
         text = str(text or "").strip()
         with self.cond:
-            self._agent(session)
+            self._agent(session)["owner_at"] = time.time()
             room = self._dm_room(session) or (self._new_dm(session) if session in self._globals() else None)
             if not room or not text:
                 return {"posted": False}
@@ -2300,9 +2304,8 @@ class Core(wakecheck.WakeCheck):
         if actor == USER and via == "page":
             self.user_here(room["dm"])            # 等於在它的視窗裡講話：它那間房的暫停解除、次數歸零
         self._commit()
-        if actor == USER and via == "page" and self.friends:
-            from rooms.friends import turn
-            turn.owner_message(self.data / "friends" / "turns", room["dm"])
+        if actor == USER and via == "page":
+            self._owner_spoke(room["dm"])
         if actor != USER:
             if push:                               # 一次貼好幾則時只通知一次
                 self._push_user("dm", room["room_id"], actor, push if isinstance(push, str) else text)
@@ -2505,6 +2508,7 @@ class Core(wakecheck.WakeCheck):
             if not done and not again:
                 return self._post_background(room, session, text, turn, why, ended, parts, cause) if whole and final else {"posted": False}
             room["dm_wait"] = [w for w in wait if w not in done]
+            letter = self.letters.answered(session, text) if self.letters and any(w.get("letter") for w in done) else None
             # 重講的那次只貼上次貼完之後寫的，前面那些已經在頻道裡了
             since = last.get("at") if again else min((w.get("asked", 0) for w in done), default=None)
             texts, lengths = self._dm_texts(text, parts, since)
@@ -2521,7 +2525,9 @@ class Core(wakecheck.WakeCheck):
                 self._commit()
                 if not texts and not seen:
                     self._push_user("dm", room["room_id"], session)
-            return {"posted": True, "room_id": room["room_id"], "seq": event["seq"]}
+            if letter:
+                self.cond.notify_all()            # 它在讀信時使用者說過話：鎖一解開，那則馬上送
+            return {"posted": True, "room_id": room["room_id"], "seq": event["seq"], **({"letter": letter} if letter else {})}
 
     @staticmethod
     def _digest(text):
@@ -2622,10 +2628,11 @@ class Core(wakecheck.WakeCheck):
         if self._fcm:
             self._fcm.notify(message, self.state.get("keys", {}))
 
-    def friend_notification(self):
+    def friend_notification(self, waiting=False):
         # No excerpt, peer identity or invitation in any notification channel.
         with self.cond:
-            message = dict(kind="friends", room="friends", title=tr("朋友"), body=tr("有新的朋友來信"),
+            message = dict(kind="friends", room="friends", title=tr("朋友"),
+                           body=tr("聯絡助手有一封信等你核准") if waiting else tr("有新的朋友來信"),
                            tag="friends", url="./?room=friends")
             self.notifications.publish(message)
             if pusher := self._pusher():
@@ -3182,6 +3189,20 @@ class Core(wakecheck.WakeCheck):
             self._commit()
             return {"room_id": room_id, "resumed": was}
 
+    def _owner_spoke(self, session):
+        """使用者本人剛跟這個對話講話（私訊、在房裡叫它、打在它的視窗）：記下時間，朋友來信鎖住的工具也還給它。
+        只有真的從頁面或視窗來的才叫到這裡，本機程式自報是使用者的不算。"""
+        with self.cond:
+            self._agent(session)["owner_at"] = time.time()
+            if self.letters:
+                return self.letters.owner_spoke(session)
+            (self.data / "friends" / "turns" / f"{session}.guard").unlink(missing_ok=True)      # 朋友功能關掉之後留下的鎖
+            return False
+
+    def owner_typed(self, session):
+        """視窗的 hook 認出這一輪是使用者打的字（只在本機）。"""
+        return {"unlocked": self._owner_spoke(session)}
+
     def user_here(self, session):
         """使用者在某個成員自己的對話裡講話了：等同他在那個成員所在的房間，互相 @ 的計數歸零、暫停解除。
         也算「中間有別人的訊息」：這個成員叫醒自己的次數重算（使用者在它視窗裡一直跟它講話時，
@@ -3438,8 +3459,8 @@ class Core(wakecheck.WakeCheck):
         """還沒送給他的事件（不含他自己的）。勿擾中一律回空，紀錄留著等補送。"""
         agent = self._agent(session)
         room_id = agent.get("room_id")
-        if agent["dnd"]:
-            return room_id, []
+        if agent["dnd"] or self.letters and self.letters.locked(session):
+            return room_id, []            # 剛讀過朋友的信、使用者還沒跟它說話：房間的事也先留著，別在工具鎖住時叫它做
         rows = []
         if room_id:
             cursor = agent["cursor"].get(room_id, 0)
@@ -3492,7 +3513,7 @@ class Core(wakecheck.WakeCheck):
             self._overview_changed()  # 視窗 hook 直接收件，沒有另外一次 ack
 
     def listen(self, session, wait=50.0, limit=200, triggers_only=False, consume=True, heartbeat=True, now_only=False,
-               dm_alone=False):
+               dm_alone=False, letters=False):
         """長輪詢：有新事件就回，沒有就等到 wait 秒。
 
         triggers_only：只有出現「該叫醒他」的事件（event["wake"] 有他）才回，
@@ -3501,6 +3522,7 @@ class Core(wakecheck.WakeCheck):
         heartbeat：監聽本身就是心跳，畫面上的「在不在」看最後一次監聽的時間。
           轉送程式替 Codex 監聽時用 False，在不在由它另外回報。
         dm_alone：有使用者的私訊就先單獨回私訊，room_id 也寫私訊那間（遠端入口用）；房間的下一次再給。
+        letters：它開著、閒著、工具擋得住，朋友來信可以交給它（見 rooms/friends/turn.py）。有信時回 letter: true，信要另外去拿。
         now_only：只等使用者按「立刻送」（成員正在跑一輪時，轉送程式用這個等）。回傳的 now 是有沒有按。
         """
         deadline = time.time() + max(0.0, min(wait, 55.0))
@@ -3535,15 +3557,21 @@ class Core(wakecheck.WakeCheck):
                             "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": now, "events": rows,
                             **self._notice_context(session)}
                 left = deadline - time.time()
-                if left <= 0:
+                letter = False
+                if letters and self.letters and session in self.letters and not agent.get("off") and not agent["dnd"]:
+                    self.letters.asking(session, time.monotonic() + max(0, left))
+                    letter = self.letters.waiting(session)
+                if left <= 0 or letter:
                     # 只剩他自己的事件時推進游標，不然下次還會掃到它們
                     moved = False
-                    if consume and not triggers_only and room_id and not agent["dnd"] and self.events.get(room_id):
+                    if consume and not triggers_only and room_id and not agent["dnd"] and self.events.get(room_id) \
+                            and not (self.letters and self.letters.locked(session)):
                         moved = agent["cursor"].get(room_id) != self.events[room_id][-1]["seq"]
                         agent["cursor"][room_id] = self.events[room_id][-1]["seq"]
                     self._save_listen(moved, heartbeat)
                     return {"room_id": room_id, "dnd": agent["dnd"], "off": agent.get("off"),
-                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": False, "events": []}
+                            "headless": agent.get("headless"), "wait_turn": bool(agent.get("wait_turn")), "now": False, "events": [],
+                            **({"letter": True} if letter else {})}
                 self.cond.wait(left)
 
     def set_windows(self, sessions, windows=None, relayed=None, shells=None):
@@ -4907,6 +4935,8 @@ class Core(wakecheck.WakeCheck):
                                "role": a.get("role", ""), "seen": a.get("listening_at") or 0,
                                "delivery": a.get("delivery"), "shelved": a.get("shelved"),
                                "shelve_hint": self._hint_view(a), "window": self._has_window(a), "now": self._now_view(sid, a),
+                               **(self.letters.view(sid) if mine and self.letters else {}),
+                               **({"contact": True} if mine and self.friends and sid in self.friends.book["contacts"] else {}),
                                "dm_reach": reach, "dm_blocked": self._dm_blocked(reach) if mine else "",
                                "dm": self._dm_view(dms[sid]) if sid in dms and actor in (None, "", USER, sid) else None})
             rooms = []

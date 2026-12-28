@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>朋友</title>
 <style>
-.count{float:right}dialog{border-radius:14px;border:1px solid #73839b;max-width:min(420px,92vw)}dialog::backdrop{background:#0009}dialog button{margin:12px 10px 0 0}#who,h2,#lineup,button{overflow-wrap:anywhere}#ticket{font-size:13px}
+.count{float:right;margin-left:6px}dialog{border-radius:14px;border:1px solid #73839b;max-width:min(420px,92vw)}dialog::backdrop{background:#0009}dialog button{margin:12px 10px 0 0}#who,h2,#lineup,button{overflow-wrap:anywhere}#ticket{font-size:13px}
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#182f39;font:16px/1.6 system-ui,sans-serif}
 main{max-width:1060px;margin:0 auto;padding:24px}header,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header{justify-content:space-between;margin-bottom:20px}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:20px}small,.sub{font-size:14px;color:#48626c}
@@ -66,10 +66,10 @@ section{border-color:#303b4d}.note,.letter{background:#202a39}.mine{background:#
 <label for="limit">每位朋友收件箱上限</label><input id="limit" type="number" min="1" max="1000">
 <label for="hours">沒傳訊幾小時算離席</label><input id="hours" type="number" min="1" max="8760">
 <label for="wakes">離席叫醒上限（全體共用）</label><input id="wakes" type="number" min="0" max="1000">
-<label for="approval">助手回信</label><select id="approval"><option value="each">逐封核准</option><option value="auto">自動回覆</option></select>
-<small>助手會沿用原對話的記憶。開啟自動回覆後，含有私人資訊的回信也可能直接寄出。</small>
+<label for="approval">助手回信和寄信</label><select id="approval"><option value="each">逐封核准</option><option value="auto">自動回覆</option></select>
+<small>來信那一輪，助手只能讀信和轉述給你，改檔、執行指令都會被擋，等你下一次跟它說話才恢復。它會沿用原對話的記憶。開啟自動回覆後，含有私人資訊的信也可能直接寄出，你叫助手傳給朋友的信也不再等你核准。</small>
 <label for="rounds">每段最多自動來回幾次</label><input id="rounds" type="number" min="1" max="1000">
-<small>達上限後停下來，等主人核准。新提問一定要先核准。</small>
+<small>達上限後停下來，等主人核准。</small>
 <button id="save" class="primary spaced">儲存設定</button></details>
 <!--controls-->
 <details id="owner" hidden><summary>中繼使用名單</summary>
@@ -109,10 +109,10 @@ function ask(text,value){
  })
 }
 function btn(text,fn,cls=''){const n=el('button',text,cls);n.onclick=fn;return n}
-let invited='',state,fresh,current='',reply='',last='',busy=false
+let invited='',state,fresh,current='',reply='',replaces='',last='',busy=false
 let call,copy,simulation=()=>{},wrote=()=>{}
 function error(msg=''){$('error').hidden=!msg;$('error').textContent=msg}
-function reset(){reply='';$('letter').value='';wrote();$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
+function reset(){reply='';replaces='';$('letter').value='';wrote();$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
 function select(id){if(current!==id)reset();current=id;render()}
 function focusArticle(){if(innerWidth<=720)$('page').scrollIntoView({block:'start'})}
 async function act(op,args={}){
@@ -218,7 +218,7 @@ $('save').onclick=()=>act('settings',{contacts:['agent','backup','third'].map(id
 $('load').onclick=()=>act('members')
 $('owner').ontoggle=()=>{if($('owner').open)act('members')}
 $('letter').oninput=()=>wrote()
-$('review').onclick=()=>act('draft',{fid:current,text:$('letter').value,reply})
+$('review').onclick=()=>act('draft',{fid:current,text:$('letter').value,reply,replaces})
 $('ask').onclick=()=>act('delegate',{fid:current,agent:state.agent,reply,note:$('letter').value})
 $('reset').onclick=reset
 async function delegate(f,m){
@@ -226,7 +226,7 @@ async function delegate(f,m){
  const note=await ask('可填給助手的私人補充。送出前請檢查草稿。','')
  if(note!==null)act('delegate',{fid:f.id,agent:state.agent,reply:m.id,note,reassign})
 }
-function agentLabel(a){return a?a.name+' · '+(a.ready?'閒置':a.status==='busy'?'忙碌':'無法交付'):'未開啟'}
+function agentLabel(a){return a?a.name+' · '+(a.ready?'閒置':a.why?'收不到信：'+a.why:a.status==='busy'?'忙碌':'沒開著'):'未開啟'}
 function render(){
  last=JSON.stringify(state)
  $('owner').hidden=!state.owner
@@ -242,11 +242,12 @@ function render(){
   for(const field of ['limit','hours','wakes','rounds','approval'])$(field).value=state[field]
  }
  simulation()
- const page=$('page'),f=state.friends.find(x=>x.id===current)||state.friends.find(x=>x.unread)||state.friends[0]
+ const page=$('page'),f=state.friends.find(x=>x.id===current)||state.friends.find(x=>x.unread||x.waiting)||state.friends[0]
  current=f?.id||''
  $('friends').replaceChildren(...state.friends.map(x=>{
   const n=btn(x.name,()=>{select(x.id);focusArticle()},'friend'+(current===x.id?' chosen':''))
   if(x.unread)n.append(el('span',x.unread+' 封未讀','badge count'))
+  if(x.waiting)n.append(el('span',x.waiting+' 封待核准','badge count'))
   n.append(el('div',x.status+' · 收件箱 '+x.pending+(x.agent?' · '+x.agent:''),'sub'));return n
  }))
  $('composer').hidden=true
@@ -255,7 +256,7 @@ function render(){
  const header=el('div','','row')
  header.append(el('h2',f.name),el('span',f.status,'badge'))
  page.replaceChildren(header,el('p','對方的聯絡助手 · '+(f.agent||(pending?'等待對方接受':'沒有人接受')),'sub'))
- page.append(el('div','對方看得到你的公開稱呼、助手名稱與寄出的文字。'+(state.approval==='each'?'回信逐封核准。':'自動回覆，每段最多 '+state.rounds+' 個來回。'),'note'))
+ page.append(el('div','對方看得到你的公開稱呼、助手名稱與寄出的文字。'+(state.approval==='each'?'助手的信逐封核准。':'助手直接寄信和回覆，每段最多 '+state.rounds+' 個來回。'),'note'))
  if(open||f.status==='暫停')page.append(el('strong','收件箱 '+f.pending+' / '+state.limit+' 則'))
  if(f.invitation){
   const area=el('textarea','');area.readOnly=true;area.value=f.invitation;area.rows=2;area.id='ticket'
@@ -279,7 +280,7 @@ function render(){
  for(const [index,m] of f.letters.entries()){
   const item=el('div','',m.incoming?'letter':'letter mine')
   const target=m.reply?'回覆 #'+(f.letters.findIndex(x=>x.id===m.reply)+1):'提問'
-  item.append(el('small','#'+(index+1)+' · '+(m.incoming?f.name:m.auto?'我 · 自動回覆':'我 · 本人核准')+' · '+target+' · '+m.status),
+  item.append(el('small','#'+(index+1)+' · '+(m.incoming?f.name:m.auto?(m.reply?'我 · 自動回覆':'我 · 助手寄出'):'我 · 本人核准')+' · '+target+' · '+m.status),
    el('p',m.text||'（本端已清除）'),el('small',new Date(m.at*1000).toLocaleString()))
   const controls=el('div','','row')
   if(m.unread)controls.append(btn('標為已讀',()=>act('read',{fid,id:m.id}),'primary'))
@@ -296,10 +297,11 @@ function render(){
  $('draft').replaceChildren()
  for(const d of f.drafts){
   const card=el('div','','draft')
-  card.append(el('strong','待核准 · 給 '+f.name+(d.reply?' · 回覆 #'+(f.letters.findIndex(m=>m.id===d.reply)+1):' 的提問')),el('p',d.text),
+  card.append(el('strong','待核准 · 給 '+f.name+(d.reply?' · 回覆 #'+(f.letters.findIndex(m=>m.id===d.reply)+1):d.mail?' 的信 · '+(state.agents[d.agent]?.name||'助手')+' 寫的':' 的提問')),el('p',d.text),
     ...(d.agent?[el('small','助手沿用原對話的記憶，送出前請確認沒有私人資訊。')]:[]),
     btn('確認送出這一則',()=>act('approve',{fid,draft:d.id,text:d.text,approve:true}),'primary'),
-    btn('修改',()=>{reset();reply=d.reply;$('letter').value=d.text;$('letter').focus();card.remove();document.querySelector('label[for=letter]').textContent=reply?'修改回覆':'修改提問'}))
+    btn('修改',()=>{reset();reply=d.reply;replaces=d.id;$('letter').value=d.text;$('letter').focus();card.remove();document.querySelector('label[for=letter]').textContent=reply?'修改回覆':'修改提問'}))
+  if(d.mail)card.append(btn('不寄',async()=>{if(await ask('丟掉這封還沒寄出的信？'))act('discard',{fid,draft:d.id})},'link'))
   $('draft').append(card)
  }
 }

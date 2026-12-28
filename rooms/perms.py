@@ -53,6 +53,7 @@ def refusal(title, perm, kind="resident"):
 
 # ── 工具把關（PreToolUse）────────────────────────────────
 
+READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}      # 讀朋友來信那一輪唯一能用的：只讀這台的檔，寫不了、跑不了、連不出去
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # input 帶一段 shell 指令的工具：照 shell 規則判（PowerShell 的語法不認得，幾乎都會被當成不確定而擋下）
 SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
@@ -61,7 +62,9 @@ SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
 def tool_verdict(tool, tool_input, perms, session=""):
     """回 None＝放行；回字串＝擋下的原因（改檔類）。perms 是職位權限（None＝不受限）。"""
     if perms and perms.get("tools") is False:
-        return tr("朋友來信禁止使用任何工具")
+        return tr("這一輪在回朋友的信，不能用工具")
+    if perms and perms.get("tools") == "read":
+        return None if tool in READ_TOOLS else tr("剛讀過朋友的信：在使用者跟你說話之前只能讀檔，不能用 {0}。要做什麼先跟使用者說，等他說可以", tool)
     if not perms or perms.get("edit"):
         return None
     if tool in EDIT_TOOLS:

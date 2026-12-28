@@ -65,6 +65,21 @@ def missing_hooks(cwd):
     return [event for event in EVENTS if event not in have]
 
 
+def locks_tools(*settings):
+    """這幾份 settings.json 裡，有沒有一個管得到每一個工具的房間 PreToolUse hook。沒有就擋不住工具，朋友的信不能交給它。"""
+    found = False
+    for path in settings:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            if data.get("disableAllHooks"):
+                return False
+            groups = [g for g in (data.get("hooks") or {}).get("PreToolUse") or [] if g.get("matcher", "") in ("", "*")]
+            found |= bool([h for h in _room_hooks(groups, command()) if not h.get("async") and not h.get("asyncRewake")])
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return found
+
+
 def command():
     return f"{shlex.quote(str(ROOT / 'bin' / 'room'))} hook"
 

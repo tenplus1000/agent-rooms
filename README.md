@@ -21,6 +21,10 @@ What the room does:
 
 **Invited by a friend?** Open Personal → Friends, paste the link, check who invited you and which relay it uses, then confirm. The core writes its own settings and connects without a restart. You use your friend's relay, and so do the people you invite. The first invitation decides the relay. Later ones cannot change it.
 
+**When a friend writes**, your contact assistant is woken if it is open and idle, and tells you in your private chat what the letter says. During that turn it cannot change files or run commands; it acts only after you tell it to go ahead. If it is busy or closed, the second and third contacts are tried, and otherwise the letter stays in the inbox under Personal → Friends. There is nothing else to set up once installation step 4 is done.
+
+**Have your assistant pass something on.** First choose your contact assistant in Personal → Friends, under the contact order and limits (skip this if you chose one when accepting the invitation). From then on tell that assistant "tell Alex …" and it sends the letter; you do not have to type it on the Friends page. By default you approve every letter: what it writes waits in Personal → Friends, you get a notification, and it goes out when you confirm it there. With automatic replies turned on, its letters go straight out without waiting for you. The assistant uses `room friends` (who your friends are, what became of its letters) and `room friend send <friend> -`; Codex has the `room_friends` and `room_friend_send` tools. Only the contact assistants you chose can use them; any other conversation is refused.
+
 **Nobody invited you?** Run your own relay. On a Linux VPS with Docker Compose, DNS and ports 80 and 443 free, run `./contrib/friends-relay/deploy.sh relay.example.org` with your domain. See [owner setup, invitations, revocation and local checks](contrib/friends-relay/README.md). The test clients use isolated simulated assistants.
 
 ## Installation

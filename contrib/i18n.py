@@ -22,7 +22,7 @@ CJK = re.compile("[\u3400-\u9fff\uff08-\uff1f\u3001-\u3011\u30fb]")
 # judge.py：給判官模型的題目，照中文驗過的，換語言要重驗；keyagent.py：送到別台單獨跑，它的字在 keyswitch 換
 NOT_SHOWN = ("i18n.py", "judge.py", "keyagent.py")
 PY_FILES = sorted(p for p in (ROOT / "rooms").glob("*.py") if p.name not in NOT_SHOWN) + [
-    ROOT / "adapters/mcp/server.py", ROOT / "adapters/codex_cli/cli_bridge.py", ROOT / "contrib/add-room-hooks.py",
+    ROOT / "rooms/friends/contact.py", ROOT / "rooms/friends/turn.py", ROOT / "adapters/mcp/server.py", ROOT / "adapters/codex_cli/cli_bridge.py", ROOT / "contrib/add-room-hooks.py",
     ROOT / "contrib/set-language.py"]
 WEB = ROOT / "rooms/web/index.html"
 WEB_FILES = [WEB, ROOT / "rooms/web/sw.js", ROOT / "rooms/web/manifest.webmanifest"]

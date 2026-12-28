@@ -78,7 +78,7 @@ class Join(unittest.TestCase):
         self.assertEqual((seen["origin"], seen["name"], seen["contacts"], seen["owner"]), (self.origin, "小林", ["a"], False))
         folder = self.guest.data / "friends"
         self.assertEqual(turn.read(folder / "config.json"),
-                         dict(name="小林", origin=self.origin, wake_enabled=True, guarded_sessions={}))
+                         dict(name="小林", origin=self.origin, wake_enabled=True))
         self.assertEqual((folder / "trusted-origin").read_text(), self.origin)
         self.ask("accept", invitation=invitation)
         a, b = self.owner.friends, self.guest.friends
@@ -175,7 +175,7 @@ class Join(unittest.TestCase):
 
     def test_failed_start_is_rolled_back(self):
         invitation = self.invite()
-        with patch.object(turn, "contacts", side_effect=PermissionError()), self.assertRaises(RoomError):
+        with patch.object(turn, "Letters", side_effect=PermissionError()), self.assertRaises(RoomError):
             self.connect(invitation)
         self.untouched()
         self.connect(invitation)
