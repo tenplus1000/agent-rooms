@@ -56,7 +56,9 @@ class BridgeTest(unittest.TestCase):
 
 
 class WindowsInstallTest(unittest.TestCase):
-    NEW = (f"MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- python3 {isolate.shlex.quote(str(BRIDGE))} {isolate.command()}")
+    NEW = (f"wsl.exe -d Ubuntu-24.04 -- python3 {isolate.shlex.quote('/' + str(BRIDGE))} "
+           f"{isolate.shlex.quote('/' + str(isolate.ROOT / 'bin' / 'room'))} hook; exit $LASTEXITCODE")
+    OLD = f"MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- python3 {isolate.shlex.quote(str(BRIDGE))} {isolate.command()}"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -98,6 +100,21 @@ class WindowsInstallTest(unittest.TestCase):
         self.settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": old, "timeout": isolate.WAIT}]}]}}))
         self.run_it()
         self.assertEqual(self.commands(), {e: [old] for e in isolate.EVENTS})
+
+    def test_the_line_we_used_to_write_is_replaced(self):
+        """以前寫的那一行 PowerShell 看不懂：沒裝 Git for Windows 的電腦，hook 全部失敗。再跑一次就換掉，等待時間和別的 hook 留著。"""
+        entry = {"type": "command", "command": self.OLD, "timeout": isolate.WAIT, "asyncRewake": True}
+        self.settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}, entry]}]}}))
+        self.assertIn("換成新的寫法", self.run_it())
+        self.assertEqual(self.commands(), {e: (["other"] if e == "Stop" else []) + [self.NEW] for e in isolate.EVENTS})
+        kept = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"][1]
+        self.assertEqual(kept, dict(entry, command=self.NEW))
+        self.assertNotIn("換成新的寫法", self.run_it())
+
+    def test_bash_keeps_the_exit_code(self):
+        """結尾的 exit $LASTEXITCODE 在 Git Bash 裡要交出前一條的結束代碼（Stop hook 用 2 叫醒對話）。"""
+        for code in (0, 2):
+            self.assertEqual(subprocess.run(["bash", "-c", f"(exit {code})" + self.NEW[self.NEW.index(";"):]]).returncode, code)
 
     def test_no_claude_on_windows_means_nothing_is_written(self):
         (self.win / ".claude").rmdir()

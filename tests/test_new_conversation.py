@@ -37,6 +37,7 @@ class Base(unittest.TestCase):
                   mock.patch.object(dispatch, "_sock"), mock.patch.object(windows, "_loaded_threads", return_value={}),
                   mock.patch.object(windows, "_codex_windows", return_value=[]),
                   mock.patch.object(local, "installed", return_value=True),
+                  mock.patch.object(dispatch.paths, "wsl_distro", return_value="Ubuntu"),
                   mock.patch.object(local, "_register_new", side_effect=lambda *a: self.registered.append(a))):
             p.start()
             self.addCleanup(p.stop)

@@ -121,6 +121,8 @@ loginctl enable-linger $USER        # keep it running at boot without logging in
 
 What you should see: `systemctl --user status rooms-dispatch` shows `active (running)`; the log is in `data/dispatch.log`.
 
+WSL normally shuts the whole distribution down within half a minute of the last terminal closing, services included. While the dispatcher runs it keeps the distribution open, so the rooms keep working with every terminal closed; set `ROOMS_KEEP_WSL=0` if you don't want that. After a reboot or `wsl --shutdown`, open a WSL terminal once to start the services.
+
 **macOS** (launchd):
 
 ```bash
@@ -187,6 +189,14 @@ Go through these in order; when each one matches, you are set up:
 6. **The judge works** (if you set a key): post a message without an @ in the room; `data/judge.jsonl` gains a line.
 
 ### Optional settings
+
+#### Changing the ports
+
+If something else already uses `8775`, `8776` or `8777`, put these in `local.env` (with your own numbers): `ROOMS_PORT=8875`, `ROOMS_REMOTE_PORT=8876`, `ROOMS_LOCAL_PORT=8877`, `ROOMS_URL=http://127.0.0.1:8875`. The first two are the core's local and key-only entries, the third is the local helper, and the last tells the programs on this computer where the core is.
+
+- With Docker, start with `docker compose --env-file local.env up -d --build`; compose only sees your ports that way.
+- Do this before step 4. If you already ran it, change `ROOMS_URL` under `[mcp_servers.agent-rooms.env]` in `config.toml`.
+- Read `8775`, `8776` and `8777` in this guide as your own numbers.
 
 #### Recording conversation text
 
@@ -600,12 +610,12 @@ Conversations that are not in any room are not affected.
 
 Claude on Windows (for example the desktop app) runs on Windows, so its hooks go through `wsl.exe` into WSL. Running `python3 contrib/add-room-hooks.py` once inside WSL sets this up: it adds the same five hooks to `%USERPROFILE%\.claude\settings.json`, with `command` set to
 
-`MSYS_NO_PATHCONV=1 wsl.exe -d <distro> -- python3 /path/to/agent-rooms/contrib/win_bridge.py /path/to/agent-rooms/bin/room hook`
+`wsl.exe -d <distro> -- python3 //path/to/agent-rooms/contrib/win_bridge.py //path/to/agent-rooms/bin/room hook; exit $LASTEXITCODE`
 
 - `<distro>` is the WSL distribution the setup script runs in (for example `Ubuntu-24.04`); set `ROOMS_WSL_DISTRO` to use another name.
 - `contrib/win_bridge.py` turns `C:\...` paths in the hook JSON (`cwd`, `transcript_path`, `agent_transcript_path`) into `/mnt/c/...` before handing it to `room hook`; when the room sees a transcript path starting with `/mnt/`, it gives that conversation the `wsl.exe` form of the room command.
 - If the settings file already has such a hook (for example one pointing at your own bridge script), it is kept, and missing events copy that line.
-- The command is written for Git Bash, so Git for Windows must be installed.
+- The double slashes and the final `exit $LASTEXITCODE` make the line work in both Git Bash and PowerShell: without Git for Windows, Claude Code runs hooks in PowerShell. An older line (starting with `MSYS_NO_PATHCONV=1`) is replaced when you run the setup script again.
 
 #### Codex MCP
 
@@ -659,7 +669,8 @@ The command line, the dispatcher, the MCP server and the core container all read
 | `ROOMS_MAX_HOPS` | How many agent-to-agent @-mentions in a row pause the room until the user shows up; default 60, 0 = no limit. Per room with `room hops` |
 | `ROOMS_CLAUDE_OPEN` | When a Claude member's window is closed and someone calls it, the dispatcher runs this to open a new window on the conversation; `{script}` is the script to run, `{title}` the name. If unset, on WSL it opens a WSL tab in Windows Terminal and on macOS a Terminal.app window; elsewhere it only logs |
 | `ROOMS_PTY_SHELL` | Windows the room opens are wrapped in a transparent input wrapper (`rooms/ptyshell.py`) so the room can type into them: Send now does not wait for a running command, and direct messages still get in after you interrupt with Esc. Set to `off` to open windows without it |
-| `ROOMS_WSL_DISTRO` | Which distribution that WSL tab uses; default the current one, else Ubuntu |
+| `ROOMS_WSL_DISTRO` | Which distribution that WSL tab uses; default the current one |
+| `ROOMS_KEEP_WSL` | On WSL the dispatcher keeps the distribution open (otherwise it stops within half a minute of the last terminal closing); `0` turns this off |
 | `ROOMS_TZ` | Time zone for the command line and agent-facing times (IANA name, e.g. `Asia/Taipei`); default the system's, which is UTC for the core in its container. Data is always stored in UTC; the page uses the browser's time zone |
 | `ROOMS_URL` | Core address, default `http://127.0.0.1:8775` |
 | `ROOMS_DATA_DIR` | Data folder for the container, default `./data` |
@@ -684,7 +695,7 @@ The command line, the dispatcher, the MCP server and the core container all read
 | `ROOMS_CONTEXT_WARN` / `ROOMS_CLAUDE_CONTEXT` | Defaults used only when Settings (phone or desktop, stored in the core) has nothing: at what % of context used the lead is told (default 70); a fixed context denominator for Claude members (unset = automatic: the account's `autoCompactWindow`, then 1M if the model name has `[1m]`, then 200000) |
 | `ROOMS_HOST` / `ROOMS_PORT` / `ROOMS_REMOTE_PORT` | Address the core binds, the local port (8775), the key-only port (compose opens 8776; 0 = off) |
 | `ROOMS_TOOL_HTTPS_OFFSET` | Port offset of the phone tool proxy's https set (default 100, K1 is 18901); set the same value for the core and `rooms.tool_proxy` |
-| `ROOMS_LOCAL_PORT` / `ROOMS_LOCAL_ORIGINS` | The local helper's port (8777; 0 = off) and the page origins it accepts (default the two spellings of 8775) |
+| `ROOMS_LOCAL_PORT` / `ROOMS_LOCAL_ORIGINS` | The local helper's port (8777; 0 = off) and the page origins it accepts (default the two spellings of `ROOMS_URL`'s port) |
 | `ROOMS_ACC_REPO` / `ROOMS_JUDGMENT_LAYER` | Where the local helper finds the acc repo and the judgment layer folder |
 | `ROOMS_DESKTOP_SESSIONS` | The Windows desktop Codex session folder (found automatically by default) |
 | `ROOMS_SLACK_MEMBERS` / `ROOMS_SLACK_TOKEN_FILE` | Members reachable only through Slack (`<id>=<channel ID>:<Slack user ID>`, comma-separated) and the bot token file (default `~/.config/agent-rooms/slack-bot.token`); see [Assistants you can only reach through Slack](#assistants-you-can-only-reach-through-slack) |

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -71,11 +72,14 @@ class SystemDetection(unittest.TestCase):
                     self.assertIsNone(raw())
 
     def test_command_as_windows_calls_it(self):
-        for name, want in (("Ubuntu-24.04", "MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- /r/bin/room"),
-                           ("My Linux", "MSYS_NO_PATHCONV=1 wsl.exe -d 'My Linux' -- /r/bin/room"),
-                           (None, "MSYS_NO_PATHCONV=1 wsl.exe -- /r/bin/room")):
+        # 開頭不能有 MSYS_NO_PATHCONV=1（PowerShell 不認得）；路徑兩條斜線，Git Bash 才不會改寫它
+        for name, want in (("Ubuntu-24.04", "wsl.exe -d Ubuntu-24.04 -- //r/bin/room"),
+                           ("My Linux", "wsl.exe -d 'My Linux' -- //r/bin/room"),
+                           (None, "wsl.exe -- //r/bin/room")):
             with mock.patch.object(paths, "wsl_distro", return_value=name):
                 self.assertEqual(paths.from_windows("/r/bin/room"), want)
+        with mock.patch.object(paths, "wsl_distro", return_value="U"):
+            self.assertEqual(paths.from_windows("python3 '/my repo/b.py' /r/bin/room hook"), "wsl.exe -d U -- python3 '//my repo/b.py' //r/bin/room hook")
 
 
 class Procs(unittest.TestCase):
@@ -160,11 +164,21 @@ class LaunchWindow(unittest.TestCase):
         wt = win / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
         wt.parent.mkdir(parents=True)
         wt.write_text("")
-        with mock.patch.object(dispatch.paths, "windows_home", return_value=win):
+        with mock.patch.object(dispatch.paths, "windows_home", return_value=win), \
+                mock.patch.object(dispatch.paths, "wsl_distro", return_value="Ubuntu"):
             why, cmd = self.launch("wsl")
         self.assertIsNone(why)
         self.assertEqual(cmd[:5], [str(wt), "-w", "new", "--title", "編曲"])
         self.assertEqual(cmd[-3:], ["bash", "-l", "/home/a/reopen.sh"])
+
+    @covers("rooms.dispatch.launch_window", os="wsl")
+    def test_wsl_window_opens_in_the_distro_it_runs_in(self):
+        """照 README 用系統服務跑時沒有 WSL_DISTRO_NAME：不能猜成 Ubuntu，要問出真的名字；問不到就不寫 -d。"""
+        win = Path(tempfile.mkdtemp())
+        for name, want in (("Ubuntu-24.04", ["wsl.exe", "-d", "Ubuntu-24.04", "--"]), (None, ["wsl.exe", "--"])):
+            with mock.patch.object(dispatch.paths, "windows_home", return_value=win), \
+                    mock.patch.object(dispatch.paths, "wsl_distro", return_value=name):
+                self.assertEqual(self.launch("wsl")[1][4:-3], want)
 
     @covers("rooms.dispatch.launch_window", "rooms.dispatch.linux_command", "rooms.dispatch._launch_linux", os="linux")
     def test_linux_uses_the_first_terminal_it_finds(self):
@@ -176,6 +190,32 @@ class LaunchWindow(unittest.TestCase):
             why, cmd = self.launch("linux")
         self.assertIn("找不到終端機", why)
         self.assertIsNone(cmd)
+
+
+class KeepAwake(unittest.TestCase):
+    """WSL 沒有 wsl.exe 連著就把整個發行版關掉，服務也跟著停：轉送程式自己連著一條。"""
+
+    def run_once(self, system, env="", popen=None):
+        stop = threading.Event()
+        with simulate(system), mock.patch.dict(os.environ, {"ROOMS_KEEP_WSL": env}), mock.patch.object(dispatch, "log") as log, \
+                mock.patch.object(dispatch.paths, "wsl_distro", return_value="Ubuntu-24.04"), \
+                mock.patch("time.sleep", side_effect=lambda _: stop.set()), mock.patch("subprocess.Popen", side_effect=popen) as opened:
+            dispatch.keep_wsl_awake(stop)
+        return opened, log
+
+    @covers("rooms.dispatch.keep_wsl_awake", os="wsl")
+    def test_wsl_holds_one_connection_that_ends_with_the_dispatcher(self):
+        opened, log = self.run_once("wsl")
+        self.assertEqual(opened.call_args.args[0], ["/mnt/c/Windows/System32/wsl.exe", "-d", "Ubuntu-24.04", "--", "cat"])
+        self.assertEqual(opened.call_args.kwargs["stdin"], subprocess.PIPE)      # 轉送程式結束，管線一斷 cat 就走，不會愈積愈多
+        self.assertEqual(log.call_count, 1)
+        self.assertEqual(self.run_once("wsl", popen=OSError(8, "Exec format error"))[1].call_count, 1)
+        self.assertFalse(self.run_once("wsl", env="0")[0].called)
+
+    @covers("rooms.dispatch.keep_wsl_awake", os=("darwin", "linux"))
+    def test_other_systems_do_nothing(self):
+        for name in ("darwin", "linux"):
+            self.assertFalse(self.run_once(name)[0].called)
 
 
 class Folder(unittest.TestCase):

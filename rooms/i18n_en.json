@@ -1486,5 +1486,8 @@
 "這台電腦上沒有這個資料夾：{0}（要寫完整路徑，或用 ~ 開頭）": "This folder is not on this computer: {0} (write the full path, or start with ~)",
 "這台電腦找不到 {0}，要先安裝": "{0} was not found on this computer; install it first",
 "登記新對話失敗": "could not register the new conversation",
-"開不了 Windows 的終端機：{0}": "Can't open a Windows terminal: {0}"
+"開不了 Windows 的終端機：{0}": "Can't open a Windows terminal: {0}",
+"連線斷了": "the connection ended",
+"沒辦法讓 WSL 一直開著，關掉所有終端機後房間可能會停：": "Can't keep WSL open; the rooms may stop once every terminal is closed:",
+"{0}：房間 hook 換成新的寫法（沒有 Git Bash 也能跑）": "{0}: room hooks rewritten in the new form (works without Git Bash too)"
 }

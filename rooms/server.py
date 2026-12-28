@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from rooms import i18n, judge, roster, sigauth
 from rooms.i18n import tr
-from rooms.core import USER, USER_NAME, Core, RoomError
+from rooms.core import HELPER_PORT, USER, USER_NAME, Core, RoomError
 
 # 遠端的人代表自己時才能用的入口：session 參數必須是它自己（使用者例外）
 SELF_ONLY = ("/api/listen", "/api/ack", "/api/touch", "/api/register", "/api/user_here", "/api/delivery")
@@ -87,7 +87,8 @@ def web_index(lang):
     html = (source / "page.html").read_text(encoding="utf-8").replace(
         "<!--client-->", (source / "client.html").read_text(encoding="utf-8"))
     mailbox = json.dumps(html).replace("<", r"\u003c").encode()
-    return i18n.page(INDEX_HTML, lang).replace(b'/*__FRIENDS__*/""', mailbox, 1).replace(b"/*__PAGES__*/[]", bundle, 1)
+    return i18n.page(INDEX_HTML, lang).replace(b'/*__FRIENDS__*/""', mailbox, 1).replace(b"/*__PAGES__*/[]", bundle, 1).replace(
+        b"127.0.0.1:8777", b"127.0.0.1:%d" % HELPER_PORT)       # 小幫手換了埠（ROOMS_LOCAL_PORT），頁面要去那裡找它
 
 
 def web_build(lang="zh"):

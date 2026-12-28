@@ -121,6 +121,8 @@ loginctl enable-linger $USER        # 開機不用登入也跑
 
 做完會看到：`systemctl --user status rooms-dispatch` 顯示 `active (running)`；紀錄寫在 `data/dispatch.log`。
 
+WSL 平常在最後一個終端機關掉後不到半分鐘就把整個發行版關掉，服務也跟著停。轉送程式在跑的時候會自己撐著，關掉終端機房間照常；不要它撐著就設 `ROOMS_KEEP_WSL=0`。電腦重開或跑過 `wsl --shutdown` 之後，要打開一次 WSL 的終端機，服務才會起來。
+
 **macOS**（launchd）：
 
 ```bash
@@ -187,6 +189,14 @@ docker compose up -d                                          # 重新建立容�
 6. **判官在工作**（有設金鑰時）：在房裡發一則沒 @ 的訊息，`data/judge.jsonl` 多一行。
 
 ### 選用設定
+
+#### 換埠
+
+`8775`、`8776`、`8777` 有別的程式在用時，在 `local.env` 寫（數字換成你要的）：`ROOMS_PORT=8875`、`ROOMS_REMOTE_PORT=8876`、`ROOMS_LOCAL_PORT=8877`、`ROOMS_URL=http://127.0.0.1:8875`。前兩個是核心的本機入口和要鑰匙的入口，第三個是本機小幫手，最後一個告訴這台電腦上的程式核心在哪。
+
+- 用 Docker 的話，啟動改成 `docker compose --env-file local.env up -d --build`：compose 要這樣才讀得到你寫的埠。
+- 第 4 步要在寫好之後跑；已經跑過的，把 `config.toml` 裡 `[mcp_servers.agent-rooms.env]` 的 `ROOMS_URL` 改掉。
+- 這份說明裡的 `8775`、`8776`、`8777` 都換成你的數字。
 
 #### 記錄對話原文
 
@@ -600,12 +610,12 @@ bin/room role-perms resident --edit on --cross-room off --user
 
 Windows 上的 Claude（例如桌面版）跑在 Windows，hook 要經 `wsl.exe` 轉進 WSL。在 WSL 裡跑一次 `python3 contrib/add-room-hooks.py` 就會自動接好：它在 `%USERPROFILE%\.claude\settings.json` 補上同樣五個 hook，`command` 是
 
-`MSYS_NO_PATHCONV=1 wsl.exe -d <發行版> -- python3 /path/to/agent-rooms/contrib/win_bridge.py /path/to/agent-rooms/bin/room hook`
+`wsl.exe -d <發行版> -- python3 //path/to/agent-rooms/contrib/win_bridge.py //path/to/agent-rooms/bin/room hook; exit $LASTEXITCODE`
 
 - `<發行版>` 是跑接線程式的那個 WSL（例如 `Ubuntu-24.04`）；要指定別的名字，設 `ROOMS_WSL_DISTRO`。
 - `contrib/win_bridge.py` 把 hook JSON 裡 `C:\...` 的路徑（`cwd`、`transcript_path`、`agent_transcript_path`）換成 `/mnt/c/...` 再交給 `room hook`；房間看到 `/mnt/` 開頭的紀錄路徑，就會給它 `wsl.exe` 版的房間指令。
 - 設定檔裡已經有這種 hook（例如指到自己的橋接程式）就照舊留著，缺的事件照抄那一行。
-- 指令是照 Git Bash 的寫法，Windows 上要裝 Git for Windows。
+- 路徑開頭的兩條斜線和最後的 `exit $LASTEXITCODE` 是為了讓 Git Bash 和 PowerShell 都跑得對：沒裝 Git for Windows 的電腦，Claude Code 用 PowerShell 跑 hook。以前接好的（開頭是 `MSYS_NO_PATHCONV=1`）再跑一次接線程式就會換成這個寫法。
 
 #### Codex 的 MCP
 
@@ -659,7 +669,8 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 | `ROOMS_MAX_HOPS` | agent 之間連續互相 @ 幾次就暫停房間、等使用者出現；預設 60，0＝不限。每間房可用 `room hops` 另設 |
 | `ROOMS_CLAUDE_OPEN` | Claude 成員的視窗關了又有人找它時，轉送程式用這個指令開新視窗接回對話；`{script}` 換成要跑的腳本、`{title}` 換成名字。沒設時在 WSL 用 Windows Terminal 開 WSL 分頁、macOS 開「終端機」視窗，其他系統不開只記錄 |
 | `ROOMS_PTY_SHELL` | 房間開的視窗預設包一層透明的輸入外殼（`rooms/ptyshell.py`），房間才能把字打進去：「立刻送」不用等指令跑完，按 Esc 打斷之後私訊也進得去。設成 `off` 就不包 |
-| `ROOMS_WSL_DISTRO` | 上面那個 WSL 分頁用哪個發行版；預設目前的發行版，再不然 Ubuntu |
+| `ROOMS_WSL_DISTRO` | 上面那個 WSL 分頁用哪個發行版；預設目前的發行版 |
+| `ROOMS_KEEP_WSL` | WSL 上轉送程式會讓發行版一直開著（不然關掉終端機後不到半分鐘整個發行版就停）；設成 `0` 關掉 |
 | `ROOMS_TZ` | 命令列和給 agent 的時間用哪個時區（IANA 名稱，例如 `Asia/Taipei`）；預設跟系統一樣，核心在容器裡就是 UTC。資料一律存 UTC，網頁照瀏覽器所在的時區顯示 |
 | `ROOMS_URL` | 核心位址，預設 `http://127.0.0.1:8775` |
 | `ROOMS_DATA_DIR` | container 的資料資料夾，預設 `./data` |
@@ -684,7 +695,7 @@ Codex 的視窗要接在背景服務上，房間才送得進去：用 `codex` �
 | `ROOMS_CONTEXT_WARN`／`ROOMS_CLAUDE_CONTEXT` | 只在畫面「設定」（手機、電腦共用，存在核心）沒設時當預設：成員上下文用到幾 % 提醒負責人（預設 70）；Claude 成員的固定分母（沒設＝自動：帳號 `autoCompactWindow` → 模型名帶 `[1m]`（100 萬）→ 20 萬） |
 | `ROOMS_HOST`／`ROOMS_PORT`／`ROOMS_REMOTE_PORT` | 核心綁的位址、本機埠（8775）、要鑰匙的埠（compose 開 8776，0＝不開） |
 | `ROOMS_TOOL_HTTPS_OFFSET` | 手機工具轉送 https 那組埠的位移（預設 100，K1 是 18901）；核心和 `rooms.tool_proxy` 要設一樣 |
-| `ROOMS_LOCAL_PORT`／`ROOMS_LOCAL_ORIGINS` | 本機小幫手的埠（8777，0＝不開）、它接受的頁面來源（預設 8775 的兩種寫法） |
+| `ROOMS_LOCAL_PORT`／`ROOMS_LOCAL_ORIGINS` | 本機小幫手的埠（8777，0＝不開）、它接受的頁面來源（預設 `ROOMS_URL` 那個埠的兩種寫法） |
 | `ROOMS_ACC_REPO`／`ROOMS_JUDGMENT_LAYER` | 本機小幫手找 acc 的 repo、判斷層的資料夾 |
 | `ROOMS_DESKTOP_SESSIONS` | Windows 桌面版 Codex 的對話紀錄資料夾（預設自動找） |
 | `ROOMS_SLACK_MEMBERS`／`ROOMS_SLACK_TOKEN_FILE` | 只能從 Slack 叫醒的成員（`<身分>=<頻道 ID>:<Slack 使用者 ID>`，逗號分隔）與機器人 token 檔（預設 `~/.config/agent-rooms/slack-bot.token`），見[只能從 Slack 叫醒的助手](#只能從-slack-叫醒的助手) |

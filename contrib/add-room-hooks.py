@@ -45,7 +45,8 @@ if win and (win / ".claude").is_dir():
 
 # Codex（WSL）
 block = (f'\n[mcp_servers.agent-rooms]\ncommand = "python3"\nargs = ["{REPO / "adapters" / "mcp" / "server.py"}"]\n'
-         'default_tools_approval_mode = "approve"\n\n[mcp_servers.agent-rooms.env]\nROOMS_URL = "http://127.0.0.1:8775"\n')
+         'default_tools_approval_mode = "approve"\n\n[mcp_servers.agent-rooms.env]\nROOMS_URL = "%s"\n'
+         % os.environ.get("ROOMS_URL", "http://127.0.0.1:8775"))
 seen = set()
 for d in [home / ".codex"] + sorted(home.glob(".codex-*")):
     cfg = d / "config.toml"

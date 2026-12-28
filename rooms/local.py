@@ -36,8 +36,9 @@ from rooms import i18n
 from rooms.i18n import tr
 
 PORT = int(os.environ.get("ROOMS_LOCAL_PORT", "8777"))
+_core_port = urlparse(os.environ.get("ROOMS_URL", "")).port or 8775       # 核心換了埠，頁面就從那個埠開
 ORIGINS = {o.strip().rstrip("/") for o in os.environ.get(
-    "ROOMS_LOCAL_ORIGINS", "http://localhost:8775,http://127.0.0.1:8775").split(",") if o.strip()}
+    "ROOMS_LOCAL_ORIGINS", f"http://localhost:{_core_port},http://127.0.0.1:{_core_port}").split(",") if o.strip()}
 
 
 @functools.lru_cache(maxsize=1)

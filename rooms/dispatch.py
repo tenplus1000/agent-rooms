@@ -76,9 +76,8 @@ DETACHED = "already has an active writer"
 CLAUDE_HOME = os.path.expanduser(os.environ.get("ROOMS_CLAUDE_HOME", "~/.claude"))
 CLAUDE_BIN = paths.find_bin("claude", "ROOMS_CLAUDE_BIN") or "claude"
 # 重開 Claude 視窗的指令：{script} 換成要跑的 shell 腳本、{title} 換成視窗標題。沒設時在 WSL 用 Windows Terminal
-# 開一個 WSL 分頁（發行版 ROOMS_WSL_DISTRO，預設 Ubuntu）；不是 WSL 又沒設就不開，只記錄
+# 開一個 WSL 分頁（發行版見 paths.wsl_distro）；不是 WSL 又沒設就不開，只記錄
 CLAUDE_OPEN = os.environ.get("ROOMS_CLAUDE_OPEN", "").strip()
-WSL_DISTRO = os.environ.get("ROOMS_WSL_DISTRO", "").strip() or os.environ.get("WSL_DISTRO_NAME", "") or "Ubuntu"
 # ROOMS_CLAUDE_HOMES：房間可以在背景開 Claude 成員的帳號（CLAUDE_CONFIG_DIR），格式同 ROOMS_CODEX_HOMES；預設只有 ~/.claude
 CLAUDE_NAMES = {}
 for _entry in (os.environ.get("ROOMS_CLAUDE_HOMES", "").strip() or "~/.claude").split(":"):
@@ -1520,7 +1519,8 @@ def launch_window(script, name):
     if not home:
         return tr("找不到 Windows 的使用者資料夾，開不了 Windows Terminal（可以設 ROOMS_CLAUDE_OPEN 或 ROOMS_WINDOWS_HOME）")
     wt = home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
-    wsl = ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-l", script]
+    distro = paths.wsl_distro()         # 照 README 用系統服務跑時沒有 WSL_DISTRO_NAME；猜成 Ubuntu 會開到別的發行版，視窗一閃就關
+    wsl = ["wsl.exe"] + (["-d", distro] if distro else []) + ["--", "bash", "-l", script]
     # 沒裝 Windows Terminal（Win10 常見）改用 cmd 的 start。start 的第一個參數有引號才當標題，
     # WSL 只在參數有空白或是空字串時加引號，所以標題傳空字串；傳名字的話「user」這種名字會被當成要執行的程式。
     if wt.exists():
@@ -2964,6 +2964,30 @@ def start_local_helper():
     log(tr("本機小幫手跟著開了，127.0.0.1:"), local.PORT)
 
 
+KEEP_AWAKE_AGAIN = 60          # 撐著 WSL 的那條連線斷了，隔幾秒再接
+
+
+def keep_wsl_awake(stop=None):
+    """WSL 沒有任何 wsl.exe 連著時，不到半分鐘就把整個發行版關掉，systemd 服務不算數（2026-12-28 實測）：
+    照 README 裝好、關掉終端機，核心和轉送程式就跟著停。轉送程式在跑的時候自己連著一條，發行版就不會被關。
+    另一頭的 cat 等著這裡的輸入：轉送程式一結束，管線斷了它就自己走，不會留下來。ROOMS_KEEP_WSL=0 關掉。"""
+    if paths.system() != "wsl" or os.environ.get("ROOMS_KEEP_WSL", "").strip() == "0":
+        return
+    distro = paths.wsl_distro()
+    command = ["/mnt/c/Windows/System32/wsl.exe"] + (["-d", distro] if distro else []) + ["--", "cat"]
+    told = False
+    while not (stop and stop.is_set()):
+        try:
+            subprocess.Popen(command, cwd="/mnt/c", stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()
+            why = tr("連線斷了")
+        except OSError as error:
+            why = error
+        if not told:
+            log(tr("沒辦法讓 WSL 一直開著，關掉所有終端機後房間可能會停："), why)
+            told = True
+        time.sleep(KEEP_AWAKE_AGAIN)
+
+
 def targets(agents, slack_members, fire_members=()):
     """要替誰開長連線：房裡、沒標下線的 Codex／Claude，加上 Slack 成員（不在房裡也要替它看頻道）和用網址叫醒的成員。
     下線的不開：核心本來就不叫醒下線的人，替它們掛著連線只是空等（2026-12-13 房裡 715 個有 691 個下線，
@@ -3150,6 +3174,7 @@ def main():
     i18n.follow(BASE)
     workers = {}
     start_local_helper()
+    threading.Thread(target=keep_wsl_awake, daemon=True).start()
     if directory := os.environ.get("ROOMS_FRIENDS_DIR"):
         from rooms.friends import presence
         threading.Thread(target=presence.loop, args=(directory, sys.modules[__name__]), daemon=True).start()

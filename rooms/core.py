@@ -126,7 +126,7 @@ TOOL_PORT_BASE = 18800
 TOOL_HTTPS_OFFSET = int(os.environ.get("ROOMS_TOOL_HTTPS_OFFSET", "100"))
 TOOL_SESSION_SECONDS = 1800
 HELPER_ID = "K0"   # 保留，工具登記從 K1 開始
-HELPER_PORT = 8777
+HELPER_PORT = int(os.environ.get("ROOMS_LOCAL_PORT", "").strip() or 0) or 8777     # 0 是不開小幫手，頁面照舊去問預設的埠
 
 SELF_WAKES = 3          # SELF_WINDOW 秒內被自己叫醒幾次（中間沒有別人的訊息）之後就不再叫：防空轉
 SELF_WINDOW = 1800      # 只看最近 30 分鐘：每小時回來看一次的排程不會被擋

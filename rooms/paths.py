@@ -63,10 +63,12 @@ def wsl_distro():
 
 
 def from_windows(command):
-    """Windows 那邊的 Claude（shell 是 Git Bash）要怎麼叫 WSL 裡的這條指令。"""
+    """Windows 那邊的 Claude 要怎麼叫 WSL 裡的這條指令。它的 shell 是 Git Bash，沒裝 Git for Windows 時是 PowerShell，要兩邊都看得懂。
+    路徑開頭寫兩條斜線：Git Bash 會把 /home/… 改寫成 C:/Program Files/Git/home/…，//home/… 不會動，Linux 當成同一個路徑。
+    （原本在前面加 MSYS_NO_PATHCONV=1，PowerShell 不認得，整條指令失敗。）"""
     name = wsl_distro()
-    # MSYS_NO_PATHCONV：不讓 Git Bash 把 /home/… 改寫成 C:/Program Files/Git/home/…
-    return "MSYS_NO_PATHCONV=1 wsl.exe " + (f"-d {shlex.quote(name)} " if name else "") + f"-- {command}"
+    words = ["/" + w if w.startswith("/") and not w.startswith("//") else w for w in shlex.split(command)]
+    return "wsl.exe " + (f"-d {shlex.quote(name)} " if name else "") + "-- " + shlex.join(words)
 
 
 def acc_sessions():

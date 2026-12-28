@@ -1488,8 +1488,9 @@ def accounts_now(force=False):
     force：不吃快取、當場重問（被限流的等待照樣要等）。開成員、看 quota 都要當場的數字，
     快取裡十分鐘前的數字在成員狂跑時會差二三十個百分點。"""
     try:
-        req = urllib.request.Request("http://127.0.0.1:8777/local/accounts" + ("?force=1" if force else ""),
-                                     headers={"X-Rooms-Local": "1", "Origin": "http://localhost:8775"})
+        from rooms import local
+        req = urllib.request.Request(f"http://127.0.0.1:{local.PORT}/local/accounts" + ("?force=1" if force else ""),
+                                     headers={"X-Rooms-Local": "1", "Origin": sorted(local.ORIGINS)[0]})
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:

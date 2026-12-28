@@ -70,18 +70,41 @@ def command():
 
 
 def windows_command():
-    """Windows 版 Claude 的 hook 指令：經 wsl.exe 轉進 WSL，橋接程式先把 C:\\… 的路徑換成 /mnt/c/… 再交給 room hook。"""
-    return paths.from_windows(f"python3 {shlex.quote(str(ROOT / 'contrib' / 'win_bridge.py'))} {command()}")
+    """Windows 版 Claude 的 hook 指令：經 wsl.exe 轉進 WSL，橋接程式先把 C:\\… 的路徑換成 /mnt/c/… 再交給 room hook。
+    最後那段：PowerShell 把結束代碼 2 變成 1，Stop hook 就叫不醒對話，要照原樣交出來；Git Bash 裡沒有這個變數，
+    單獨的 exit 一樣是交出上一條的結束代碼。"""
+    return paths.from_windows(_bridged()) + "; exit $LASTEXITCODE"
+
+
+def _bridged():
+    return f"python3 {shlex.quote(str(ROOT / 'contrib' / 'win_bridge.py'))} {command()}"
+
+
+def _renew_windows_hooks(path):
+    """這支程式以前寫的那一行只有 Git Bash 看得懂（開頭是 MSYS_NO_PATHCONV=1）：換成現在的寫法。
+    只認自己寫的那一種；使用者指到別的橋接程式的不動。"""
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    mine = [h for groups in (data.get("hooks") or {}).values() for g in groups for h in g.get("hooks", [])
+            if h.get("command", "").startswith("MSYS_NO_PATHCONV=1 wsl.exe ") and h["command"].endswith(f" -- {_bridged()}")]
+    if not mine:
+        return ""
+    for h in mine:
+        h["command"] = windows_command()
+    shutil.copy2(path, str(path) + ".bak")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return tr("{0}：房間 hook 換成新的寫法（沒有 Git Bash 也能跑）", path)
 
 
 def add_windows_hooks(path):
     """補 Windows 版 Claude 的 settings.json。那份檔裡已經有經 wsl.exe 叫這套房間的 hook，就照抄那一行（可能指到使用者自己的橋接程式）；沒有才自己組。"""
     path = Path(path)
+    renewed = _renew_windows_hooks(path)
     data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     room = f"{ROOT / 'bin' / 'room'} hook"
     old = next((h["command"] for groups in (data.get("hooks") or {}).values() for g in groups for h in g.get("hooks", [])
                 if "wsl.exe" in h.get("command", "") and (room in h["command"] or command() in h["command"])), None)
-    return add_hooks(path, old or windows_command())
+    said = add_hooks(path, old or windows_command())
+    return f"{renewed}\n{said}" if renewed else said
 
 
 def add_hooks(path, cmd):
