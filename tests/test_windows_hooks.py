@@ -78,7 +78,9 @@ class WindowsInstallTest(unittest.TestCase):
 
     def commands(self):
         hooks = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]
-        return {event: [h["command"] for g in groups for h in g["hooks"]] for event, groups in hooks.items()}
+        got = {event: [h["command"] for g in groups for h in g["hooks"]] for event, groups in hooks.items()}
+        self.assertEqual(got["PreToolUse"].pop(), isolate._lock_command(self.settings.parent))       # 後備鎖，見 test_win_claude
+        return got
 
     def test_without_an_existing_line_it_writes_its_own(self):
         before = json.dumps({"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "別的"}]}]}}, ensure_ascii=False)

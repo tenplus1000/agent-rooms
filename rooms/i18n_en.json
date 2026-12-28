@@ -1545,5 +1545,11 @@
 "開不了 Windows 的終端機：{0}": "Can't open a Windows terminal: {0}",
 "連線斷了": "the connection ended",
 "沒辦法讓 WSL 一直開著，關掉所有終端機後房間可能會停：": "Can't keep WSL open; the rooms may stop once every terminal is closed:",
-"{0}：房間 hook 換成新的寫法（沒有 Git Bash 也能跑）": "{0}: room hooks rewritten in the new form (works without Git Bash too)"
+"{0}：房間 hook 換成新的寫法（沒有 Git Bash 也能跑）": "{0}: room hooks rewritten in the new form (works without Git Bash too)",
+"（在 PowerShell 沒有 <<'EOF'，改寫成 `$OutputEncoding = [Text.UTF8Encoding]::new($false); @'` 換行寫信、換行 `'@ | {0}friend send <朋友> - --session {1}`）": " (PowerShell has no <<'EOF': write `$OutputEncoding = [Text.UTF8Encoding]::new($false); @'`, a new line with the letter, then a new line with `'@ | {0}friend send <friend> - --session {1}`)",
+"看不出它閒不閒，更新 Claude Code 再重開那個視窗": "cannot tell whether it is idle; update Claude Code and reopen that window",
+"WSL 跑不了 Windows 程式，確認不了它的視窗還開著；重開 WSL 再試": "WSL cannot run Windows programs, so there is no way to check that its window is still open; restart WSL and try again",
+"沒辦法在 Windows 那邊鎖住它的工具：寫不進 {0}": "its tools cannot be locked on the Windows side: {0} is not writable",
+"剛讀過朋友的信：只能讀這台電腦的檔，不能讀網路位置": "A friend's letter was just read: only files on this computer can be read, not network locations",
+"裝好收朋友來信要用的後備鎖": "installed the backup lock needed for letters from friends"
 }

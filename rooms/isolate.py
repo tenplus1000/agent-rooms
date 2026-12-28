@@ -7,9 +7,10 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
-from rooms import paths
+from rooms import paths, win_claude
 from rooms.i18n import tr
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +22,9 @@ ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 WAIT = 2_000_000
 EVENTS = {"UserPromptSubmit": {"timeout": 5}, "PostToolUse": {"timeout": 5}, "PreToolUse": {"timeout": 5},
           "Stop": {"timeout": WAIT, "asyncRewake": True}, "SessionStart": {"timeout": WAIT, "asyncRewake": True}}
+
+
+LOCK_SCRIPT = "agent-rooms-lock.cmd"
 
 
 def args(cwd):
@@ -110,6 +114,70 @@ def _renew_windows_hooks(path):
     return tr("{0}：房間 hook 換成新的寫法（沒有 Git Bash 也能跑）", path)
 
 
+LOCK_WAIT = 3600        # 後備鎖等 WSL 回答的上限（秒）：等到時間到，Claude Code 會放行，所以寧可久一點
+
+
+def _lock_script():
+    """讀過朋友的信之後，Windows 那邊把關的那支 .cmd。平常的 PreToolUse hook 逾時或 wsl.exe 跑不起來，Claude Code 會照樣用工具；
+    這支只在那個對話鎖著時才問 WSL，沒有得到明確的「可以」就擋（結束代碼 2）。沒鎖的對話馬上放行，不碰 WSL。
+    cmd 用系統的編碼讀檔，所以裡面只放 ASCII：路徑寫成 Python 的跳脫碼。"""
+    words = ascii(["python3", str(ROOT / "contrib" / "win_bridge.py"), str(ROOT / "bin" / "room"), "hook"]).replace('"', "'").replace("$", "\\x24").replace("%", "%%")
+    name = paths.wsl_distro()
+    marks = f"%~dp0{win_claude.LOCKS}\\"
+    return "\r\n".join([
+        "@echo off", "setlocal DisableDelayedExpansion",
+        "rem Written by agent-rooms (contrib/add-room-hooks.py). Guards the tools after a friend's letter.",
+        f'if defined CLAUDE_CODE_SESSION_ID if not exist "{marks}%CLAUDE_CODE_SESSION_ID%" exit /b 0',
+        f'if not exist "{marks}*" exit /b 0',
+        "wsl.exe " + (f"-d {name} " if name else "") + f"""-- python3 -c "import os; os.execvp('python3', {words})\"""",
+        "if %errorlevel%==0 exit /b 0",
+        "echo Tools are locked after a friend's letter, and WSL did not answer. 1>&2",
+        "exit /b 2", ""])
+
+
+def _lock_command(folder):
+    """Git Bash 和 PowerShell 都跑得動的寫法：Git Bash 會把單獨的 /C 改寫成 C:\\，寫成 /V:OFF/C 就不會。"""
+    script = os.path.join(str(folder), LOCK_SCRIPT)
+    try:
+        script = subprocess.run(["wslpath", "-w", script], capture_output=True, text=True, timeout=5).stdout.strip() or script
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return f'cmd.exe /V:OFF/C "{script}"; exit $LASTEXITCODE'
+
+
+def windows_locks_tools(folder):
+    """Windows 版 Claude 這個帳號，擋工具的後備鎖有沒有裝好、是不是現在這一版。沒有就擋不住，朋友的信不能交給它。"""
+    try:
+        data = json.loads(Path(folder, "settings.json").read_text(encoding="utf-8-sig"))
+        with open(Path(folder, LOCK_SCRIPT), encoding="ascii", newline="") as fh:
+            if data.get("disableAllHooks") or fh.read() != _lock_script():
+                return False
+        command_ = _lock_command(folder)
+        return any(h.get("command") == command_ and (h.get("timeout") or 0) >= LOCK_WAIT and not h.get("async") and not h.get("asyncRewake")
+                   for g in data["hooks"]["PreToolUse"] if g.get("matcher", "") in ("", "*") for h in g.get("hooks", []))
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return False
+
+
+def _add_lock(folder, hooks):
+    """把後備鎖補進 hooks；有改到回 True。"""
+    script, want = Path(folder, LOCK_SCRIPT), {"type": "command", "command": _lock_command(folder), "timeout": LOCK_WAIT}
+    text, changed = _lock_script().encode("ascii"), False
+    if not script.exists() or script.read_bytes() != text:
+        script.write_bytes(text)
+        changed = True
+    groups = hooks.setdefault("PreToolUse", [])
+    plain = next((g for g in groups if g.get("matcher", "") in ("", "*")), None)
+    if plain is None:
+        groups.append(plain := {"hooks": []})
+    if want in plain.setdefault("hooks", []):
+        return changed
+    for g in groups:                        # 舊的寫法換掉，不要留兩條
+        g["hooks"] = [h for h in g.get("hooks", []) if LOCK_SCRIPT not in h.get("command", "")]
+    plain["hooks"].append(want)
+    return True
+
+
 def add_windows_hooks(path):
     """補 Windows 版 Claude 的 settings.json。那份檔裡已經有經 wsl.exe 叫這套房間的 hook，就照抄那一行（可能指到使用者自己的橋接程式）；沒有才自己組。"""
     path = Path(path)
@@ -118,12 +186,13 @@ def add_windows_hooks(path):
     room = f"{ROOT / 'bin' / 'room'} hook"
     old = next((h["command"] for groups in (data.get("hooks") or {}).values() for g in groups for h in g.get("hooks", [])
                 if "wsl.exe" in h.get("command", "") and (room in h["command"] or command() in h["command"])), None)
-    said = add_hooks(path, old or windows_command())
+    said = add_hooks(path, old or windows_command(), lock=True)
     return f"{renewed}\n{said}" if renewed else said
 
 
-def add_hooks(path, cmd):
-    """把房間 hook 補進一份 settings.json：別的 hook 和設定都留著，已經有的不重複加，改之前備份成 .bak。回傳給人看的一行。"""
+def add_hooks(path, cmd, lock=False):
+    """把房間 hook 補進一份 settings.json：別的 hook 和設定都留著，已經有的不重複加，改之前備份成 .bak。回傳給人看的一行。
+    lock：另外補 Windows 版 Claude 的後備鎖。"""
     path = Path(path)
     data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
@@ -144,11 +213,13 @@ def add_hooks(path, cmd):
         else:
             plain.setdefault("hooks", []).append(hook)
         added.append(event)
-    if added or longer:
+    locked = lock and _add_lock(path.parent, hooks)
+    if added or longer or locked:
         if path.exists():
             shutil.copy2(path, str(path) + ".bak")
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     said = ([tr("加了 {0}", tr('、').join(added))] if added else []) + ([tr("{0} 的等待時間拉長", tr('、').join(longer))] if longer else [])
+    said += [tr("裝好收朋友來信要用的後備鎖")] if locked else []
     return tr("{0}：", path) + (tr("；").join(said) if said else tr("房間 hook 都已經在了"))
 
 

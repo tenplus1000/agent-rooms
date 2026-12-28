@@ -7,6 +7,7 @@
   （PreToolUse 是職位權限的改檔把關，見 docs/role-permissions.md）。
 - Windows 的 Claude（桌面版、Windows 終端機）：%USERPROFILE%\\.claude\\settings.json。hook 要經 wsl.exe 轉進來，
   路徑由 contrib/win_bridge.py 換成 /mnt/c/…。那份檔裡已經有房間 hook 就照抄那一行補齊缺的，沒有就自己組。
+  另外裝 agent-rooms-lock.cmd：讀過朋友來信的對話，WSL 沒回應時也擋得住工具（見 docs/friends-messaging.md）。
 - Codex：~/.codex 與 ~/.codex-* 的 config.toml 沒有 [mcp_servers.agent-rooms] 就補上。
   Windows 桌面版 Codex 用 wsl.exe 跑房間指令回話，不用另外設定。
 """

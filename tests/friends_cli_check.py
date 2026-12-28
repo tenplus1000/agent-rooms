@@ -95,7 +95,7 @@ class Endpoint(BaseHTTPRequestHandler):
         else:
             action = srv.actions[srv.step] if srv.step < len(srv.actions) else None
             srv.step += 1
-        idx = str(srv.step)
+        idx = getattr(srv, "turn", "") + str(srv.step)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

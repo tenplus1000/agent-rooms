@@ -59,11 +59,26 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
 
 
+def _elsewhere(tool, given):
+    """讀檔工具的路徑是不是指到別台機器。Windows 上讀 \\\\主機\\分享\\… 就會連出去，讀到的內容能寫在路徑裡帶走。
+    只有 WSL 自己的 \\\\wsl.localhost、\\\\wsl$ 是這台的。"""
+    keys = ("file_path", "path", "notebook_path") + (("pattern",) if tool == "Glob" else ())
+    for value in (str((given or {}).get(k) or "").strip() for k in keys):
+        if re.match(r"[\\/]\?\?[\\/]", value):
+            return True
+        m = re.match(r"[\\/]{2,}([^\\/]*)", value)
+        if m and m[1].lower() not in ("wsl.localhost", "wsl$"):
+            return True
+    return False
+
+
 def tool_verdict(tool, tool_input, perms, session=""):
     """回 None＝放行；回字串＝擋下的原因（改檔類）。perms 是職位權限（None＝不受限）。"""
     if perms and perms.get("tools") is False:
         return tr("這一輪在回朋友的信，不能用工具")
     if perms and perms.get("tools") == "read":
+        if tool in READ_TOOLS and _elsewhere(tool, tool_input):
+            return tr("剛讀過朋友的信：只能讀這台電腦的檔，不能讀網路位置")
         return None if tool in READ_TOOLS else tr("剛讀過朋友的信：在使用者跟你說話之前只能讀檔，不能用 {0}。要做什麼先跟使用者說，等他說可以", tool)
     if not perms or perms.get("edit"):
         return None

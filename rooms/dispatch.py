@@ -40,7 +40,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from rooms import claude_run, i18n, isolate, paths, perms, procs, ptyshell, remote, turntext, worktree
+from rooms import claude_run, i18n, isolate, paths, perms, procs, ptyshell, remote, turntext, win_claude, worktree
 from rooms.i18n import tr
 from rooms.identity import REOPEN_MARK, USER, USER_NAME, owner_label
 
@@ -1019,6 +1019,24 @@ def codex_last_start(session):
     return 0
 
 
+_windows_seen = {}         # {session: 最近一次問到 Windows 那個程式還在的時間}
+WINDOWS_ASK = 30           # 問一次要開一個 Windows 程式：隔這麼久才再問
+
+
+def windows_reading(session, now):
+    """讀信那一輪在 Windows 版 Claude 上：還在跑嗎。它不在這台的帳號裡，in_turn 看不到。
+    被強制結束的視窗，登記檔會一直寫著 busy，所以隔一陣子真的問一次。"""
+    from rooms import cli
+    window = win_claude.of_letter(cli.data_dir(), session)
+    if not window or window.status() != "busy":
+        return False
+    if now - _windows_seen.get(session, 0) >= WINDOWS_ASK:
+        if window.running() is False:
+            return False
+        _windows_seen[session] = now
+    return True
+
+
 def letter_ends(agents, now=None):
     """讀朋友來信的那一輪，沒有 hook 可以說它結束的兩種情況：
       - 被按掉、視窗關了：跟核心說它沒讀完，工具才等得到使用者來解開
@@ -1030,12 +1048,13 @@ def letter_ends(agents, now=None):
         sid, letter = a["session"], a.get("letter")
         if not letter:
             _letters_quiet.pop(sid, None)
+            _windows_seen.pop(sid, None)
             continue
         if not letter["reading"]:
             if a.get("kind") == "codex" and codex_last_start(sid) > letter["at"] + 1:
                 call("POST", "/api/letters/owner", session=sid)
             continue
-        if in_turn(sid) or a.get("kind") == "claude" and hook_waiting(sid) and now - letter["at"] < LETTER_LOST:
+        if in_turn(sid) or windows_reading(sid, now) or a.get("kind") == "claude" and hook_waiting(sid) and now - letter["at"] < LETTER_LOST:
             _letters_quiet.pop(sid, None)
         elif now - _letters_quiet.setdefault(sid, now) >= LETTER_LOST:
             _letters_quiet.pop(sid)

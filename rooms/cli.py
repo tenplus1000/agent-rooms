@@ -25,7 +25,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
-from rooms import i18n, isolate, paths, perms, remote
+from rooms import i18n, isolate, paths, perms, remote, win_claude
 from rooms.friends import turn as friend_turn
 from rooms.i18n import tr
 
@@ -200,7 +200,7 @@ def stdin_text(a):
         sys.exit(tr("一次只能有一個參數用 - 從標準輸入讀：") + tr("、").join(wants))
     if sys.stdin is None or sys.stdin.isatty():
         sys.exit(tr("{0} 寫了 -，但沒有從標準輸入給內容（例如接 <<'EOF' … EOF）", wants[0]))
-    text = sys.stdin.read().rstrip("\n")
+    text = sys.stdin.read().lstrip("\ufeff").rstrip("\r\n")       # Windows 的 PowerShell 接管線時，開頭多一個 BOM
     if not text.strip():
         sys.exit(tr("{0} 寫了 -，但標準輸入是空的，沒有送出", wants[0]))
     if "-" in listed:
@@ -549,7 +549,21 @@ def typed_in_window(payload):
     text = str(payload.get("prompt", "")).lstrip()
     return bool(text) and "<task-notification>" not in text[:200] and not text.startswith(
         (*REOPEN_MARKS, "<cross-session-message", "Another Claude session sent a message", "<agent-message", "[Cross-session delivery notice]")) \
-        and not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+        and not scripted(payload)
+
+
+def windows_window(payload):
+    """這個 hook 是 Windows 版 Claude 叫的，就回它的視窗（見 rooms/win_claude.py）；不是回 None。"""
+    home = win_claude.home_of(payload)
+    return win_claude.Window(home, payload.get("session_id", "")) if home else None
+
+
+def scripted(payload):
+    """`claude -p` 這類程式呼叫。Windows 版的環境變數傳不進 WSL，看它的登記檔。"""
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", ""):
+        return os.environ["CLAUDE_CODE_ENTRYPOINT"].startswith("sdk")
+    window = windows_window(payload)
+    return bool(window) and window.scripted()
 
 
 def window_mark(session):
@@ -605,6 +619,9 @@ def hook(spent=0.0):
         payload = json.loads(sys.stdin.read() or "{}")
         session = remote.identity(payload.get("session_id", ""))
         event_name = payload.get("hook_event_name", "UserPromptSubmit")
+        home = win_claude.home_of(payload)
+        if home and friend_turn.valid(session) and letter_lock(session) is None:
+            win_claude.release(data_dir(), home, session)       # 已經解鎖：Windows 那邊的記號也拿掉
         if session and event_name == "PreToolUse":
             return pre_tool(payload, session)   # 背景跑的那一輪也要把關：職位的限制不看是誰開的視窗
         owner = (event_name == "UserPromptSubmit" and not os.environ.get("ROOMS_DISPATCHED")
@@ -625,14 +642,14 @@ def hook(spent=0.0):
             pass                  # 記不了也不能擋住對話
         if event_name in ("Stop", "SessionStart"):
             # Stop：每輪做完就等房間；SessionStart：剛開或 resume、還沒跑過任何一輪的對話也要等得到
-            if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+            if scripted(payload):
                 if event_name == "Stop":
                     answer_dm(payload, session, started)
                 return            # `claude -p` 這類程式呼叫：它會等背景 hook 結束才退出，在這裡等房間會讓它卡死
             _hook_deadline = None    # 這條會一直等房間，時限不適用
             if event_name == "SessionStart":
-                return rewake(session)
-            return rewake(session, lambda: answer_dm(payload, session, started))
+                return rewake(session, window=windows_window(payload))
+            return rewake(session, lambda: answer_dm(payload, session, started), windows_window(payload))
         full = event_name == "UserPromptSubmit"
         overview = _quick("GET", "/api/overview", {"as": session})
         if not full and overview and any(a["session"] == session and a.get("wait_turn") for a in overview.get("agents", [])):
@@ -664,12 +681,12 @@ def hook(spent=0.0):
             later.append(lambda: _quick("POST", "/api/letters/owner", {}, {"session": session}))     # 使用者在跟聯絡助手說話：離席重新算
         if later:
             _in_background(*later)
-        if is_global:
-            return global_hook(session, event_name, full, overview, window_mark(session) if typed else "")
         room_cmd = room_command()
         if str(payload.get("transcript_path", "")).startswith("/mnt/"):
             # Windows 那邊的 Claude（桌面版）：hook 經 wsl.exe 轉進來，它自己的 shell 要用 wsl.exe 叫房間
             room_cmd = paths.from_windows(room_cmd)
+        if is_global:
+            return global_hook(session, event_name, full, overview, window_mark(session) if typed else "", room_cmd)
         notices = notice_lines(overview) + contact_lines(overview, session, bool(me) and me["kind"] == "codex", room_cmd) if full else []
         if overview and not notices and not (me and (me.get("room_id") or me.get("dm"))):
             return
@@ -950,7 +967,7 @@ def call_of(session, g, overview):
     return next((a["name"] for a in overview["agents"] if a["session"] == session), session[:8])
 
 
-def global_hook(session, event_name, full, overview, mark=""):
+def global_hook(session, event_name, full, overview, mark="", room_cmd=""):
     """全域角色：不用待在房裡。開口那一輪給規則＋每間房的總覽＋找它的訊息；做事中途只在有人找它時插話。
     mark：這一輪是使用者打在視窗的，標記放最前面（見 window_mark）。"""
     got = _quick("GET", "/api/listen", {"session": session, "wait": "0", "heartbeat": "1", "consume": "0",
@@ -962,12 +979,12 @@ def global_hook(session, event_name, full, overview, mark=""):
     if not full and not lines:
         return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
-                                             "additionalContext": global_text(session, overview, lines, mark) if full else calls_text(lines, CONTEXT_BUDGET - 1500)}},
+                                             "additionalContext": global_text(session, overview, lines, mark, room_cmd=room_cmd) if full else calls_text(lines, CONTEXT_BUDGET - 1500)}},
                      ensure_ascii=False), flush=True)
     _ack_shown(session, got)
 
 
-def global_text(session, overview, lines, mark="", budget=None):
+def global_text(session, overview, lines, mark="", budget=None, room_cmd=""):
     """全域角色一輪開頭要看的：規則、公告、找它的訊息（lines）、看板、工具、行程、各房間現況。總長不超過 budget。"""
     budget = budget or CONTEXT_BUDGET
     parts = [mark] if mark else []
@@ -981,7 +998,7 @@ def global_text(session, overview, lines, mark="", budget=None):
     desk_line = (tr("你自己的房是 {0}（{1} 不選房間時就在這跟你講話）：你開成員、跟成員講話都在這間（`--room {2}`），不另開房。", desk, USER_NAME, desk)
                  if desk else tr("你的專屬管道還沒開（{0} 第一次不選房間跟你講話時會自動開）；開成員前先問 {1} 放哪間，不另開房。", USER_NAME, USER_NAME))
     parts.append(tr(rules).format(user=USER_NAME, user_id=USER, owner_label=owner_label(), name=me["name"], call=call_of(session, g, overview), session=session,
-                              room_cmd=os.path.join(repo, "bin", "room"), repo=repo, maintainer=keeper, desk_line=desk_line))
+                              room_cmd=room_cmd or room_command(), repo=repo, maintainer=keeper, desk_line=desk_line))
     held = (overview.get("role_perms") or {}).get(g["kind"])
     if held:
         parts[-1] += (tr("\n- 這個職位的權限由房間把關（換誰坐這個位子都一樣，只有使用者能改）：") +
@@ -991,7 +1008,7 @@ def global_text(session, overview, lines, mark="", budget=None):
     # Claude Code 收 hook 內容有上限（一段 10,000 字元，超過只放前 2,000 字、其餘存成檔），所以整份要放得下，
     # 重要的排前面：規則 → 公告 → 找你的訊息 → 接上的工具 → 行程 → 各房間現況（最後放，太長就從它砍）
     parts.extend(notice_lines(overview))
-    parts.extend(contact_lines(overview, session, me.get("kind") == "codex"))
+    parts.extend(contact_lines(overview, session, me.get("kind") == "codex", room_cmd))
     if lines:
         parts.append(calls_text(lines, budget - sum(len(x) + 2 for x in parts) - 1500))
     # 看板管理者每輪帶看板摘要（找你的訊息之後、各房間現況之前）；另一個全域角色不帶
@@ -1038,6 +1055,8 @@ def contact_lines(overview, session, codex=False, room_cmd=""):
     else:
         room = f"{room_cmd or room_command()} "
         how = tr("用 `{0}friend send <朋友> - --session {1} <<'EOF'` 寄（下一行起寫信，最後一行寫 EOF），`{0}friends --session {1}` 看朋友和寄信狀態", room, session)
+        if room.startswith("wsl.exe "):         # Windows 沒裝 Git Bash 時它的 shell 是 PowerShell：沒有 <<，接管線時中文會變成問號
+            how += tr("（在 PowerShell 沒有 <<'EOF'，改寫成 `$OutputEncoding = [Text.UTF8Encoding]::new($false); @'` 換行寫信、換行 `'@ | {0}friend send <朋友> - --session {1}`）", room, session)
     after = (tr("寄出的信直接送給朋友") if mine["approval"] == "auto" else
              tr("寄出的信先等 {0} 在「個人 → 朋友」核准，核准前都還沒送到朋友那邊", USER_NAME))
     back = (tr("你開著又閒著時，朋友來信會叫醒你：那一輪向 {0} 轉述信裡說了什麼，他說可以才做", USER_NAME) if mine["wakes"] else
@@ -1222,13 +1241,14 @@ def summary_of(overview, budget=CONTEXT_BUDGET):
 FAILED = ("uncertain", "failed_after", "unavailable", "detached", "not_found", "desktop_closed")
 
 
-def rewake(session, first=None):
+def rewake(session, first=None, window=None):
     """Stop hook（asyncRewake）：這一輪做完就在背景等房間，有人找他時 exit 2 把他叫醒。
 
     閒著的 Claude 沒有別的入口叫得醒；Monitor 要它自己先開，所以改成每輪結束都自動接上。
     同一個對話只留最新的一個等待者（新的一輪結束會換掉舊的）。不在房裡就慢慢等，進房後自動接上。
     first：開始等之前要做的事（交私訊的回答）。排在換掉舊的等待者之後：先交的話，舊的可能趁這時把新私訊送進去，
     就會被當成這一輪已經回答的。
+    window：Windows 版 Claude 的視窗（win_claude.Window）；WSL、Linux、macOS 的往上找得到程式，不用給。
     """
     import tempfile
     mark = os.path.join(tempfile.gettempdir(), f"agent-rooms-wait-{session}")
@@ -1242,7 +1262,9 @@ def rewake(session, first=None):
         except OSError:
             return False
     owner = claude_parent()
-    wait_log(session, "start", f"owner={owner and owner[0]}")
+    window = None if owner else window
+    status = (lambda: window_info(owner[0], session).get("status")) if owner else window.status if window else (lambda: None)
+    wait_log(session, "start", f"owner={owner and owner[0]}" + (f" windows={window.home}" if window else ""))
     if first:
         first()
 
@@ -1258,21 +1280,31 @@ def rewake(session, first=None):
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, gone)
 
-    deferred, lockable = None, None
+    def no_letters(why):
+        """這個視窗收不了朋友的信：在朋友頁寫出原因。這個等待者不再要信，下一輪結束後的等待者會重新看。"""
+        _quick("POST", "/api/letters/blocked", {}, {"session": session, "why": why})
+        return False
+
+    deferred, lockable, loops = None, None, 0
     while mine():
-        if owner and not proc_alive(owner):
+        loops += 1
+        if owner and not proc_alive(owner) or window and window.closed():
             gone()
-        letters = bool(owner) and window_info(owner[0], session).get("status") == "idle"
+        if window and window.scripted():
+            return                          # Windows 的 claude -p：會等背景 hook 結束才退出，在這裡等會讓它卡死
+        now = status()
+        letters = now == "idle"
+        if window and now is None and lockable is None and loops > 1:
+            lockable = no_letters(tr("看不出它閒不閒，更新 Claude Code 再重開那個視窗"))
         if letters and not lockable:
             if lockable is None:
-                lockable = isolate.locks_tools(*hook_settings())
-                if not lockable:
-                    _quick("POST", "/api/letters/blocked", {}, {"session": session, "why": tr("它的帳號沒有接上擋工具的 hook，再跑一次 contrib/add-room-hooks.py")})
+                lockable = (isolate.windows_locks_tools(window.home) if window else isolate.locks_tools(*hook_settings())) or \
+                    no_letters(tr("它的帳號沒有接上擋工具的 hook，再跑一次 contrib/add-room-hooks.py"))
             letters = lockable
         try:
             # 先不推進游標：等確定自己還是最新的等待者才 ack，舊的等待者不會把訊息吃掉
             # 一次只等 15 秒：每一輪都要回來看視窗還在不在，關了才不會一直顯示線上
-            got = call("GET", "/api/listen", session=session, wait=15, triggers_only="1", consume="0", letters="1" if letters else None)
+            got = call("GET", "/api/listen", session=session, wait=15 if loops > 1 or not window else 2, triggers_only="1", consume="0", letters="1" if letters else None)
         except (CoreDown, SystemExit):
             time.sleep(20)                  # 核心沒開，或這個對話還沒進過房間
             continue
@@ -1281,8 +1313,21 @@ def rewake(session, first=None):
             time.sleep(20)
             continue
         if got.get("letter"):
-            idle = mine() and proc_alive(owner) and window_info(owner[0], session).get("status") == "idle"
+            why = ""
+            if window:                      # 被強制結束的視窗，登記檔還寫著 idle：真的問 Windows
+                there = window.running()
+                if there is False:
+                    gone()
+                why = tr("WSL 跑不了 Windows 程式，確認不了它的視窗還開著；重開 WSL 再試") if there is None else \
+                    "" if win_claude.hold(data_dir(), window.home, session) else tr("沒辦法在 Windows 那邊鎖住它的工具：寫不進 {0}", window.home)
+            idle = not why and mine() and (window or proc_alive(owner)) and status() == "idle"
             letter = call("POST", "/api/letters/take", session=session, busy=not idle)
+            if window and (letter or not why):
+                # 拿信的同時別的 hook 可能剛把記號當成舊的拿掉：拿到了再放一次；沒拿到就收回
+                (win_claude.hold if letter else win_claude.release)(data_dir(), window.home, session)
+            if why:
+                lockable = no_letters(why)
+                continue
             if letter:
                 sys.stderr.write(letter["text"] + "\n")
                 sys.stderr.flush()
@@ -1298,9 +1343,9 @@ def rewake(session, first=None):
         if not mine():
             wait_log(session, "superseded", "")
             return                          # 已經有新的等待者接手
-        if owner and not proc_alive(owner):
+        if owner and not proc_alive(owner) or window and window.running() is False:
             gone()                          # 視窗剛關：訊息不收，留給轉送程式開視窗送
-        if owner and window_busy(owner[0], session):
+        if owner and window_busy(owner[0], session) or window and window.status() in BUSY_STATES:
             # 視窗正在跑一輪：這裡 exit 2 的話 Claude Code 會排到這一輪結束才送（Stop hook feedback），
             # 而且已經 ack 了，做事途中的 PostToolUse 拿不到。所以不收，留給 PostToolUse 插話；
             # 這一輪沒再用工具、或成員設了「做事中先不打擾」，閒下來之後由這裡（或下一個等待者）叫醒
