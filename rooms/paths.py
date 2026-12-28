@@ -2,6 +2,7 @@
 
 import functools
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -92,7 +93,8 @@ def desktop_codex_sessions():
 
 
 def load_local_env(root=None):
-    """把 repo 根目錄 local.env 裡的設定補進環境變數（環境裡已經有的不蓋掉）。給沒有經過 bin/ 包裝就啟動的程式用。"""
+    """把 repo 根目錄 local.env 裡的設定補進環境變數（環境裡已經有的不蓋掉）。給沒有經過 bin/ 包裝就啟動的程式用。
+    值後面的「 # 說明」不算值，跟 shell、docker compose 讀同一份檔一樣（README 的範例就有寫說明）。"""
     path = Path(root or Path(__file__).resolve().parent.parent) / "local.env"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -101,7 +103,7 @@ def load_local_env(root=None):
     for line in lines:
         key, sep, value = line.strip().partition("=")
         if sep and key and not key.startswith("#"):
-            os.environ.setdefault(key.strip(), value.strip())
+            os.environ.setdefault(key.strip(), re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip())
 
 
 # 系統服務（systemd、launchd）的 PATH 很短，常常沒有使用者裝程式的位置：PATH 找不到時再看這些常見的地方。

@@ -1,0 +1,5 @@
+#!/bin/sh
+# 假的 Codex：接線程式只看設定檔，不跑它；轉送程式要它的背景服務時，照沒裝好的樣子失敗
+[ "$1" = --version ] && { echo "codex-cli 0.0.0 (stand-in)"; exit 0; }
+echo "stand-in codex: no service" >&2
+exit 1

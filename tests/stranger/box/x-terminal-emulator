@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""假的終端機：不開視窗，但一樣給裡面的程式一個真的 pty。用法同桌面的：-T 標題 -e 指令…"""
+import os
+import pty
+import sys
+
+command = sys.argv[sys.argv.index("-e") + 1:]
+with open(os.path.expanduser("~/terminal.log"), "ab", buffering=0) as log:
+    def read(fd):
+        data = os.read(fd, 4096)
+        log.write(data)
+        return data
+    pid, fd = pty.fork()
+    if not pid:
+        os.execvp(command[0], command)
+    try:
+        while read(fd):
+            pass
+    except OSError:
+        pass

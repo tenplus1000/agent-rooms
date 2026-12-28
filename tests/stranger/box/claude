@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""假的 Claude Code：沒有模型，但設定檔裡的 hook 是真的跑，跟 Claude Code 的約定一樣。
+
+它只認 ~/.claude/settings.json 寫了什麼：接線程式漏接一個 hook，這裡就少一件事，檢查就過不了。
+- 開起來寫 sessions/<pid>.json，跑 SessionStart；閒著時 SessionStart／Stop 的 hook 在背景等。
+- 那個 hook 結束碼 2＝有人找：把它說的話當成新的一輪，跑 UserPromptSubmit → PreToolUse → PostToolUse → Stop。
+- 這一輪做的事只有一件：照 hook 給的規則裡寫的房間指令回一句話。
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("0.0.0 (stand-in for the clean install check)")
+    sys.exit()
+HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+at = next((sys.argv.index(f) for f in ("--session-id", "--resume") if f in sys.argv), None)
+session = sys.argv[at + 1] if at else str(uuid.uuid4())
+first = "" if at else " ".join(sys.argv[1:])          # claude "一句話"：使用者自己開的對話
+log = open(Path.home() / "stand-in-claude.log", "a", buffering=1)
+transcript = HOME / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / f"{session}.jsonl"
+transcript.parent.mkdir(parents=True, exist_ok=True)
+transcript.touch()
+(HOME / "sessions").mkdir(exist_ok=True)
+state = HOME / "sessions" / f"{os.getpid()}.json"
+started = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
+
+
+def status(now):
+    state.write_text(json.dumps(dict(pid=os.getpid(), sessionId=session, cwd=os.getcwd(), procStart=started, status=now)))
+
+
+def hooks(event, **extra):
+    """開這個事件的每一個 hook，回程式清單。"""
+    try:
+        groups = json.loads((HOME / "settings.json").read_text())["hooks"][event]
+    except (OSError, KeyError, ValueError):
+        return []
+    payload = json.dumps(dict(hook_event_name=event, session_id=session, cwd=os.getcwd(),
+                              transcript_path=str(transcript), permission_mode="default", **extra))
+    out = []
+    for hook in (h for g in groups for h in g["hooks"]):
+        proc = subprocess.Popen(hook["command"], shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=dict(os.environ, CLAUDE_CODE_ENTRYPOINT="cli"))
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        out.append(proc)
+    return out
+
+
+def finish(event, **extra):
+    said = ""
+    for proc in hooks(event, **extra):
+        said += proc.stdout.read()
+        err = proc.stderr.read()
+        log.write(f"{event} exit={proc.wait()} {err.strip()[:300]}\n")
+    return said
+
+
+def turn(prompt):
+    status("busy")
+    rules = finish("UserPromptSubmit", prompt=prompt)
+    log.write(f"prompt: {prompt[:500]}\nrules: {rules[:1500]}\n")
+    found = re.search(r"(/[\w./-]+/bin/room) <", rules)
+    if found and "@" in prompt:
+        command = f"{found[1]} say 收到，這是替身的回話 --session {session}"
+        tool = dict(tool_name="Bash", tool_input=dict(command=command))
+        finish("PreToolUse", **tool)
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        log.write(f"say exit={done.returncode} {done.stderr[:300]}\n")
+        finish("PostToolUse", **tool, tool_response=dict(stdout=done.stdout))
+    status("idle")
+
+
+status("idle")
+print(f"stand-in claude, session {session}", flush=True)
+waiting = hooks("SessionStart", source="startup")
+if first:
+    turn(first)
+    waiting += hooks("Stop", stop_hook_active=False)
+while True:
+    for proc in list(waiting):
+        if proc.poll() is None:
+            continue
+        waiting.remove(proc)
+        if proc.returncode == 2:
+            turn(proc.stderr.read())
+            waiting += hooks("Stop", stop_hook_active=False)
+    time.sleep(.2)

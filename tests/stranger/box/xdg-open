@@ -1,0 +1,4 @@
+#!/bin/sh
+# 假的檔案管理員：記下要開哪個資料夾；路徑不在就跟真的一樣失敗
+[ -d "$1" ] || { echo "xdg-open: file '$1' does not exist" >&2; exit 2; }
+echo "$1" >> "$HOME/opened-folders.log"

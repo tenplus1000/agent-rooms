@@ -17,7 +17,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from rooms import isolate, paths  # noqa: E402
+from rooms import paths  # noqa: E402
+
+paths.load_local_env()       # 選好的語言、ROOMS_WSL_DISTRO 這些寫在 local.env；要在 i18n 決定語言之前讀
+from rooms import isolate  # noqa: E402
 from rooms.i18n import tr  # noqa: E402
 
 CMD = f"{REPO / 'bin' / 'room'} hook"
