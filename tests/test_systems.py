@@ -162,11 +162,11 @@ class Folder(unittest.TestCase):
             self.assertEqual(local.folder_command("/d/files/R8"), ["open", "/d/files/R8"])
         with simulate("linux"):
             self.assertEqual(local.folder_command("/d/files/R8"), ["xdg-open", "/d/files/R8"])
-        with simulate("wsl"), mock.patch("subprocess.run", return_value=mock.Mock(stdout="\\\\wsl$\\Ubuntu\\d\\files\\R8\n")), \
+        with simulate("wsl"), mock.patch("subprocess.run", return_value=mock.Mock(stdout="C:\\Windows\\explorer.exe\n")), \
                 mock.patch.object(local.shutil, "which", return_value=None):
             cmd = local.folder_command("/d/files/R8")
         self.assertTrue(cmd[0].endswith("explorer.exe") and cmd[0].startswith("/"))   # 系統服務的 PATH 沒有 Windows 資料夾也找得到
-        self.assertEqual(cmd[1], "\\\\wsl$\\Ubuntu\\d\\files\\R8")
+        self.assertEqual(cmd[1], ".")      # 不傳 UNC 路徑：Win10 的檔案總管會退回開「文件」；在資料夾裡執行 explorer.exe .
 
 
 class ClaudeLogin(unittest.TestCase):

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from rooms import dispatch, local, procs
+from tests.platforms import covers
 
 
 def fake_run(table):
@@ -143,6 +144,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class LaunchFailed(unittest.TestCase):
+    """開檔案管理員失敗時要說打不開，不能說打開了（WSL 的 Windows 互通壞掉時 explorer.exe 一啟動就失敗）。"""
+    def run_with(self, system, cmd, popen_effect=None, rc=0, err=b""):
+        from rooms import local
+        with mock.patch("rooms.paths.system", return_value=system), \
+                mock.patch("rooms.local.subprocess.Popen") as popen:
+            if popen_effect:
+                popen.side_effect = popen_effect
+            popen.return_value.communicate.return_value = (b"", err)
+            popen.return_value.returncode = rc
+            return local.launch_failed(cmd)
+
+    @covers("rooms.local.launch_failed", os="wsl")
+    def test_wsl_exe_that_cannot_run_names_interop(self):
+        got = self.run_with("wsl", ["/mnt/c/Windows/explorer.exe", "x"], popen_effect=OSError(8, "Exec format error"))
+        self.assertIn("互通", got)
+
+    def test_wsl_explorer_success_returns_one_but_counts_as_opened(self):
+        self.assertEqual(self.run_with("wsl", ["/mnt/c/Windows/explorer.exe", "x"], rc=1), "")
+
+    def test_wsl_explorer_with_error_output_fails(self):
+        self.assertIn("互通", self.run_with("wsl", ["/mnt/c/Windows/explorer.exe", "x"], rc=1, err=b"UtilAcceptVsock: failed"))
+
+    @covers("rooms.local.launch_failed", os="linux")
+    def test_linux_xdg_open_failure_reports_its_error(self):
+        self.assertIn("no method", self.run_with("linux", ["xdg-open", "x"], rc=3, err=b"xdg-open: no method available"))
+
+    @covers("rooms.local.launch_failed", os="darwin")
+    def test_mac_open_failure_reports_its_error(self):
+        self.assertIn("does not exist", self.run_with("darwin", ["open", "x"], rc=1, err=b"The file /x does not exist."))
+        self.assertEqual(self.run_with("darwin", ["open", "x"], rc=0), "")
+
+    def test_still_running_counts_as_opened(self):
+        import subprocess
+        from rooms import local
+        with mock.patch("rooms.paths.system", return_value="linux"), \
+                mock.patch("rooms.local.subprocess.Popen") as popen:
+            popen.return_value.communicate.side_effect = subprocess.TimeoutExpired("x", 3)
+            self.assertEqual(local.launch_failed(["xdg-open", "x"]), "")
+
+
 class OpenFolder(unittest.TestCase):
     """房間資料夾按鈕：各系統用自己的檔案管理員打開。"""
     def test_creates_folder_and_rejects_bad_room(self):
@@ -153,6 +195,8 @@ class OpenFolder(unittest.TestCase):
                 mock.patch("rooms.local.folder_command", side_effect=lambda p: ["xdg-open", str(p)]), \
                 mock.patch("rooms.local.shutil.which", return_value="/usr/bin/x"), \
                 mock.patch("rooms.local.subprocess.Popen") as popen:
+            popen.return_value.communicate.return_value = (b"", b"")
+            popen.return_value.returncode = 0
             got = local.open_folder("R8")
             self.assertTrue(got["opened"])
             self.assertTrue(os.path.isdir(os.path.join(tmp, "files", "R8")))

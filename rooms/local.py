@@ -118,8 +118,9 @@ def folder_command(path):
     if system == "windows":
         return ["explorer", str(path)]
     if system == "wsl":
-        win = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=5).stdout.strip()
-        return [windows_explorer(), win or str(path)]
+        # 不傳 \\wsl.localhost\… 參數：Windows 10 的檔案總管收到 WSL 傳來的 UNC 路徑會退回開「文件」、也不報錯
+        # （朋友 Win10 19045＋Ubuntu-24.04 回報，Win11 沒事）。改成在那個資料夾裡執行 explorer.exe .，兩邊都開對；cwd 由 open_folder 給。
+        return [windows_explorer(), "."]
     return ["xdg-open", str(path)]
 
 
@@ -134,8 +135,34 @@ def open_folder(room_id):
     cmd = folder_command(path)
     if not shutil.which(cmd[0]):
         return {"opened": False, "why": tr("這台電腦沒有 {0}，資料夾在 {1}", cmd[0], path), "path": str(path)}
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    failed = launch_failed(cmd, cwd=str(path))
+    if failed:
+        return {"opened": False, "why": tr("打不開檔案總管（{0}）。資料夾在 {1}", failed, path), "path": str(path)}
     return {"opened": True, "path": str(path)}
+
+
+WSL_INTEROP_HINT = "WSL 跑不了 Windows 程式：WSL 的 Windows 互通沒作用（常見原因是開了 systemd 把它清掉，或 /etc/wsl.conf 關了 interop）"
+
+
+def launch_failed(cmd, wait=3, cwd=None):
+    """開檔案管理員，等幾秒看有沒有失敗；失敗回一句原因，成功或還在跑回空字串。
+    原本送出就回「打開了」：WSL 的 Windows 互通壞掉時 explorer.exe 一啟動就失敗，畫面卻說打開了。
+    explorer.exe 成功時也會回 1，所以只看「沒能執行」和錯誤輸出，不看回傳碼。"""
+    from rooms import paths
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True, cwd=cwd)
+    except OSError as error:
+        if paths.system() == "wsl" and cmd[0].lower().endswith(".exe"):
+            return tr(WSL_INTEROP_HINT)
+        return str(error)
+    try:
+        _, err = proc.communicate(timeout=wait)
+    except subprocess.TimeoutExpired:
+        return ""                       # 還在跑：檔案管理員開著（xdg-open 有時會等視窗關掉）
+    err = (err or b"").decode("utf-8", "replace").strip()
+    if paths.system() == "wsl" and cmd[0].lower().endswith(".exe"):
+        return tr(WSL_INTEROP_HINT) if err else ""
+    return (err.splitlines() or [tr("結束碼 {0}", proc.returncode)])[-1][:200] if proc.returncode else ""
 
 
 def open_window(session, account=""):

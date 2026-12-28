@@ -1477,5 +1477,8 @@
 "私訊的回答核心不收": "the core refused the private reply",
 "子程序停了（{0}），重新開": "child process stopped ({0}), starting it again",
 "核心接回來了": "core is back",
-"連不上或出錯，會一直重試": "unreachable or failed, retrying"
+"連不上或出錯，會一直重試": "unreachable or failed, retrying",
+"WSL 跑不了 Windows 程式：WSL 的 Windows 互通沒作用（常見原因是開了 systemd 把它清掉，或 /etc/wsl.conf 關了 interop）": "WSL cannot run Windows programs: WSL's Windows interop is not working (often systemd cleared it, or /etc/wsl.conf turned interop off)",
+"打不開檔案總管（{0}）。資料夾在 {1}": "Could not open the file manager ({0}). The folder is at {1}",
+"結束碼 {0}": "exit code {0}"
 }
