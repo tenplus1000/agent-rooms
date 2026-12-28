@@ -93,8 +93,8 @@ def codex_watched(session):
     return any(_resumed(args) in (None, session) for _, _, args in _codex_windows())
 
 
-def _loaded(home):
-    """這個帳號背景服務載入著的對話：{對話 id: 狀態}；服務沒開回 {}。"""
+def _loaded_threads(home):
+    """這個帳號背景服務載入著的對話：{對話 id: thread/read 給的資料，讀不到是 None}；服務沒開回 {}。"""
     sock = os.path.join(home, "app-server-control", "app-server-control.sock")
     if not os.path.exists(sock):
         return {}
@@ -110,14 +110,24 @@ def _loaded(home):
             got = {}
             for tid in ws.call("thread/loaded/list", {}).get("data") or []:
                 try:
-                    got[tid] = ws.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]["status"]["type"]
+                    got[tid] = ws.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]
                 except Exception:
-                    got[tid] = "unknown"
+                    got[tid] = None
             return got
         finally:
             ws.close()
     except Exception:
         return {}
+
+
+def _loaded(home):
+    """這個帳號背景服務載入著的對話：{對話 id: 狀態}；服務沒開回 {}。"""
+    return {tid: ((thread or {}).get("status") or {}).get("type") or "unknown" for tid, thread in _loaded_threads(home).items()}
+
+
+def codex_loaded_in(home):
+    """這個帳號背景服務載入著的對話各在哪個資料夾：{對話 id: cwd 或 ""}。"""
+    return {tid: (thread or {}).get("cwd") or "" for tid, thread in _loaded_threads(home).items()}
 
 
 def codex_open(homes, default_home=None):

@@ -1572,6 +1572,29 @@ def open_codex(thread_id, name, home, cwd):
     return why
 
 
+def new_window(kind, key, home, cwd):
+    """開新視窗跑全新的 claude／codex（網頁的「開一個新對話」）。成功回 None，不行就回原因。
+    key：Claude 是先指定好的對話 id；Codex 的 id 由它自己取，key 只用來取腳本的檔名。
+    Codex 不帶任何參數：這樣它才會接上那個帳號的背景服務，房間之後才送得進去（見 open_codex）。"""
+    state = os.path.expanduser("~/.local/state/agent-rooms")
+    os.makedirs(state, exist_ok=True)
+    if kind == "claude":
+        args, var, default = [CLAUDE_BIN, "--session-id", key], "CLAUDE_CONFIG_DIR", "~/.claude"
+    else:
+        args, var, default = [paths.codex_bin(home)], "CODEX_HOME", "~/.codex"
+    script = window_script(key)
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(tr("#!/bin/bash -l\n# 房間本機小幫手產生：開一個新對話\n"
+                 "cd {0} || cd ~\n", shlex.quote(cwd))
+                 + (f"export {var}={shlex.quote(home)}\n" if os.path.realpath(home) != os.path.realpath(os.path.expanduser(default)) else "")
+                 + window_exec(args))
+    os.chmod(script, 0o700)
+    why = launch_window(script, os.path.basename(cwd.rstrip("/")) or kind)
+    if why:
+        os.utime(script, (0, 0))    # 沒開成：不算剛開過（window_coming）
+    return why
+
+
 def calls_for(session, events, now=None):
     """這批裡真的在找他的：發言或任務、叫醒名單有他、而且是最近的。"""
     now = now or time.time()

@@ -34,15 +34,16 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
 #outfix { display: flex; align-items: center; gap: 8px; flex: none; min-height: 28px; }
 #loose { align-items: center; align-content: flex-start; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
 /* 電腦：清單橫跨「房間」到右上角之前，固定鈕疊在第一行留給它們的空間；右上角「設定」在上、「?」在下。 */
-#top:has(#loose.wrap) { display: grid; grid-template-columns: repeat(4, max-content) minmax(0, 1fr) max-content; align-items: start; }
+#top:has(#loose.wrap) { display: grid; grid-template-columns: repeat(5, max-content) minmax(0, 1fr) max-content; align-items: start; }
 #top:has(#loose.wrap) > :is(.title, button) { grid-row: 1; z-index: 1; margin-top: 6px; }
 #top:has(#loose.wrap) > .title { grid-column: 1; margin-top: 10px; }
 #top:has(#loose.wrap) > #newRoom { grid-column: 2; }
-#top:has(#loose.wrap) > #hiddenRooms { grid-column: 3; }
-#top:has(#loose.wrap) > #fit { grid-column: 4; }
+#top:has(#loose.wrap) > #newTalk { grid-column: 3; }
+#top:has(#loose.wrap) > #hiddenRooms { grid-column: 4; }
+#top:has(#loose.wrap) > #fit { grid-column: 5; }
 #top:has(#loose.wrap) > #deskCorner { grid-area: 1 / -2; }
 #outside:has(#loose.wrap) { display: grid; grid-template-columns: subgrid; grid-area: 1 / 1 / 2 / -2; padding: 7px 0 3px; }
-#outside:has(#loose.wrap) #outfix { grid-area: 1 / 5; place-self: start; z-index: 1; }
+#outside:has(#loose.wrap) #outfix { grid-area: 1 / 6; place-self: start; z-index: 1; }
 #loose.wrap { z-index: 0; grid-area: 1 / 1 / 2 / -1; display: flex; flex-wrap: wrap; gap: 6px 8px; max-height: 96px;
   overflow: hidden auto; scroll-snap-type: y mandatory; scroll-padding-top: 34px; scrollbar-gutter: stable; }
 #loose.wrap .lchip { flex: none; height: 28px; }
@@ -51,7 +52,7 @@ button.danger:hover { border-color: var(--bad); color: var(--bad); }
   display: flex; gap: inherit; height: 28px; }
 @media (max-width: 900px) {
   #top:has(#loose.wrap), #outside:has(#loose.wrap) #outfix { gap: 4px; font-size: 12px; }
-  #top:has(#loose.wrap) > :is(#newRoom, #hiddenRooms, #fit),
+  #top:has(#loose.wrap) > :is(#newRoom, #newTalk, #hiddenRooms, #fit),
   #outside:has(#loose.wrap) :is(.tchip, .gchip) { padding-inline: 5px; }
 }
 .gchip { border: 1px solid var(--warn); color: var(--text); background: rgba(240,183,47,0.07); border-radius: 14px;
@@ -193,6 +194,17 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 #toolpane .body { flex: 1; overflow: auto; padding: 10px 12px; }
 #toolpane pre { white-space: pre-wrap; font-size: 12px; margin: 0; }
 .seg { display: flex; gap: 6px; margin-bottom: 10px; }
+/* 一個對話都沒有時，地圖中間的「開一個新對話」；已經有房間就放低一點，不蓋住房間 */
+#emptyMap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+#emptyMap[hidden] { display: none; }
+#emptyMap.low { align-items: flex-end; padding-bottom: 60px; }
+.emptytalk { pointer-events: auto; display: grid; gap: 10px; justify-items: center; max-width: min(360px, 86vw); padding: 18px 22px;
+  text-align: center; color: var(--dim); line-height: 1.6; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.emptytalk button { min-height: 48px; padding: 0 26px; font-size: 17px; font-weight: 600; background: var(--accent); color: #0b1220; }
+.newtalk .seg button.on { background: var(--accent); color: #0b1220; }
+.newtalk .seg button { min-height: 32px; }
+.newtalk label { display: block; color: var(--dim); margin: 0 0 4px; }
+.newtalk .bad { color: var(--bad); }
 #quota { position: fixed; left: 8px; top: calc(var(--visible-top, 0px) + var(--top-h, 44px) + 10px); width: 150px; max-height: calc(100vh - var(--top-h, 44px) - 96px - 20px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; pointer-events: auto; z-index: 16; display: none; flex-direction: column; gap: 6px; }
 #quota > * { flex-shrink: 0; }   /* 卡片多到超出畫面時整欄捲動，不壓扁卡片 */
 #quota .qh { pointer-events: auto; font-size: 10px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
@@ -803,6 +815,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   #outfix .tchip { grid-area: 1 / 4; border-radius: 6px; }
   #mobileNotes { grid-area: 1 / 5; }
   #top #newRoom { grid-area: 2 / 5; font-size: 0; }
+  #top #newTalk { display: none; }            /* 手機頂列放不下：從「＋」的開房間表單換過去 */
   #top #newRoom::before { content: "＋"; font-size: 18px; }
   #top #fit.iconbtn { font-size: 0; }
   #top #fit::before { content: "清單"; font-size: 13px; }
@@ -1040,6 +1053,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
   <button class="mobile" id="mobileSettings" aria-haspopup="dialog">設定</button>
   <button class="mobile" id="mobileHelp" aria-label="手機操作說明">？</button>
   <button id="newRoom">＋ 開房間</button>
+  <button id="newTalk" title="在這台電腦開一個新的 Claude 或 Codex 對話">＋ 對話</button>
   <button id="hiddenRooms" title="隱藏的房間：不畫在圖上的房。上面是照常運作的，下面是暫停的（訊息照記、不叫醒人）">隱藏的房間</button>
   <button id="fit" class="iconbtn" title="全部看得到：把所有房間放進畫面">⤢</button>
   <div id="outside"></div>
@@ -1052,6 +1066,7 @@ body.linkdown { --visible-top: var(--link-h, 0px); }
 <div class="mobile" id="drawerShade"></div>
 <div id="stage"><div id="world"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg><div id="overlay"></div></div>
   <button class="mobile" id="mobileFit" title="全部看得到">⤢ 全部</button>
+  <div id="emptyMap" hidden></div>
 </div>
 <div id="roombar"></div>
 <div id="marquee"></div>
@@ -1306,7 +1321,7 @@ function tapMap({ target: n, x, y }) {
 }
 // 這些區域用 pointerup 開選單。禁止手機在選單同一座標補送 click（可能誤按「@ 他」）。
 function preventMenuClick(e) {
-  if (mobileLayout() && e.cancelable && !e.target.closest(".abadge, #mobileFit")) e.preventDefault();
+  if (mobileLayout() && e.cancelable && !e.target.closest(".abadge, #mobileFit, #emptyMap")) e.preventDefault();
 }
 function setupView() {
   const stage = $("stage"), pts = {};
@@ -1328,7 +1343,7 @@ function setupView() {
     last = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; } else if (k.length) last = { ...pts[k[0]] }; else last = null; };
   stage.addEventListener("pointerdown", e => {
     // 手機兩指常有一指落在房頂、成員或泡泡上。在子元素啟動搬房、搬人之前接住，放開才判斷是否點按。
-    if (e.target.closest("#mobileFit")) return;
+    if (e.target.closest("#mobileFit, #emptyMap")) return;
     blankTyping = false;
     const touch = mobileLayout() && e.pointerType === "touch";
     const bg = touch || e.target === stage || e.target === $("svg") || e.target === $("world");
@@ -1859,6 +1874,7 @@ function drawChats() {
       flags.length ? el("small", { class: "light", text: "● " + flags.join("・") }) : null);
   });
   box.replaceChildren(...(rows.length ? rows : [el("p", { text: notes ? "沒有待處理的提醒" : "還沒有房間" })]));
+  if (!notes && nobody()) box.append(emptyTalk());
 }
 
 // 手機共用 #bar，首頁與各房的文字、附件分開暫存，避免換房誤送。
@@ -1973,7 +1989,7 @@ function render() {
   // 由後往前畫（畫面上越上面的越後面），接上的房才不會被後面那間蓋住
   rooms().map((r, i) => [r, roomPos(r, i)]).sort((a, b) => a[1][1] - b[1][1] || a[1][0] - b[1][0])
     .forEach(([r, pos]) => drawRoom(svg, overlay, r, pos));
-  drawOutside(); drawTools();
+  drawOutside(); drawTools(); drawEmptyMap();
   updateTarget(); placeRoombar(); drawDeskFloat(); syncSuggest();
 }
 // 地板投影內左右各兩席，避開前方正中的主持。第五席在後方兩條斜線之間。
@@ -4629,10 +4645,82 @@ async function deleteRoom(r) {
   const yes = await dialog({ title: `刪掉 ${r.name}？`, text: "房間會消失，紀錄封存在 data/rooms/deleted/。", ok: "刪除", danger: true });
   if (yes) { S.sel = null; act(api("POST", `/api/rooms/${r.room_id}/delete`), "刪掉了"); }
 }
+// ── 開一個新對話：在電腦開新的終端機視窗跑全新的 Claude 或 Codex（本機小幫手做），開好它自己出現在「沒進房」──
+const nobody = () => !!S.ov && !agents().some(a => !a.off && !a.shelved);
+function emptyTalk() {
+  return el("div", { class: "emptytalk" }, el("button", { text: "開一個新對話", "data-newtalk": "1", on: { click: newTalk } }),
+    el("span", { text: mobileLayout() ? "會在你的電腦上開視窗。開好的對話會自動出現在這裡。" : "開好的對話會自動出現在這裡。" }),
+    S.local ? null : el("small", { text: "要先開本機小幫手，按下去看怎麼開。" }));
+}
+function drawEmptyMap() {
+  const box = $("emptyMap");
+  box.hidden = !nobody() || !!S.tourHold;
+  box.classList.toggle("low", !box.hidden && rooms().length > 0);
+  const now = box.hidden ? "" : [mobileLayout(), !!S.local].join();
+  if (box.dataset.now === now) return;         // 沒變就不重畫：正要按的按鈕不會被換掉
+  box.dataset.now = now;
+  box.replaceChildren(...(now ? [emptyTalk()] : []));
+}
+function newTalk() {
+  let kind = "claude", account = "", checked = false, busy = false;
+  const box = el("div", { class: "dialog newtalk" }), why = el("p", { class: "bad", role: "alert" });
+  const cwd = el("input", { id: "newTalkFolder", placeholder: "家目錄（~）", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+  const done = () => { layer.remove(); removeLayer(id); };
+  const cancel = () => el("button", { text: "取消", on: { click: done } });
+  const seg = (items, now, pick, name) => el("div", { class: "seg", "data-pick": name }, ...items.map(([value, text]) =>
+    el("button", { text, "data-value": value, class: value === now ? "on" : null, "aria-pressed": String(value === now),
+      on: { click: () => { pick(value); fill(); } } })));
+  const fill = () => {
+    const title = el("h3", { text: "開一個新對話" });
+    if (!S.local?.new) {                        // 小幫手沒開、連不到、或是還沒有這個功能的舊版
+      const say = el("div", { class: "nohelper" });
+      say.innerHTML = !checked ? "<p>正在找本機小幫手…</p>"
+        : S.local ? "<p>本機小幫手是舊版，還不會開新對話。重開它就能用。</p>" + HELPER_START
+        : mobileLayout() ? helperState() + HELPER_START
+        : "<p>這台電腦上的本機小幫手沒在跑，要有它才能開視窗。</p>" + HELPER_START;
+      box.replaceChildren(title, say, el("div", { class: "row" }, cancel(),
+        el("button", { text: "再找一次", disabled: !checked, on: { click: look } })));
+      return;
+    }
+    const names = (S.local.window_accounts || {})[kind] || [];
+    if (!names.includes(account) || names.length < 2) account = names.length > 1 ? names[0] : "";
+    const go = el("button", { id: "newTalkGo", text: busy ? "正在開…" : "開視窗", disabled: busy, on: { click: open } });
+    box.replaceChildren(title,
+      el("p", { text: mobileLayout() ? "視窗會開在你的電腦上，不是這支手機。開好之後，它會出現在「沒進房」。" : "會在這台電腦開一個新視窗。開好之後，它會出現在「沒進房」。" }),
+      seg([["claude", "Claude"], ["codex", "Codex"]], kind, v => { kind = v; account = ""; }, "kind"),
+      ...(names.length > 1 ? [el("label", { text: "帳號" }), seg(names.map(n => [n, n]), account, v => { account = v; }, "account")] : []),
+      el("label", { for: "newTalkFolder", text: "工作資料夾（電腦上的路徑，可以不填）" }), cwd,
+      el("p", { text: "第一次用的話，先在那個視窗登入、同意使用資料夾，它才會出現。" }),
+      why, el("div", { class: "row" }, cancel(), go));
+  };
+  const look = async () => {
+    checked = false; fill();
+    S.local = await local("GET", "/local/caps").catch(() => null);      // 重問一次：小幫手可能剛開、剛更新
+    checked = true; drawEmptyMap();
+    if (box.isConnected) fill();
+  };
+  const open = async () => {
+    if (busy) return;
+    busy = true; why.textContent = ""; fill();
+    try {
+      const r = await local("POST", "/local/new", { kind, account, cwd: cwd.value.trim() });
+      if (!r.opened) throw new Error(r.why || "開不了視窗");
+      done();
+      toast(mobileLayout() ? "電腦上正在開新視窗，開好會出現在「沒進房」" : "正在開新視窗，開好會出現在「沒進房」");
+    } catch (e) { busy = false; why.textContent = e.message; fill(); }
+  };
+  cwd.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) open(); });
+  const layer = el("div", { class: "layer" + (mobileLayout() ? " topForm" : "") }, box);
+  layer.addEventListener("pointerdown", e => { if (e.target === layer) done(); });
+  document.body.append(layer);
+  const id = pushLayer(done);
+  look();
+}
 async function newRoom() {
-  const res = await dialog({ title: "開房間", input: "房名", ok: "開房", topForm: true, pick: { label: () => OWNER() + "（不選就是你自己）",
+  const res = await dialog({ title: "開房間", input: "房名", ok: "開房", topForm: true, more: mobileLayout() ? { text: "改開新對話", value: "talk" } : null, pick: { label: () => OWNER() + "（不選就是你自己）",
     items: (await everyone()).filter(a => !(S.ov.globals || {})[a.session]).filter(a => a.online || a.room_id || a.seen > Date.now() / 1000 - 86400)
       .map(a => ({ value: a.session, text: `${a.name}${a.room_id ? "（在 " + a.room_id + "）" : ""}` })) } });
+  if (res === "talk") return newTalk();
   if (!res || !res.value || !res.value.trim()) return;
   const room = await api("POST", "/api/rooms", { name: res.value.trim(), owner: res.pick || null }).catch(e => (toast(e.message), null));
   if (!room) return;
@@ -5027,6 +5115,7 @@ async function refreshLocal() {
     if (JSON.stringify(got) !== JSON.stringify(S.badges)) { S.badges = got; render(); }
     if (JSON.stringify(lo) !== JSON.stringify(S.loose)) { S.loose = lo; drawQuota(); }
   } catch (e) { S.local = null; if (Object.keys(S.badges).length) { S.badges = {}; render(); } if (S.loose.length) { S.loose = []; drawQuota(); } }
+  finally { if (S.ov) drawEmptyMap(); }
 }
 function accBadge(a) {
   const n = S.badges[a.session];
@@ -7278,6 +7367,7 @@ const TOUR_DIAGRAM = (() => {
     box(6, 212, 110, 44, "房間核心", "127.0.0.1:8775") + arrow(54, mid + 28, 54, 210, true) +
     `<text x="62" y="${(mid + 28 + 210) / 2 + 4}" style="fill:#8a94a6;font-size:10px">房間、訊息、成員</text></svg>`;
 })();
+const HELPER_START = "<p>開起來：執行 <code>bin/rooms-dispatch</code>，它會自動啟動小幫手；也可以單獨跑 <code>bin/room local</code>。</p>";
 const helperState = () => mobileLayout()
   ? (S.local || S.accounts ? `<p class="tour-state ok">你電腦上的本機小幫手正在跑，這支手機連得到它。</p>` : `<p class="tour-state bad">這支手機現在連不到電腦上的本機小幫手：可能沒開，或這一頁不是用鑰匙登入的。</p>`)
   : S.local
@@ -7307,6 +7397,8 @@ const TOUR_TOPICS = [
     { sel: ".bubble", where: "（房裡有新訊息時，會在房間上面冒出泡泡）", phone: { text: "房裡有新訊息，地圖上那間房會冒出泡泡，點它進去看；泡泡上的 ✕ 是暫時收起來。維修、常駐的泡泡在頂列下面。" }, title: "新訊息會冒泡泡",
       text: "房裡有新訊息，房間上面會冒出泡泡。點泡泡打開那間房的對話視窗；泡泡上的 ✕ 是暫時收起來，選了房間（或點常駐、維修）後按「房間對話」可以叫回來。" },
     { sel: "#newRoom", title: "＋ 開房間", text: "按這裡開一間新房，取個名字就有了。房間改名、刪除（要先清空）都在畫面上做。" },
+    { sel: "#newTalk", phone: { sel: "#newRoom", text: "按「＋」，再按「改開新對話」。選 Claude 或 Codex，視窗會開在你的電腦上（要本機小幫手），開好就出現在「沒進房」。" }, title: "＋ 對話",
+      text: "按這裡在這台電腦開一個新的 Claude 或 Codex 視窗（要本機小幫手），可以選帳號和工作資料夾。開好就出現在「沒進房」，不用先打字。" },
   ] },
   { id: "talk", name: "說話", steps: [
     { sel: "#target", demo: { sel: true }, phone: { text: "這格寫底下輸入框的訊息會送給誰，點它可以換人。導覽剛替你選了一間房，所以寫的是那間房；沒選房間就是跟常駐代理講。導覽結束會把選取還原。" }, title: "送到：這句話會去哪裡",
@@ -7516,7 +7608,7 @@ const TOUR_TOPICS = [
       text: () => helperState() + TOUR_DIAGRAM + "<p>房間、訊息、成員這些資料走房間核心。開視窗、開資料夾、讀額度、啟動工具、acc 這些靠本機小幫手。</p>" },
     { title: "沒開的時候",
       text: () => helperState() + "<p>沒有它，這些不會出現：成員的「開視窗」鈕、資料夾圖示、左邊的額度欄、工具的啟動／停止、「acc」鈕和建議。</p>" +
-        "<p>開起來：執行 <code>bin/rooms-dispatch</code>，它會自動啟動小幫手；也可以單獨跑 <code>bin/room local</code>。</p>" },
+        HELPER_START },
   ] },
   { id: "join", name: "讓對話加入房間", steps: [
     { title: "房間由哪些部分組成",
@@ -8567,6 +8659,7 @@ function paintOverview(firstLoad) {
 }
 
 $("newRoom").addEventListener("click", newRoom);
+$("newTalk").addEventListener("click", newTalk);
 // 選檔視窗還沒收起來又叫一次（手機開得慢，會再點一下），Chrome 會丟掉第一個視窗選的檔案，選完又跳出第二個視窗。
 // 所以一次只叫一個：選好或取消就放行。有的瀏覽器取消時不通知，過了 PICK_WAIT 也放行，附檔鈕不會一直沒反應。
 const PICK_WAIT = 5000;

@@ -894,6 +894,11 @@ def require_perm(actor, perm):
         sys.exit(tr("錯誤：") + perms.refusal(got.get("title") or got["kind"], perm, got["kind"]))
 
 
+def folder_name(cwd):
+    """自動取名用的工作資料夾名稱；家目錄（或沒有）回空字串，核心就用對話 id 前 8 碼。"""
+    return os.path.basename(cwd.rstrip("/")) if cwd and os.path.abspath(cwd) != os.path.expanduser("~") else ""
+
+
 def auto_register(session, payload):
     """使用者在一個還沒登記的對話裡講話：登記成一個沒進房的點，畫面上看得到、拖得進房間。
 
@@ -904,7 +909,7 @@ def auto_register(session, payload):
         return
     info = acc_session(session)
     cwd = payload.get("cwd") or info.get("cwd") or ""
-    base = os.path.basename(cwd.rstrip("/")) if cwd and os.path.abspath(cwd) != os.path.expanduser("~") else ""
+    base = folder_name(cwd)
     kind = info.get("agent") or kind_of(session) or "claude"
     got = (base and _quick("POST", "/api/register", {"session": session, "kind": kind, "name": base, "auto_name": "1"})) or \
         _quick("POST", "/api/register", {"session": session, "kind": kind, "auto_name": "1"})

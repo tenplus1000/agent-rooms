@@ -347,6 +347,13 @@ class ToolProxyTest(unittest.TestCase):
         after = self.mock("rooms.local.open_after", return_value={"queued": True})
         self.assertTrue(self.action("open_after", {"session": "a2"})["queued"])
         after.assert_called_once_with("a2")
+        new = self.mock("rooms.local.new_conversation", return_value={**opened, "why": None})
+        self.assertEqual(self.action("new", {"kind": "codex", "account": "work", "cwd": "~/專案"}), {"opened": True, "why": None})
+        new.assert_called_once_with("codex", "work", "~/專案")
+        for bad in ({"kind": "bash"}, {}, {"kind": "claude", "account": "/etc"}, {"kind": "claude", "cwd": "/a\nb"},
+                    {"kind": "claude", "cwd": 1}, {"kind": "claude", "home": "/x"}):
+            self.action("new", bad, 400)
+        new.assert_called_once()
         folder = self.mock("rooms.local.open_folder", return_value=opened)
         self.assertEqual(self.action("folder", {"room_id": "R10"}), {"opened": True})
         folder.assert_called_once_with("R10")

@@ -1479,5 +1479,11 @@
 "連不上或出錯，會一直重試": "unreachable or failed, retrying",
 "WSL 跑不了 Windows 程式：WSL 的 Windows 互通沒作用（常見原因是開了 systemd 把它清掉，或 /etc/wsl.conf 關了 interop）": "WSL cannot run Windows programs: WSL's Windows interop is not working (often systemd cleared it, or /etc/wsl.conf turned interop off)",
 "打不開檔案總管（{0}）。資料夾在 {1}": "Could not open the file manager ({0}). The folder is at {1}",
-"結束碼 {0}": "exit code {0}"
+"結束碼 {0}": "exit code {0}",
+"#!/bin/bash -l\n# 房間本機小幫手產生：開一個新對話\ncd {0} || cd ~\n": "#!/bin/bash -l\n# written by the rooms local helper: open a new conversation\ncd {0} || cd ~\n",
+"只能開 claude 或 codex": "only claude or codex can be opened",
+"這台沒有這個帳號：{0}": "This computer has no such account: {0}",
+"這台電腦上沒有這個資料夾：{0}（要寫完整路徑，或用 ~ 開頭）": "This folder is not on this computer: {0} (write the full path, or start with ~)",
+"這台電腦找不到 {0}，要先安裝": "{0} was not found on this computer; install it first",
+"登記新對話失敗": "could not register the new conversation"
 }

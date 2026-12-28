@@ -29,7 +29,7 @@ HELPER_GET = {"/local/accounts": "force", "/local/keys": "check", "/local/caps":
 TOOL_ACTIONS = {"/local/tools/start", "/local/tools/stop", "/local/tools/restart"}
 HELPER_POST = TOOL_ACTIONS | {"/local/accounts", "/local/accounts/remove", "/local/keys/add",
                               "/local/keys/switch", "/local/keys/replace", "/local/keys/scan", "/local/open",
-                              "/local/open_after", "/local/chat", "/local/windows", "/local/folder", "/local/decide",
+                              "/local/open_after", "/local/new", "/local/chat", "/local/windows", "/local/folder", "/local/decide",
                               "/local/clipboard", "/local/clipboard/sync"}
 
 
@@ -75,6 +75,11 @@ def _valid_action(path, data):
         account = data.get("account", "")
         return (data.keys() <= allowed and _identifier(data.get("session"))
                 and isinstance(account, str) and account.isprintable() and "/" not in account and "\\" not in account)
+    if path == "/local/new":
+        texts = [data.get("account", ""), data.get("cwd", "")]
+        return (data.keys() <= {"kind", "account", "cwd"} and data.get("kind") in ("claude", "codex")
+                and all(isinstance(t, str) and len(t) <= 1000 and (not t or t.isprintable()) for t in texts)
+                and "/" not in texts[0] and "\\" not in texts[0])
     if path == "/local/clipboard":
         return set(data) == {"text"} and isinstance(data["text"], str) and bool(data["text"].strip())
     if path == "/local/clipboard/sync":
@@ -164,7 +169,7 @@ def _public_session(data):
 def _public_helper(path, data):
     path = path.partition("?")[0]
     if path == "/local/caps":
-        out = _fields(data, "acc jl open folder window_batch")
+        out = _fields(data, "acc jl open folder window_batch new")
         accounts = data.get("window_accounts") or {}
         out["window_accounts"] = {k: _strings(accounts.get(k)) for k in ("claude", "codex")}
         return out
@@ -183,7 +188,7 @@ def _public_helper(path, data):
         return out
     if path == "/local/windows":
         return {s: _fields(row, "background pending") for s, row in data.items() if _identifier(s)}
-    if path in ("/local/open", "/local/open_after", "/local/folder"):
+    if path in ("/local/open", "/local/open_after", "/local/new", "/local/folder"):
         return _fields(data, "opened queued background why")
     if path == "/local/chat":
         return _fields(data, "state why")

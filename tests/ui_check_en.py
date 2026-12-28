@@ -13,7 +13,7 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "adapters", "codex_cli")]
 from cli_bridge import WS  # noqa: E402
 from ui_tally import Tally  # noqa: E402
 
-EXPECTED = 61
+EXPECTED = 65
 tally = Tally(EXPECTED)
 
 tally.queue()
@@ -22,7 +22,7 @@ HELPER, DEBUG = PORT + 2, 9333 + PORT - 8795
 BASE = f"http://127.0.0.1:{PORT}"
 FAKE_HELPER = """
 from rooms import local, quota
-local.caps = lambda: {"acc": True, "jl": True, "open": True, "folder": True, "window_accounts": {"claude": ["claude", "claude2"], "codex": ["codex"]}}
+local.caps = lambda: {"acc": True, "jl": True, "open": True, "folder": True, "new": True, "window_accounts": {"claude": ["claude", "claude2"], "codex": ["codex"]}}
 local.window_state = lambda session: {"background": False, "pending": False}
 local.badges = lambda sids: {s: 0 for s in sids}
 local.loose = lambda sids: []
@@ -155,7 +155,7 @@ def walk(device):
             ("設定", "openSettings()"), ("隱藏的房間", "$('hiddenRooms').click()"), ("行程", "mePanel('cal')"),
             ("看板", "store.set('todoLayer','board'); mePanel('todo')"), ("記事本", "store.set('todoLayer','note'); mePanel('todo')"),
             ("成員選單", f"dotMenu(agentBy('s-writer'), S.ov.rooms.find(r => r.room_id === '{room}'), 300, 200)"),
-            ("開房間", "$('newRoom').click()"), ("加工具", "toolForm()"), ("加帳號", "accountForm()"), ("導覽目錄", "helpPanel()")):
+            ("開房間", "$('newRoom').click()"), ("開新對話", "newTalk()"), ("加工具", "toolForm()"), ("加帳號", "accountForm()"), ("導覽目錄", "helpPanel()")):
         js("(() => { " + open_it + " })()")
         time.sleep(0.7)
         look(device + name)

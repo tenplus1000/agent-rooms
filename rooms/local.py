@@ -8,6 +8,7 @@
 - 成員這一輪在做什麼：讀它的對話紀錄整理成一步一行（rooms/doing.py），給私訊對話框點開看，只讀。
 - 手機傳來的一段文字放進這台電腦的剪貼簿（rooms/clipboard.py），不留紀錄。
 - 剪貼簿同步：電腦上新複製的文字交給核心，送到手機的剪貼簿（rooms/clipwatch.py），可以關。
+- 開一個新對話：在這台電腦開新的終端機視窗跑全新的 Claude 或 Codex，開好就登記，出現在「沒進房」。
 - 開視窗：Claude 或 Codex 成員按一下，開新的終端機視窗接回那個對話（在它原本的資料夾、用原本的帳號；Codex 接上同一個背景服務）。
 
 核心跑在容器裡碰不到這些，所以由這支在主機上跑、頁面直接連。任何網頁都能連 127.0.0.1，
@@ -78,7 +79,7 @@ def jl(*args):
 
 
 def caps():
-    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True, "window_batch": True,
+    return {"acc": acc() is not None, "jl": jl_dir() is not None, "open": True, "folder": True, "window_batch": True, "new": True,
             "window_accounts": window_accounts()}
 
 
@@ -203,6 +204,102 @@ def open_window(session, account=""):
         mode = (dispatch.configured_mode(home) or found[4]) if home != found[3] else found[2]
         why = dispatch.open_claude(session, session[:8], found[1], mode, home, prompt=None)
     return {"opened": not why, "why": why, "cwd": found[1]}
+
+
+def installed(kind, home):
+    """這台有沒有裝這個程式。小幫手的 PATH 常常比較短，找不到再問登入的 shell（視窗腳本就是用它跑）。"""
+    from rooms import dispatch, paths
+    exe = dispatch.CLAUDE_BIN if kind == "claude" else paths.codex_bin(home)
+    if shutil.which(exe):
+        return True
+    try:
+        return subprocess.run(["bash", "-lc", 'command -v -- "$0"', exe], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_new_lock = threading.Lock()
+_new_taken = set()           # 已經認領的 Codex 對話：同時開兩個時，兩邊不會認到同一個
+
+
+def new_conversation(kind, account="", cwd=""):
+    """使用者按「開一個新對話」：開新的終端機視窗跑全新的 claude／codex。
+    新對話要等使用者打了第一句話，hook 才會登記；這裡在背景等它起來就先登記（_register_new），一開就看得到。
+    開不了的原因放在 why（不丟例外）：手機經轉送時，錯誤的本文不會送過去。"""
+    import uuid
+    from rooms import dispatch, windows
+    if kind not in ("claude", "codex"):
+        raise ValueError(tr("只能開 claude 或 codex"))
+    home = dispatch.account_home(kind, account) if account else dispatch.CLAUDE_HOME if kind == "claude" else dispatch.ACCOUNTS[0]
+    if not home:
+        return {"opened": False, "why": tr("這台沒有這個帳號：{0}", account)}
+    folder = os.path.expanduser(str(cwd or "").strip() or "~")
+    if not os.path.isabs(folder) or not os.path.isdir(folder):
+        return {"opened": False, "why": tr("這台電腦上沒有這個資料夾：{0}（要寫完整路徑，或用 ~ 開頭）", folder)}
+    if not installed(kind, home):
+        return {"opened": False, "why": tr("這台電腦找不到 {0}，要先安裝", "Claude Code" if kind == "claude" else "Codex")}
+    key = str(uuid.uuid4())
+    loaded, running = set(), set()
+    if kind == "codex":
+        dispatch._sock(home)                # 背景服務沒開就先開：視窗接在它上面，房間之後才送得進去
+        loaded, running = set(windows._loaded(home)), {pid for pid, _, _ in windows._codex_windows()}
+    why = dispatch.new_window(kind, key, home, folder)
+    if not why:
+        find = (lambda: _claude_started(key, home)) if kind == "claude" else _codex_finder(home, folder, loaded, running)
+        threading.Thread(target=_register_new, args=(kind, home, folder, find), daemon=True).start()
+    return {"opened": not why, "why": why}
+
+
+def _claude_started(session, home):
+    """回 (對話 id 或 None, 視窗還在不在)。id 是開之前就指定好的；停在登入、信任資料夾時程式在、對話還沒開始。"""
+    from rooms import procs, windows
+    if session in windows.claude_open([home]):
+        return session, True
+    return None, any("--session-id" in args and session in args for _, args in procs.all_args())
+
+
+def _codex_finder(home, folder, loaded, running):
+    """回一個函式，每次叫都找一次這個新視窗的對話 id。loaded、running：開之前就有的對話和視窗程式。
+    - 接在背景服務上的：還沒打字就載入了，找服務裡新多出來、在這個資料夾的。
+    - 沒接上服務、自己跑的：第一句話之後才有紀錄檔，看新的 codex 程式開著哪一個。"""
+    from rooms import windows
+
+    def find():
+        pids = {pid for pid, _, args in windows._codex_windows() if pid not in running and "resume" not in args}
+        got = [tid for tid, where in windows.codex_loaded_in(home).items()
+               if tid not in loaded and where and os.path.realpath(where) == os.path.realpath(folder)]
+        got += [m.group(1) for _, path in windows._open_files(pids) if (m := windows.ROLLOUT.search(path))]
+        with _new_lock:
+            tid = next((t for t in got if t not in _new_taken), None)
+            if tid:
+                _new_taken.add(tid)
+        return tid, bool(pids)
+    return find
+
+
+def _register_new(kind, home, folder, find, limit=3600, start=90, poll=2, slow=10):
+    """等新視窗的對話起來，登記成一個沒進房的點，並馬上回報視窗（畫面上就是在線上）。
+    第一次用可能停在登入或信任資料夾：視窗還在就繼續等，關掉了就停；start 秒內沒看到視窗也停。"""
+    from rooms import cli, dispatch
+    began, seen, session = time.time(), False, None
+    while time.time() - began < limit:
+        try:
+            if not session:
+                session, up = find()
+                if not session and not up and (seen or time.time() - began > start):
+                    return None
+                seen = seen or up
+            if session:
+                name = cli.folder_name(folder)
+                dispatch.call("POST", "/api/register", session=session, kind=kind, name=name, auto_name="1")
+                (dispatch.remember_claude_home if kind == "claude" else dispatch._seen_home)(session, home)
+                dispatch.report_windows()
+                return session
+        except Exception as error:           # 核心剛好在重啟之類：下一輪再試
+            print(tr("登記新對話失敗"), session or kind, error, flush=True)
+        time.sleep(poll if time.time() - began < start else slow)
+    return None
 
 
 CHAT_JUST_OPENED = 10        # 這幾秒內剛開過（這裡或轉送程式開的）就等它起來，不再開一個
@@ -644,6 +741,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(window_states(data.get("sessions")))
             if urlparse(self.path).path == "/local/open":
                 return self._send(open_window(data.get("session", ""), data.get("account") or ""))
+            if urlparse(self.path).path == "/local/new":
+                return self._send(new_conversation(data.get("kind"), data.get("account") or "", data.get("cwd") or ""))
             if urlparse(self.path).path == "/local/chat":
                 return self._send(open_chat(data.get("session", "")))
             if urlparse(self.path).path == "/local/open_after":

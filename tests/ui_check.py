@@ -32,12 +32,20 @@ import json, os
 from rooms import local
 waiting = [{"id": "s1", "title": "這個對話改掛到「甲」？", "reason": "連續 3 個", "evidence": []},
            {"id": "s2", "title": "這個對話改掛到「乙」？", "reason": "連續 3 個", "evidence": []}]
-local.caps = lambda: {"acc": True, "jl": True, "window_accounts": {"claude": ["claude", "claude2"], "codex": ["codex"]}}
+local.caps = lambda: {"acc": True, "jl": True, "new": True, "window_accounts": {"claude": ["claude", "claude2"], "codex": ["codex"]}}
 OPENED = os.environ["OPENED_FILE"]               # 「開視窗」送來的對話與帳號寫進這個檔，測試讀它
 def open_window(session, account=""):
     json.dump({"session": session, "account": account}, open(OPENED, "w", encoding="utf-8"))
     return {"opened": True}
 local.open_window = open_window
+def new_conversation(kind, account="", cwd=""):   # 不真的開視窗：記下送來的，登記一個像剛開好的對話
+    json.dump({"kind": kind, "account": account, "cwd": cwd}, open(OPENED, "w", encoding="utf-8"))
+    if cwd == "/沒有這裡":
+        return {"opened": False, "why": "這台電腦上沒有這個資料夾"}
+    from rooms import dispatch
+    dispatch.call("POST", "/api/register", session="new-" + kind, kind=kind, name="新的" + kind, auto_name="1")
+    return {"opened": True, "why": None}
+local.new_conversation = new_conversation
 local.window_state = lambda session: {"background": False, "pending": False}
 local.badges = lambda sids: {s: (len(waiting) if s == "a1" else 0) for s in sids}
 local.session_view = lambda sid: {"acc": {"status": "active", "objective": "我要整理標註", "success_criteria": "全部對過",
@@ -6562,6 +6570,99 @@ def _():
     js("S.local.open = false")
 
 
+def blank_core():
+    """剛裝好的樣子：一個對話、一間房都沒有。"""
+    stop_core()
+    env["ROOMS_DATA"] = tempfile.mkdtemp(prefix="blank-", dir=data)
+    start_core()
+    ws.cdp("Page.reload"); wait_load()
+
+
+def check_new_talk(mobile):
+    label = "手機" if mobile else "電腦"
+    press = tap if mobile else lambda sel: (click(*center(sel)), settle(0.8))
+    big = "#emptyMap [data-newtalk]"
+    fits = """(() => { const r = document.querySelector('.newtalk').getBoundingClientRect();
+        return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()"""
+    sent = lambda: json.load(open(opened_file, encoding="utf-8")) if os.path.exists(opened_file) else {}
+    device(mobile)
+    blank_core()
+    # 小幫手沒開
+    centred = """(() => { const n = document.querySelector('#emptyMap .emptytalk'); if (!n) return false;
+        const r = n.getBoundingClientRect(), s = $('stage').getBoundingClientRect();
+        return Math.abs(r.left + r.right - s.left - s.right) < 3 && Math.abs(r.top + r.bottom - s.top - s.bottom) < 3; })()"""
+    until(centred)
+    check(label + "空地圖：中間有「開一個新對話」和說明", visible(big) and "自動出現在這裡" in js("$('emptyMap').innerText") and js(centred))
+    check(label + "小幫手沒開：大按鈕底下先說", "本機小幫手" in js("$('emptyMap').innerText"))
+    shot(label + "空地圖沒有小幫手")
+    press(big); until("!!document.querySelector('.newtalk .nohelper code')")
+    check(label + "小幫手沒開：按了說明怎麼開，沒有「開視窗」", "bin/rooms-dispatch" in (js("document.querySelector('.newtalk').innerText") or "")
+          and not visible("#newTalkGo") and js(fits))
+    shot(label + "開新對話沒有小幫手")
+    back()
+    check(label + "返回關掉說明", not visible(".newtalk"))
+    # 小幫手開了
+    helper()
+    until("S.local && !document.querySelector('#emptyMap small')")
+    shot(label + "空地圖")
+    press(big); until("!!document.querySelector('#newTalkGo')")
+    accounts = "[...document.querySelectorAll('.newtalk [data-pick=account] button')].map(b => b.textContent).join()"
+    check(label + "選單：預設 Claude、列出兩個帳號", js("document.querySelector('.newtalk [data-pick=kind] .on').textContent") == "Claude"
+          and js(accounts) == "claude,claude2" and js(fits))
+    if mobile:
+        check("手機：說清楚視窗開在電腦上", "不是這支手機" in js("document.querySelector('.newtalk').innerText"))
+    press(".newtalk [data-pick=account] [data-value=claude2]")
+    js("$('newTalkFolder').value = '/沒有這裡'")
+    shot(label + "開新對話選單")
+    press("#newTalkGo"); until("!!document.querySelector('.newtalk .bad')?.textContent")
+    check(label + "資料夾不對：原因寫在表單裡，填的還在", "沒有這個資料夾" in js("document.querySelector('.newtalk .bad').textContent")
+          and js("$('newTalkFolder').value") == "/沒有這裡" and js("document.querySelector('.newtalk [data-pick=account] .on').textContent") == "claude2")
+    js("$('newTalkFolder').value = '~/專案'")
+    press("#newTalkGo"); until("!document.querySelector('.newtalk')")
+    check(label + "送出種類、帳號、資料夾", sent() == {"kind": "claude", "account": "claude2", "cwd": "~/專案"})
+    until("!!document.querySelector('#loose [data-session=new-claude]')")
+    check(label + "開好出現在沒進房，大按鈕收起來", visible("#loose [data-session=new-claude]") and not visible(big))
+    # 有對話之後從頂列開
+    if mobile:
+        check("手機頂列：沒有另外塞一顆", not visible("#newTalk"))
+        press("#newRoom")
+        js("[...document.querySelectorAll('.dialog .row button')].find(b => b.textContent === '改開新對話').id = 'switchTalk'")
+        shot("手機開房間表單")
+        press("#switchTalk")
+    else:
+        press("#newTalk")
+    until("!!document.querySelector('#newTalkGo')")
+    press(".newtalk [data-pick=kind] [data-value=codex]")
+    check(label + "Codex 只有一個帳號：不列帳號", js(accounts) == "")
+    press("#newTalkGo"); until("!!document.querySelector('#loose [data-session=new-codex]')")
+    check(label + "從頂列開 Codex，不填資料夾", sent() == {"kind": "codex", "account": "", "cwd": ""} and visible("#loose [data-session=new-codex]"))
+    shot(label + "開好後")
+    if mobile:                                     # 清單那一頁也有
+        for sid in ("new-claude", "new-codex"):
+            call("POST", "/api/off", session=sid, on=1)
+        sync(); tap("#fit")
+        check("手機清單：沒有對話時也有按鈕", visible("#mobileRooms [data-newtalk]"))
+        shot("手機空清單")
+    else:                                          # 有房間但沒有人：放低，不蓋住房間
+        call("POST", "/api/rooms", name="空房")
+        for sid in ("new-claude", "new-codex"):
+            call("POST", "/api/off", session=sid, on=1)
+        sync()
+        check("電腦：有空房時按鈕放低、不擋地圖", js("$('emptyMap').classList.contains('low')") and visible(big)
+              and js("getComputedStyle($('emptyMap')).pointerEvents") == "none")
+        shot("電腦有空房")
+
+
+@section("開新對話（電腦）", 11)
+def _():
+    check_new_talk(False)
+
+
+@section("開新對話（手機）", 13)
+def _():
+    check_new_talk(True)
+
+
 def tour_wait():
     for _ in range(40):
         if js("!!document.querySelector('.driver-popover')"):
@@ -6887,7 +6988,7 @@ def check_top(count, width):
     label = f"電腦 {width} 寬 {count} 人"
     layout = js("""(() => {
         const rect = n => n.getBoundingClientRect(), mid = b => b.top + b.height / 2;
-        const fixed = [...document.querySelectorAll('#top .title, #newRoom, #hiddenRooms, #fit, #outfix > :not(.sep)')];
+        const fixed = [...document.querySelectorAll('#top .title, #newRoom, #newTalk, #hiddenRooms, #fit, #outfix > :not(.sep)')];
         const boxes = fixed.map(rect), first = boxes[0], list = $('loose'), v = rect(list);
         const chips = [...list.querySelectorAll('.lchip')].map(rect), rows = [];
         for (const b of chips) {
@@ -6921,7 +7022,7 @@ def check_top(count, width):
             // 已經捲到固定首行背後的晶片不在可見範圍。
             return b.bottom > v.top && b.top < v.bottom && (n.closest('.chip-head') || b.bottom > v.top + 28);
         });
-        const fixed = [...document.querySelectorAll('#newRoom, #hiddenRooms, #fit, #outfix .gchip, #outfix .tchip, #nameSwitch')];
+        const fixed = [...document.querySelectorAll('#newRoom, #newTalk, #hiddenRooms, #fit, #outfix .gchip, #outfix .tchip, #nameSwitch')];
         return new Set(chips.map(n => Math.round(rect(n).top))).size === 3 && fixed.every(hit) &&
             chips.every(n => rect(n).top >= v.top && rect(n).bottom <= v.bottom && hit(n));
     })()"""
