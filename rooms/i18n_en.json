@@ -1485,5 +1485,6 @@
 "這台沒有這個帳號：{0}": "This computer has no such account: {0}",
 "這台電腦上沒有這個資料夾：{0}（要寫完整路徑，或用 ~ 開頭）": "This folder is not on this computer: {0} (write the full path, or start with ~)",
 "這台電腦找不到 {0}，要先安裝": "{0} was not found on this computer; install it first",
-"登記新對話失敗": "could not register the new conversation"
+"登記新對話失敗": "could not register the new conversation",
+"開不了 Windows 的終端機：{0}": "Can't open a Windows terminal: {0}"
 }

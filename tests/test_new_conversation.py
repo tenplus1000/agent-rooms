@@ -1,6 +1,7 @@
 """「開一個新對話」：小幫手開全新的 claude／codex 視窗（三個系統各自的指令），開好就登記成沒進房的點。"""
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -80,6 +81,26 @@ class Launch(Base):
 
     def test_wsl(self):
         self.check("wsl", [str(Path(self.home, "win/AppData/Local/Microsoft/WindowsApps/wt.exe")), "-w", "new", "--title", "工作 夾", "wsl.exe"])
+
+    def test_wsl_without_windows_terminal(self):
+        # Win10 常見沒裝 Windows Terminal：start 的標題要是空字串，不然沒空白的名字（例如 user）會被當成程式
+        win = Path(self.home, "win")
+        win.mkdir(exist_ok=True)
+        with simulate("wsl"), mock.patch.object(dispatch.paths, "windows_home", return_value=win), \
+                mock.patch("subprocess.Popen") as popen:
+            popen.return_value.communicate.side_effect = subprocess.TimeoutExpired("cmd", 3)
+            self.assertIsNone(dispatch.launch_window("/x.sh", "user"))
+        self.assertEqual(popen.call_args.args[0][:5], ["/mnt/c/Windows/system32/cmd.exe", "/c", "start", "", "wsl.exe"])
+
+    def test_wsl_start_failure_says_why(self):
+        win = Path(self.home, "win")
+        win.mkdir(exist_ok=True)
+        with simulate("wsl"), mock.patch.object(dispatch.paths, "windows_home", return_value=win), \
+                mock.patch("subprocess.Popen") as popen:
+            popen.return_value.communicate.return_value = (b"", b"The system cannot find the file specified.\n")
+            popen.return_value.returncode = 1
+            why = dispatch.launch_window("/x.sh", "n")
+        self.assertIn("cannot find", why)
 
     def test_linux(self):
         self.check("linux", ["gnome-terminal", "--title", "工作 夾", "--", "/bin/bash", "-l"])

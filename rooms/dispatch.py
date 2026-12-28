@@ -1521,9 +1521,24 @@ def launch_window(script, name):
         return tr("找不到 Windows 的使用者資料夾，開不了 Windows Terminal（可以設 ROOMS_CLAUDE_OPEN 或 ROOMS_WINDOWS_HOME）")
     wt = home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "wt.exe"
     wsl = ["wsl.exe", "-d", WSL_DISTRO, "--", "bash", "-l", script]
-    command = [str(wt), "-w", "new", "--title", name] + wsl if wt.exists() else \
-        ["/mnt/c/Windows/system32/cmd.exe", "/c", "start", name] + wsl
-    subprocess.Popen(command, cwd="/mnt/c", start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 沒裝 Windows Terminal（Win10 常見）改用 cmd 的 start。start 的第一個參數有引號才當標題，
+    # WSL 只在參數有空白或是空字串時加引號，所以標題傳空字串；傳名字的話「user」這種名字會被當成要執行的程式。
+    if wt.exists():
+        subprocess.Popen([str(wt), "-w", "new", "--title", name] + wsl, cwd="/mnt/c", start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None
+    command = ["/mnt/c/Windows/system32/cmd.exe", "/c", "start", ""] + wsl
+    try:
+        proc = subprocess.Popen(command, cwd="/mnt/c", start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as error:
+        return tr("開不了 Windows 的終端機：{0}", error)
+    try:
+        err = proc.communicate(timeout=3)[1]
+    except subprocess.TimeoutExpired:
+        return None
+    if proc.returncode:
+        lines = err.decode("utf-8", "replace").strip().splitlines()
+        return tr("開不了 Windows 的終端機：{0}", lines[-1] if lines else proc.returncode)
     return None
 
 
