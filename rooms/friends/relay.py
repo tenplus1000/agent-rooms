@@ -271,7 +271,7 @@ def server(queue, *, registration, port=0):
 
 
 class Client:
-    """The endpoint is chosen by the operator. Never follow redirects or URLs in an invite."""
+    """One fixed endpoint: the local configuration, or the first invitation the owner accepted. Never follow redirects."""
     def __init__(self, port, *, origin=None, registration=None):
         self.host, self.port, self.registration = HOST, int(port), registration
         self.origin = f"http://{HOST}:{self.port}"

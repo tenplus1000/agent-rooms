@@ -78,6 +78,8 @@ from rooms import clipwatch
 clipwatch.background = lambda: None
 clipwatch.SETTING = OPENED + ".clipsync"
 clipwatch.sources = lambda: [("lines", ["true"])]
+from rooms import owner_key
+owner_key.DIR = OPENED + ".owner"      # 不讀、不寫這台電腦真的鑰匙檔
 local.serve(int(os.environ["HELPER_PORT"]))
 """
 quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -4155,10 +4157,10 @@ def check_tour(mobile, room):
         const real = api, remote = !!store.get("key", "");      // 手機那趟演的是從網路帶鑰匙登入
         api = async (...args) => {
             const result = await real(...args);
-            if (args[1] === '/api/overview') Object.assign(result, { friends: true, remote });
+            if (args[1] === '/api/overview') Object.assign(result, { remote });
             return result;
         };
-        Object.assign(S.ov, { friends: true, remote }); drawQuota();
+        Object.assign(S.ov, { remote }); drawQuota();
     })()""")
     state = "JSON.stringify([S.sel, S.mode, [...S.multi], Object.keys(S.wins), S.layers.map(l => l.id), document.body.className, mobilePage, $('input').value, S.view, store.get('meTab', 'cal')])"
     js("store.set('meTab', 'todo'); S.view.x += 7; applyView()"); settle()       # 自己移過地圖：不然手機停在「全部」時，頂列高度一變就會自動重擺
@@ -6017,7 +6019,7 @@ def _():
         owner = call("POST", "/api/keys", identity="user", label=name)["key"]      # 假鑰匙會被核心擋下，換成解鎖畫面
         js("""(async () => {
             await refreshing; refreshOverview = async () => {};
-            Object.assign(S.ov, {friends:true, friend_unread:1, plan_open:10, calendar:[]});
+            Object.assign(S.ov, {friend_unread:1, plan_open:10, calendar:[]});
             store.set("meTab", "cal"); drawQuota();
         })()""")
         js(f"store.set('key', {json.dumps(owner)})")
@@ -6038,7 +6040,7 @@ def _():
               and not js("$('mobileMenu').classList.contains('unread')"))
 
 
-@section("電腦本機頁解鎖朋友", 12)
+@section("電腦本機頁解鎖朋友", 15)
 def _():
     device(False)
     # 照正式的接法開朋友：設定檔放好再開核心。中繼網址是 .invalid，不會連出去
@@ -6064,7 +6066,9 @@ def _():
         js(f"document.querySelector('.friend-key input').value = {json.dumps(text)}")
         click(*center(".friend-key button")); settle()
 
-    reopen()
+    js(f"localStorage.setItem('rooms.localUrl', JSON.stringify('http://127.0.0.1:{HELPER}'))")      # 這時還沒有小幫手在聽
+    reopen(); until("!!document.querySelector('.friend-key input')")
+    check("沒開小幫手：說明為什麼要自己貼", "連不到它" in js("document.querySelector('.friend-key').innerText"))
     check("沒鑰匙：朋友分頁裡是輸入框，沒有另開對話框，也沒有英文錯誤", visible(".mep .friend-key input") and not visible(".mep iframe")
           and js("document.querySelectorAll('.layer .dialog').length") == 1 and "Owner bearer" not in js("document.body.innerText"))
     shot("本機頁朋友-沒鑰匙")
@@ -6090,12 +6094,18 @@ def _():
     reopen()
     check("重新載入：不用再輸入，直接是收件箱", visible(inbox) and not visible(".friend-key"))
     js("localStorage.setItem('rooms.key', JSON.stringify('old-key'))")
-    reopen(); until("!!document.querySelector('.friend-key')")
+    reopen(); until("!!document.querySelector('.friend-key input')")
     check("瀏覽器記著錯的鑰匙：換成輸入框和中文錯誤", visible(".friend-key input") and not visible(".mep iframe") and "這把鑰匙不對" in js(problem))
     answer(good)
     check("換成正確的鑰匙就恢復", visible(inbox) and js(stored) == good)
     code = call_raw("POST", "/api/friends", op="view")[0]
     check("核心的限制沒變：本機不帶鑰匙還是 401", code == 401)
+    helper()
+    for name, old in (("沒鑰匙", None), ("記著失效的鑰匙", "old-key")):
+        js("localStorage.removeItem('rooms.key')" if old is None else f"localStorage.setItem('rooms.key', JSON.stringify({json.dumps(old)}))")
+        reopen(); until(f"!!localStorage.getItem('rooms.key') && {stored} !== {json.dumps(old)} && !!document.querySelector('.mep iframe')")
+        check(name + "、小幫手開著：自動拿到，直接是收件箱", visible(inbox) and not visible(".friend-key")
+              and js("api('GET', '/api/friends').then(r => r.name)") == "測試主人")
 
 
 @section("個人與看板", 101, slow=True)
@@ -6107,7 +6117,7 @@ def _():
     shot("左欄個人按鈕（沒有數字）")
     js("document.querySelector('[data-mecard]').click()"); settle(0.5)
     check("個人是大的面板", js("(() => { const b = document.querySelector('.dialog.mep').getBoundingClientRect(); return b.width > innerWidth * 0.8 && b.height > innerHeight * 0.75; })()"))
-    check("上面三個分頁：行程、待辦、公告", js("[...document.querySelectorAll('.mep [data-metab]')].map(b => b.textContent).join()") == "行程,待辦,公告")
+    check("上面四個分頁：行程、待辦、公告、朋友（沒接中繼也在）", js("[...document.querySelectorAll('.mep [data-metab]')].map(b => b.textContent).join()") == "行程,待辦,公告,朋友")
     js("document.querySelector('.mep [data-metab=\"cal\"]').click()"); settle(0.3)
     js("""(() => { document.querySelector('[data-caldate]').value='2030-01-02'; document.querySelector('[data-caltime]').value='14:00';
         document.querySelector('[data-caltitle]').value='去課堂'; document.querySelector('[data-caladd]').click(); })()"""); settle(1)

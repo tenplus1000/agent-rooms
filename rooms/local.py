@@ -8,6 +8,7 @@
 - 成員這一輪在做什麼：讀它的對話紀錄整理成一步一行（rooms/doing.py），給私訊對話框點開看，只讀。
 - 手機傳來的一段文字放進這台電腦的剪貼簿（rooms/clipboard.py），不留紀錄。
 - 剪貼簿同步：電腦上新複製的文字交給核心，送到手機的剪貼簿（rooms/clipwatch.py），可以關。
+- 本機頁開「朋友」要的使用者鑰匙（rooms/owner_key.py）：從鑰匙檔讀，沒有就發一把，使用者不用自己貼。
 - 開一個新對話：在這台電腦開新的終端機視窗跑全新的 Claude 或 Codex，開好就登記，出現在「沒進房」。
 - 開視窗：Claude 或 Codex 成員按一下，開新的終端機視窗接回那個對話（在它原本的資料夾、用原本的帳號；Codex 接上同一個背景服務）。
 
@@ -659,6 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -729,6 +731,9 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if urlparse(self.path).path == "/local/decide":
                 return self._send({"ok": True, "result": decide(data)})
+            if urlparse(self.path).path == "/local/owner_key":
+                from rooms import owner_key
+                return self._send({"key": owner_key.get(CORE)})
             if urlparse(self.path).path == "/local/folder":
                 return self._send(open_folder(data.get("room_id", "")))
             if urlparse(self.path).path == "/local/clipboard":

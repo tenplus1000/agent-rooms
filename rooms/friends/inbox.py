@@ -13,6 +13,10 @@ from . import envelope as wire, turn
 from .relay import DAY, Denied, Full, token, valid
 
 
+USED = "邀請已使用或過期"
+OTHER_RELAY = "這個邀請用的是另一個中繼。這套核心已經接上一個，不能換"
+
+
 def require(condition, error="資料不符"):
     if not condition:
         raise ValueError(error)
@@ -32,6 +36,17 @@ def profile(data):
     wire.decode(data["box"], 32)
     require(valid(data["writer"]))
     return data
+
+
+def invitation(text, now):
+    """Everything an invitation proves by itself, before any relay is chosen or contacted."""
+    msg = wire.verify(wire.decode(plain(text, 4096).strip().split("#invite=")[-1]))
+    require(set(msg) == {"v", "kind", "sender", "id", "expires", "profile", "relay", "ticket"}
+            and msg["v"] == 1 and msg["kind"] == "invite" and isinstance(msg["relay"], str)
+            and valid(msg["ticket"]) and valid(msg["id"])
+            and type(msg["expires"]) is int and now < msg["expires"] <= now + DAY
+            and msg["sender"] == profile(msg["profile"])["verify"], USED)
+    return msg
 
 
 def code(f):
@@ -302,13 +317,9 @@ class Inbox:
         return mid
 
     def _invitation(self, text):
-        msg = wire.verify(wire.decode(plain(text, 4096).split("#invite=")[-1]))
-        require(set(msg) == {"v", "kind", "sender", "id", "expires", "profile", "relay", "ticket"}
-                and msg["v"] == 1 and msg["kind"] == "invite" and msg["relay"] == self.relay.origin
-                and valid(msg["ticket"]) and valid(msg["id"]) and msg["id"] not in self.state["friends"]
-                and type(msg["expires"]) is int and self.now() < msg["expires"] <= self.now() + DAY
-                and msg["sender"] == profile(msg["profile"])["verify"]
-                and msg["sender"] not in self.state["blocked"], "邀請已使用、過期或中繼不符")
+        msg = invitation(text, self.now())
+        require(msg["relay"] == self.relay.origin, OTHER_RELAY)
+        require(msg["id"] not in self.state["friends"] and msg["sender"] not in self.state["blocked"], USED)
         return msg
 
     def _close(self, f, reason):

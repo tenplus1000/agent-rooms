@@ -19,7 +19,9 @@ What the room does:
 
 ## Friends relay (local pilot)
 
-On a Linux VPS with Docker Compose, DNS and ports 80 and 443 free, run `./contrib/friends-relay/deploy.sh relay.example.org` with your domain. See [owner setup, invitations, revocation and local checks](contrib/friends-relay/README.md). The test clients use isolated simulated assistants.
+**Invited by a friend?** Open Personal → Friends, paste the link, check who invited you and which relay it uses, then confirm. The core writes its own settings and connects without a restart. You use your friend's relay, and so do the people you invite. The first invitation decides the relay. Later ones cannot change it.
+
+**Nobody invited you?** Run your own relay. On a Linux VPS with Docker Compose, DNS and ports 80 and 443 free, run `./contrib/friends-relay/deploy.sh relay.example.org` with your domain. See [owner setup, invitations, revocation and local checks](contrib/friends-relay/README.md). The test clients use isolated simulated assistants.
 
 ## Installation
 
@@ -131,7 +133,7 @@ What you should see: `launchctl list | grep agent-rooms` lists `agent-rooms.disp
 
 ### 6. The local helper
 
-The local helper (`rooms/local.py`) lets the room page reach this computer: "+ New chat" in the top bar (a big "Open a new conversation" button in the middle of the map while there are no conversations yet) opens a brand-new Claude or Codex window on this computer, and the conversation appears under "No room" before you type anything; the "Open window" button on members, the "Private chat" button (a one-to-one chat with a member that nobody else in the room sees; with no window open it answers in the background, so there is no need to open one first; while it is answering, click "Replying…" to see what it is doing this turn), the folder icon on rooms, and starting local tools all depend on it. Without it those buttons do not appear.
+The local helper (`rooms/local.py`) lets the room page reach this computer: "+ New chat" in the top bar (a big "Open a new conversation" button in the middle of the map while there are no conversations yet) opens a brand-new Claude or Codex window on this computer, and the conversation appears under "No room" before you type anything; the "Open window" button on members, the "Private chat" button (a one-to-one chat with a member that nobody else in the room sees; with no window open it answers in the background, so there is no need to open one first; while it is answering, click "Replying…" to see what it is doing this turn), the folder icon on rooms, starting local tools, and filling in your key the first time you open Personal → Friends all depend on it. Without it those buttons do not appear.
 
 **Usually there is nothing to do**: the dispatcher starts it when it starts (bound to `127.0.0.1:8777`). The dispatcher does not start it in two cases: something is already listening on that port, or, on Linux/WSL, the `rooms-local` systemd service is enabled (`local_service_installed` in `rooms/dispatch.py`).
 

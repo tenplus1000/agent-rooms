@@ -2163,12 +2163,9 @@ def main(argv=None):
         if a.revoke:
             return show(call("POST", "/api/keys", actor, identity=identity, revoke="1"))
         got = call("POST", "/api/keys", actor, identity=identity, label=a.out or "")
-        path = os.path.expanduser(a.out or f"~/.config/agent-rooms/keys/{a.target}.key")
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(got["key"] + "\n")
-        os.chmod(path, 0o600)
+        from rooms import owner_key
+        path = os.path.expanduser(a.out) if a.out else owner_key.path_for(a.target)
+        owner_key.write(path, got["key"])
         return show({"identity": got["identity"], "name": got["name"], "written": path})
     if a.cmd == "files":
         return show(call("GET", f"/api/rooms/{current_room(actor, getattr(a, 'room', None))}/files", actor))

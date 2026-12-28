@@ -8,9 +8,9 @@ import sys
 from playwright.sync_api import expect, sync_playwright
 
 
-def only_core(base):
+def only_core(*allowed):
     def route(request_route):
-        if request_route.request.url.startswith(base):
+        if request_route.request.url.startswith(allowed):
             request_route.continue_()
         else:
             request_route.abort()
@@ -26,7 +26,8 @@ def check():
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROME"), args=["--disable-background-networking"])
         stack.callback(browser.close)
         pages, errors = [], []
-        for width, base, token in json.load(sys.stdin):
+        given = json.load(sys.stdin)
+        for width, base, token, helper in given["endpoints"]:
             p = browser.new_page(viewport=dict(width=width, height=900))
             # Playwright's service_workers="block" reads navigator.serviceWorker
             # even in the opaque friends iframe, where Chromium throws. Block
@@ -35,41 +36,64 @@ def check():
                 navigator.serviceWorker.register = () => Promise.reject(new Error('offline UI test'))""")
             p.set_default_timeout(18000)
             p.on("pageerror", lambda error: errors.append(str(error)))
-            p.route("**/*", only_core(base))
+            p.route("**/*", only_core(base, helper) if helper else only_core(base))
+            # The remote owner page has its bearer. A local page only knows where its helper listens.
+            name, value = ("rooms.key", token) if token else ("rooms.localUrl", helper)
             p.add_init_script("if (window === top && location.href.startsWith(" + json.dumps(base) +
-                              ")) localStorage.setItem('rooms.key', JSON.stringify(" + json.dumps(token) + "))")
+                              ")) localStorage.setItem(" + json.dumps(name) + ", JSON.stringify(" + json.dumps(value) + "))")
             pages.append((p, base))
-        (a, url), (b, dest) = pages
+        (a, url), (b, dest), (c, local), (d, android) = pages
 
         def enter(p):
             if p.locator("#mobileMenu").is_visible():
                 p.click("#mobileMenu")
             p.click("[data-mecard]")
             p.click("[data-metab=friends]")
-            frame = p.frame_locator(".mep iframe")
-            expect(frame.locator("#grid")).to_be_visible()
-            return frame
+            return p.frame_locator(".mep iframe")
 
         def click(frame, label):
             frame.get_by_role("button", name=label, exact=True).first.click()
 
         def shot(p, name):
             frame = p.frames[-1]
-            assert frame.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert frame.evaluate("document.documentElement.scrollWidth<=innerWidth"), name
             p.screenshot(path=str(out / (name + ".png")), full_page=True)
+
+        def invite():
+            before = left.locator("#friends button").count()
+            click(left, "邀請朋友")
+            expect(left.locator("#friends button")).to_have_count(before + 1)
+            link = left.locator("#ticket").input_value()
+            assert link.startswith("agentrooms://friends/#invite=")
+            return link
+
+        def offer(frame):
+            """The guest sees who invites and which relay before anything is connected."""
+            expect(frame.locator("#inviter")).to_have_text("小安 邀請你")
+            expect(frame.locator("#relay")).to_have_text(given["origin"])
 
         a.goto(url)
         left = enter(a)
-        click(left, "邀請朋友")
-        invitation = left.locator("#ticket").input_value()
-        assert invitation.startswith("agentrooms://friends/#invite=")
+        expect(left.locator("#grid")).to_be_visible()
+        invitation = invite()
+        b.goto(dest)
+        empty = enter(b)
+        expect(empty.locator("#setup")).to_be_visible()
+        expect(empty.locator("#grid")).to_be_hidden()
+        shot(b, "phone-fresh")
+        b.goto("about:blank")
         b.goto(dest + "#" + invitation.split("#")[1])
         right = b.frame_locator("#appPage iframe")
-        click(right, "接受邀請")
+        offer(right)
+        right.locator("#myname").fill("小林")
+        right.locator("#connect").scroll_into_view_if_needed()
+        shot(b, "phone-offer")
+        click(right, "接上這個中繼並接受邀請")
         assert "#" not in b.url
         for frame in (left, right):
             expect(frame.locator("code")).to_be_visible()
         assert left.locator("code").inner_text() == right.locator("code").inner_text()
+        shot(b, "phone-code")
         for frame in (left, right):
             click(frame, "已核對，號碼相同")
         for frame in (left, right):
@@ -106,8 +130,41 @@ def check():
         shot(b, "phone-personal")
         b.click("[data-metab=cal]")
         expect(b.locator(".mep iframe")).to_have_count(0)
+
+        left = enter(a)
+        expect(left.locator("#grid")).to_be_visible()
+        c.goto(local)
+        paste = enter(c)
+        expect(paste.locator("#setup")).to_be_visible()
+        shot(c, "desktop-fresh")
+        paste.locator("#first").fill(given["refused"][1])
+        click(paste, "核對邀請")
+        expect(paste.locator("#error")).to_contain_text("不是 https")
+        expect(paste.locator("#offer")).to_be_hidden()
+        paste.locator("#first").fill(invite())
+        click(paste, "核對邀請")
+        offer(paste)
+        expect(paste.locator("#error")).to_be_hidden()
+        shot(c, "desktop-offer")
+        click(paste, "接上這個中繼並接受邀請")
+        expect(paste.locator("code")).to_be_visible()
+        paste.locator("#join summary").click()
+        paste.locator("#inv").fill(given["refused"][0])
+        paste.locator("#preview").click()
+        expect(paste.locator("#error")).to_contain_text("另一個中繼")
+        shot(c, "desktop-refused")
+
+        d.goto(android)
+        d.wait_for_function("!!S.ov")
+        d.evaluate("link => openPushedRoom(link)", "friends#" + invite().split("#")[1])      # what the App hands over
+        app = d.frame_locator("#appPage iframe")
+        offer(app)
+        click(app, "接上這個中繼並接受邀請")
+        expect(app.locator("code")).to_be_visible()
+        for p in (b, c, d):
+            expect(p.locator(".friend-key")).to_have_count(0)
         assert not errors, errors
-        print("PASS 412/1400 owner bearer, deep link, pairing, send, notification route, unread/read and reply", flush=True)
+        print("PASS 412/1400 cores without configuration or typed key connect by link, paste and App handoff, refusals, owner bearer, deep link, pairing, send, notification route, unread/read and reply", flush=True)
 
 
 if __name__ == "__main__":

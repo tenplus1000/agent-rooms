@@ -4,11 +4,13 @@ import ctypes as C
 from ctypes.util import find_library
 import hashlib
 import json
+import os
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 PREFIX = b"agent-rooms/friends/v1\0"
+BREW = ("/opt/homebrew/lib/libsodium.dylib", "/usr/local/lib/libsodium.dylib")
 
 
 def pack(obj):
@@ -34,7 +36,8 @@ def decode(s, size=None):
 
 # The lab uses the OS library directly so it needs no network install.
 def _sodium():
-    path = find_library("sodium")
+    # Homebrew on Apple silicon installs outside the default search path of other Pythons.
+    path = find_library("sodium") or next((p for p in BREW if os.path.exists(p)), None)
     if not path:
         raise ImportError("The local friends lab requires libsodium")
     lib = C.CDLL(path)

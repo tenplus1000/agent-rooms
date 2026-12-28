@@ -41,6 +41,21 @@ section{border-color:#303b4d}.note,.letter{background:#202a39}.mine{background:#
 <header><h1>朋友</h1><span class="badge">純文字</span><span id="who"></span></header>
 <div id="error" role="alert" hidden></div>
 <!--login-->
+<article id="setup" hidden>
+<h2>貼上朋友的邀請連結</h2>
+<p class="note">朋友邀請你，你就能用他的中繼傳信，不用自己架，也不用寫設定檔。</p>
+<label for="first">對方私下給你的邀請連結</label><textarea id="first" rows="3" placeholder="agentrooms://friends/#invite=…"></textarea>
+<button id="check" class="primary spaced">核對邀請</button>
+<div id="offer" hidden>
+<p class="note"><strong id="inviter"></strong><br>要接上的中繼<br><strong id="relay"></strong></p>
+<label for="myname">朋友看到的你的名字</label><input id="myname" maxlength="60">
+<label for="mycontact" class="spaced">你的聯絡助手</label><select id="mycontact"></select>
+<small id="nobody">房間裡還沒有對話。先開一個 Claude 或 Codex 對話，這裡就會出現。</small>
+<p class="sub spaced">接上後，這套核心固定用這個中繼，之後的邀請換不掉。中繼擁有者看得到你的名字和誰邀了誰，看不到信的內容。</p>
+<button id="connect" class="primary spaced">接上這個中繼並接受邀請</button>
+</div>
+<details class="sub"><summary>我想邀請別人，用自己的中繼</summary>先自己架一個中繼，做法在房間資料夾的 contrib/friends-relay/README.md。</details>
+</article>
 <div id="grid" hidden><aside>
 <strong id="lineup"></strong><div class="sub" id="away"></div>
 <details id="prefs"><summary>調整聯絡順序與上限</summary>
@@ -94,7 +109,7 @@ function ask(text,value){
  })
 }
 function btn(text,fn,cls=''){const n=el('button',text,cls);n.onclick=fn;return n}
-let invited='',state,current='',reply='',last='',busy=false
+let invited='',state,fresh,current='',reply='',last='',busy=false
 let call,copy,simulation=()=>{},wrote=()=>{}
 function error(msg=''){$('error').hidden=!msg;$('error').textContent=msg}
 function reset(){reply='';$('letter').value='';wrote();$('letter').placeholder='輸入要寄給朋友的文字';document.querySelector('label[for=letter]').textContent='寫下問題'}
@@ -144,16 +159,57 @@ async function refresh(){
  try{
   const data=await call()
   if($('error').textContent==='核心離線，等候重新連線')error()
-  if(!state){$('grid').hidden=false;error();$('prefs').open=!data.contacts.length}
+  if(data.setup)return setup(data)
+  if(!state){fresh=null;$('setup').hidden=true;$('grid').hidden=false;error();$('prefs').open=!data.contacts.length}
   state=data
   if(last!==JSON.stringify(data))render()
   if(invited){
     const invitation=invited;invited='';$('join').open=true;$('inv').value=invitation
     setTimeout(()=>{act('preview',{invitation});$('join').scrollIntoView({block:'center'})},0)
   }
- }catch(e){error(state?'核心離線，等候重新連線':e.message);}
+ }catch(e){error(state||fresh?'核心離線，等候重新連線':e.message);}
  finally{busy=false}
 }
+// 還沒接中繼的核心：先看清楚誰邀請、接到哪裡，確認後核心寫好設定並啟動，接著接受同一個邀請。
+function setup(data){
+ const opened=!fresh,same=fresh&&JSON.stringify(fresh.agents)===JSON.stringify(data.agents)
+ fresh=data;$('setup').hidden=false
+ if(opened)$('myname').value=data.name
+ if(!same){
+  const chosen=$('mycontact').value
+  $('mycontact').replaceChildren(...Object.entries(data.agents).map(([id,name])=>new Option(name,id)))
+  if(data.agents[chosen])$('mycontact').value=chosen
+  const none=!Object.keys(data.agents).length
+  $('mycontact').hidden=none;$('nobody').hidden=!none;$('connect').disabled=none
+ }
+ if(invited){$('first').value=invited;invited='';setTimeout(check,0)}
+}
+async function check(){
+ if(busy)return setTimeout(check,80)
+ const invitation=$('first').value.trim()
+ busy=true;error()
+ try{
+  const data=await call({op:'preview',invitation})
+  if($('first').value.trim()!==invitation)return
+  $('inviter').textContent=data.name+' 邀請你';$('relay').textContent=data.relay
+  $('offer').hidden=false;$('offer').scrollIntoView({block:'nearest'})
+ }catch(e){error(e.message)}finally{busy=false}
+}
+async function connect(){
+ if(busy)return setTimeout(connect,80)
+ const invitation=$('first').value.trim()
+ busy=true;error();$('connect').disabled=true
+ try{await call({op:'connect',invitation,name:$('myname').value.trim(),contact:$('mycontact').value})}
+ catch(e){error(e.message);return}
+ finally{busy=false;$('connect').disabled=false}
+ await refresh()
+ if(!state){invited=invitation;return}
+ $('join').open=true;$('inv').value=invitation      // 接受失敗時連結還在，可以再核對一次
+ await act('accept',{invitation})
+}
+$('first').oninput=()=>{$('offer').hidden=true}
+$('check').onclick=check
+$('connect').onclick=connect
 $('invite').onclick=()=>act('invite')
 $('inv').oninput=()=>$('accept').replaceChildren()
 $('preview').onclick=()=>act('preview',{invitation:$('inv').value.trim()})
@@ -247,7 +303,7 @@ function render(){
   $('draft').append(card)
  }
 }
-setInterval(()=>{if(state&&!document.hidden)refresh()},2500)
+setInterval(()=>{if((state||fresh)&&!document.hidden)refresh()},2500)
 </script>
 <!--client-->
 </html>

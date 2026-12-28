@@ -570,18 +570,17 @@ def make_handler(core, remote=False):
             if path == "/api/friends":
                 if core.identity_for_key(self._bearer_token()) != USER:
                     raise RoomError("Owner bearer required", 403 if self._bearer_token() else 401)
-                if not core.friends:
-                    raise RoomError(tr("這套核心尚未設定朋友中繼"), 404)
-                from rooms.friends.service import request
-                return request(core.friends, method, a)
+                try:
+                    from rooms.friends.service import request
+                except ImportError:
+                    raise RoomError(tr("這套核心缺少朋友傳訊要用的 cryptography 或 libsodium，裝好後重啟核心"), 424)
+                return request(core, method, a)
             if method == "GET" and path == "/api/overview":
                 view = core.overview(actor)
                 if remote:
                     view["remote"] = True      # 網頁靠它分入口：工具換票只有遠端入口能做
-                if core.friends:
-                    view["friends"] = True
-                    if core.identity_for_key(self._bearer_token()) == USER:
-                        view["friend_unread"] = core.friends.unread
+                if core.friends and core.identity_for_key(self._bearer_token()) == USER:
+                    view["friend_unread"] = core.friends.unread
                 return roster.slim(view) if a.get("slim") in ("1", "true") else view      # 網頁要精簡版；沒說的照舊給完整的
             if method == "GET" and path == "/api/offline":
                 return core.offline(actor, a.get("room") or None, a["sids"].split(",") if "sids" in a else None)

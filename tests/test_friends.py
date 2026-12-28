@@ -181,8 +181,9 @@ class Friends(unittest.TestCase):
     def test_two_failures_report_offline_and_background_sync_tries_once(self):
         seen = self.faulty(self.a, lambda op, n: "connect")
         before = json.dumps(self.a.state)
+        self.a.core.friends = self.a
         with self.assertRaisesRegex(RoomError, "中繼離線"):
-            service.request(self.a, "POST", {"op": "invite"})
+            service.request(self.a.core, "POST", {"op": "invite"})
         self.assertEqual(seen, ["connect"] * 2)
         self.assertEqual(json.dumps(self.a.state), before)
         self.a.sync()

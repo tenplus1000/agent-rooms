@@ -217,7 +217,7 @@ body.dotdrag, body.dotdrag * { user-select: none !important; -webkit-user-select
 .qcard .row span:first-child { width: 22px; }
 .calform { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .calform input { width: 100%; box-sizing: border-box; }
-/* 個人面板：佔大部分畫面；行程、待辦、公告，設好朋友中繼再加朋友分頁，待辦裡再分記事本、看板 */
+/* 個人面板：佔大部分畫面；行程、待辦、公告、朋友，待辦裡再分記事本、看板 */
 .dialog.mep { width: min(1280px, 96vw); height: min(880px, 90vh); display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 16px; }
 .mep .me-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .mep .me-head h3 { margin: 0; }
@@ -1803,7 +1803,7 @@ function mobileHelp() {
       "@ 名單先列這間房的人，再來是維修、常駐，分隔線下面是其他房的人。",
       "點個人，再到待辦裡看記事本和看板。",
       "「個人」的「公告」寫一段有期限的話，各房主持醒來時會看到，不會叫醒誰。",
-      "接了朋友中繼時，「個人」多一個「朋友」分頁：收信、回覆、邀請。"]],
+      "「個人」的「朋友」分頁：貼上朋友的邀請連結就接上，之後收信、回覆、邀請。"]],
     ["dm", "私訊", [
       "在地圖底下的輸入列往上滑，開啟常駐私訊。從標題列往下滑或點左上箭頭回地圖。",
       "點成員再按「私訊」，可以跟它一對一講話，房間裡的人看不到。它沒開著視窗也收得到，會在背景回答；想在電腦上看，按對話框上面的「開視窗」。",
@@ -5228,9 +5228,9 @@ function calUpcoming() { return ((S.ov && S.ov.calendar) || []).filter(e => e.da
 // 左欄的「個人」按鈕：待辦、近期行程、未讀朋友信，數量為 0 的省略
 function calCard() {
   const up = calUpcoming(), next = up[0], todo = (S.ov && S.ov.plan_open) || 0;
-  const unread = S.ov?.friends && S.ov.friend_unread;
+  const unread = S.ov?.friend_unread;
   const counts = [todo && `待辦 ${todo}`, up.length && `行程 ${up.length}`, unread && `朋友 ${unread}`].filter(Boolean);
-  const tip = [S.ov?.friends ? "打開個人：行程、待辦、公告與朋友" : "打開個人：行程、待辦與公告", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
+  const tip = ["打開個人：行程、待辦、公告與朋友", next && `下一個行程：${next.date.slice(5)} ${next.time || ""} ${next.title}`].filter(Boolean).join("\n");
   return el("button", { class: "mebtn", "data-mecard": "1", title: tip, on: { click: () => mePanel() } },
     el("span", { class: "me-l" }, icon("person"), el("b", { text: "個人" })),
     counts.length ? el("span", { class: "me-n", "data-mecount": "1", text: counts.join(" · ") }) : null);
@@ -5245,8 +5245,7 @@ const groupLabel = g => g === PLAN_GLOBAL ? "全域" : g;
 const roomNum = g => g === PLAN_GLOBAL ? Infinity : +g.slice(1);
 const ZOOM_MAX = 2, ZOOM_STEP = 1.2;
 function mePanel(tab = store.get("meTab", "cal")) {
-  const sections = [["cal", "行程"], ["todo", "待辦"], ["notice", "公告"]];
-  if (S.ov?.friends) sections.push(["friends", "朋友"]);
+  const sections = [["cal", "行程"], ["todo", "待辦"], ["notice", "公告"], ["friends", "朋友"]];
   const body = el("div", { class: "me-body" });
   const tabs = el("div", { class: "me-tabs", role: "tablist" });
   const box = el("div", { class: "dialog accp mep", role: "dialog", "aria-label": "個人" },
@@ -7544,8 +7543,8 @@ const TOUR_TOPICS = [
       text: "「個人」下方顯示待辦、近期行程和未讀朋友信的數量。數量是 0 的那項會省略。<p><b>行程</b>分頁可以新增或刪除行程。新增時填日期和名稱，時間、備註可省略。全域角色看得到全部，標了房間的行程也會讓那間房的成員看到。</p><p><b>待辦</b>分成「記事本」和「看板」。記事本只有你能編輯，打字停一下就自動存。停 30 秒後，看板管理者（預設常駐）會收到通知來整理成專案卡。你可以回記事本修改文字。</p>" },
     { sel: ".mep .announcements form", demo: { panel: "notice" }, title: "個人裡的公告",
       text: "在「個人」的「公告」分頁寫一段有期限的話，例如這兩天哪個帳號可以多用。到期前，各房主持和全域角色每次因為別的事醒來都會看到，不會特地叫醒誰，也不會貼到房間。到期時間是台北時間，下面的清單可以刪除。" },
-    { available: () => S.ov?.friends, sel: ".mep [data-metab=friends]", demo: { panel: "cal" }, title: "個人裡的朋友",
-      where: "（核心設好朋友中繼後才有這個分頁）", text: "在「個人」的「朋友」分頁收信、回覆和邀請朋友。「個人」下方的「朋友 1」表示有一封未讀信。" },
+    { sel: ".mep [data-metab=friends]", demo: { panel: "cal" }, title: "個人裡的朋友",
+      text: "在「個人」的「朋友」分頁收信、回覆和邀請朋友。第一次用時貼上朋友給的邀請連結，就會接上他的中繼。「個人」下方的「朋友 1」表示有一封未讀信。" },
     { sel: () => document.querySelector(".dialog.mep .plan-card:not(.behind) [data-cardstatus]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, title: "看板的狀態與分工",
       text: "點卡片或列上的狀態，從五種狀態直接選。列全部結案時，卡會自動標成「可以結案」。整張卡結案後會從看板收起，按上方「已結案 N」只看已結案的，再按「回到看板」切回。在畫布上，還沒結案的卡只列沒結案的細項，已結案的細項收在「已結案 N」裡的同一張卡。照狀態分欄時，同一張卡會依細項的狀態分成幾份，各欄只列那個狀態的細項。<p>使用者和全域角色可點房間標籤改房，或點排名調整優先順序（「R2 #1」是 R2 的第一優先）。按「開始做」並確認後，會用你的身分把整張卡或那一列送進房間，沒有連房就交給看板管理者。</p><p>卡派到某間房後，該房成員可新增列，也能編輯自己房或沒標房的列的文字、狀態、備註和任務。新增與修改會記在卡上，包含誰在何時改了什麼。刪列限使用者和全域角色。卡連到的房的主持也能改整張卡的狀態，限還沒開始、進行中、可以結案；改成卡住或已結案留給你和全域角色。</p>" },
     { sel: () => document.querySelector(".dialog.mep .plan-stage.canvas") || document.querySelector(".dialog.mep [data-boardgroup]") || document.querySelector('.dialog.mep [data-todolayer="board"]'), demo: { panel: "todo" }, phone: { text: "手機預設分欄，按「分類」可以照狀態、房間或優先排；按住卡片標題拖到別欄，就改狀態、換房或調整排名。點標題左邊的 ▼ 收成一行，再點 ▶ 展開。<p>按「換成畫布」是自由擺放：單指拖空白處移動，兩指縮放，「⤢ 全部」把卡都放回畫面。把一張卡拖到另一張上，會疊在後面等它；前一張結案時自動拆開並標「可以動了」。</p>" }, title: "移動畫布、收合與疊卡",
@@ -7840,7 +7839,7 @@ const tourText = (s, here) => (typeof s.text === "function" ? s.text() : s.text)
   (s.sel && !here ? `<p class="tour-where">${s.where || "（這個元件現在沒有出現在畫面上）"}</p>` : "");
 function tourSteps(topics) {
   const phone = mobileLayout();
-  return topics.flatMap(t => t.steps.filter(s => (!s.available || s.available()) && (phone ? s.phone !== false : s.desk !== false))
+  return topics.flatMap(t => t.steps.filter(s => phone ? s.phone !== false : s.desk !== false)
     .map(s => ({ ...s, topic: t.name, ...(phone ? { side: null, ...s.phone } : { side: s.side || t.side }) })));
 }
 function tourStart(topics) {
@@ -7997,7 +7996,7 @@ addEventListener("hashchange", () => {
 });
 function openFriends(invitation = "") {
   mobileDrawer(false);
-  if (!S.ov?.friends) return toast("這套核心尚未設定朋友中繼");
+  if (!S.ov) return;
   closeLayer("appPage");
   showAppPage({ invitation });
 }
@@ -8012,14 +8011,28 @@ function pageFrame(item) {
   frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">' + item.html;
   return frame;
 }
-// 核心只給使用者本人的鑰匙看信，本機來的也一樣。沒有鑰匙或鑰匙不對，就在原地請他輸入，對了才存、才開收件箱。
+// 核心只給使用者本人的鑰匙看信，本機來的也一樣。本機頁向本機小幫手拿（只給本機頁的來源），使用者不用貼。
+// 遠端入口、或小幫手沒開時，才在原地請他輸入，對了才存、才開收件箱。
 const OWNER_ONLY = "Owner bearer required";
 function friendsTab(host, invitation = "") {
-  let stop;
-  const unlock = wrong => { stop = friendsLock(host, wrong, open); };
+  let stop, closed = false, asked = false;
+  const unlock = async wrong => {
+    if (!S.ov?.remote && !asked) {
+      asked = true;
+      const wait = el("p", { class: "friend-key", text: "讀取中…" });
+      host.append(wait);
+      stop = () => wait.remove();
+      let key = "";
+      try { key = (await local("POST", "/local/owner_key")).key; } catch { /* 小幫手沒開：改請他輸入 */ }
+      wait.remove();
+      if (closed) return;
+      if (key) { store.set("key", key); open(); refresh(); return; }
+    }
+    stop = friendsLock(host, wrong, open);
+  };
   const open = () => { stop = friendsBox(host, invitation, () => { stop(); unlock(true); }); };
   if (store.get("key", "")) open(); else unlock(false);
-  return () => stop();
+  return () => { closed = true; stop(); };
 }
 function friendsLock(host, wrong, open) {
   const input = el("input", { type: "password", autocomplete: "off", required: true });
@@ -8035,7 +8048,7 @@ function friendsLock(host, wrong, open) {
     try {
       const resp = await fetch("/api/friends", { headers: bearerHeaders(key), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(LINK_TIMEOUT) });
       if (resp.status === 401 || resp.status === 403) error = "這把鑰匙不對，再貼一次。";
-      else if (!resp.ok) error = "現在打不開朋友，請稍後再試。";
+      else if (!resp.ok) error = (await resp.json().catch(() => ({}))).error || "現在打不開朋友，請稍後再試。";
     } catch { error = "連不到核心"; }
     submit.disabled = false;
     if (!form.isConnected) return;
@@ -8045,6 +8058,8 @@ function friendsLock(host, wrong, open) {
   } } },
     el("h3", { text: "輸入你的鑰匙解鎖朋友" }),
     el("p", { text: "朋友的信只給你本人看。鑰匙存在這個瀏覽器，下次不用再輸入。" }),
+    S.ov?.remote ? null : el("p", { text: "本機小幫手開著時會自動填好，不用貼。現在連不到它：請確認轉送程式開著，再重開這個分頁。" }),
+    el("p", { text: "自己拿鑰匙：在裝房間那台電腦的房間資料夾執行 bin/room key user --user，鑰匙會寫進它印出的那個檔案。" }),
     el("label", {}, "鑰匙", input), problem, submit);
   host.append(form);
   input.focus();
@@ -8528,14 +8543,14 @@ function refresh() {
 async function refreshOverview() {
   try {
     const firstLoad = !S.ov;
-    const unreadBefore = S.ov?.friend_unread, hadFriends = S.ov?.friends;
+    const unreadBefore = S.ov?.friend_unread;
     const calBefore = JSON.stringify((S.ov && S.ov.calendar) || null);
     const told = Object.entries(dmGone).filter(([, g]) => g.told);
     S.ov = await api("GET", "/api/overview");
     // 核心收到「關了」之後才問的總覽可以信：還說開著，就是別台裝置正開著
     for (const [s, g] of told) if (dmGone[s] === g) { delete dmGone[s]; if (agentBy(s)?.dm?.open) S.dirty = true; }
     checkLanguage();
-    if (JSON.stringify(S.ov.calendar) !== calBefore || unreadBefore !== S.ov.friend_unread || hadFriends !== S.ov.friends) drawQuota();
+    if (JSON.stringify(S.ov.calendar) !== calBefore || unreadBefore !== S.ov.friend_unread) drawQuota();
     // 心跳與判官建議會讓總覽改版，但不影響畫布。線上、下線等狀態仍在比對範圍內。
     const key = S.ov === paintedOverview ? paintedKey : JSON.stringify({
       ...S.ov, handoff: 0, away: offlineCount(), rooms: S.ov.rooms.map(r => ({ ...r, away: r.away?.n })), agents: agents().map(({ seen, shelve_hint, ...a }) => a)
