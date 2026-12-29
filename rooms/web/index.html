@@ -3889,28 +3889,42 @@ addEventListener("touchend", e => {
   pickSync();
 }, { passive: false });
 addEventListener("touchcancel", pickSync);
-// 複製：整則訊息都選到時，貼出來的是原文（有 ** 和 - 的那份），不是轉過的排版文字
+// 複製：整則訊息都選到時，貼出來的是原文（有 ** 和 - 的那份），不是轉過的排版文字。
+// 只選到一部分時也自己組文字：段落內的換行和段落之間的空行都照畫面留著。
+// 安卓 WebView 的系統「複製」照預設會把 pre-line 的換行吃掉，整段黏在一起，所以不交給預設。
+const MD_BLOCKS = ".mdp, .mdh, .mdt, li, pre, blockquote";
+function copiedText(frag) {
+  frag.querySelectorAll(MD_BLOCKS).forEach(b => b.append(document.createTextNode("\n")));
+  const tmp = el("div", { class: "md", style: "position:fixed;left:-9999px;top:0;white-space:pre-wrap" });
+  tmp.append(frag);
+  document.body.append(tmp);
+  const text = tmp.innerText.replace(/\n{3,}/g, "\n\n").trim();
+  tmp.remove();
+  return text;
+}
 document.addEventListener("copy", e => {
   const sel = getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
   const r = sel.getRangeAt(0), anc = r.commonAncestorContainer;
-  const host = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest(".log");
+  const node = anc.nodeType === 1 ? anc : anc.parentElement;
+  const host = node?.closest(".log");
   if (!host) return;
-  const live = [...host.querySelectorAll(".body[data-raw]")].filter(b => r.intersectsNode(b));
-  const frag = r.cloneContents(), clones = [...frag.querySelectorAll(".body[data-raw]")];
-  if (!live.length || live.length !== clones.length) return;
-  let any = false;
-  live.forEach((b, i) => {
-    if (r.comparePoint(b, 0) < 0 || r.comparePoint(b, b.childNodes.length) > 0) return;
-    clones[i].replaceWith(el("div", { style: "white-space:pre-wrap", text: b.dataset.raw }));
-    any = true;
-  });
-  if (!any) return;
-  const tmp = el("div", { style: "position:fixed;left:-9999px;top:0;white-space:pre-wrap" });
-  tmp.append(frag);
-  document.body.append(tmp);
-  const text = tmp.innerText;
-  tmp.remove();
+  const squash = t => t.replace(/\s+/g, "");
+  const inside = node.closest(".body[data-raw]");
+  let text;
+  if (inside) {
+    // 選取整個落在一則訊息裡：選到全部就給原文，否則照畫面組
+    text = squash(sel.toString()) === squash(inside.textContent) ? inside.dataset.raw : copiedText(r.cloneContents());
+  } else {
+    const live = [...host.querySelectorAll(".body[data-raw]")].filter(b => r.intersectsNode(b));
+    const frag = r.cloneContents(), clones = [...frag.querySelectorAll(".body[data-raw]")];
+    if (live.length === clones.length) live.forEach((b, i) => {
+      if (r.comparePoint(b, 0) < 0 || r.comparePoint(b, b.childNodes.length) > 0) return;
+      clones[i].replaceWith(el("div", { style: "white-space:pre-wrap", text: b.dataset.raw + "\n" }));
+    });
+    text = copiedText(frag);
+  }
+  if (!text) return;
   e.clipboardData.setData("text/plain", text);
   e.preventDefault();
 });

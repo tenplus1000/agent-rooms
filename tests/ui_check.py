@@ -1530,8 +1530,21 @@ def check_markdown(mobile, room):
         getSelection().removeAllRanges();
         return [whole, dt2.getData('text/plain')];
     }})()""")
-    check(device + "：整則選起來複製拿到原文（有 ** 與數字編號），只選一段不干預",
-          "**粗體字**" in copied[0] and "1. 字恢復" in copied[0] and "  - 句首" in copied[0] and copied[1] == "")
+    check(device + "：整則選起來複製拿到原文（有 ** 與數字編號），只選一段拿到畫面上的字",
+          "**粗體字**" in copied[0] and "1. 字恢復" in copied[0] and "  - 句首" in copied[0] and copied[1] == "粗體字")
+    # 只選一則訊息裡的幾段：段內換行和段間空行照留（安卓系統複製預設會吃掉 pre-line 的換行）
+    lines = js("""(() => {
+        const b = document.createElement('div'); b.className = 'body md'; b.dataset.raw = 'x';
+        mdRender(b, '第一行\\n第二行\\n\\n第三段\\n第四行');
+        const host = document.querySelector('.win .log'); const m = document.createElement('div'); m.className = 'msg'; m.append(b); host.append(m);
+        const ps = b.querySelectorAll('.mdp'), r = document.createRange();
+        r.setStart(ps[0].firstChild, 1); r.setEnd(ps[1].lastChild, ps[1].lastChild.length);
+        getSelection().removeAllRanges(); getSelection().addRange(r);
+        const dt = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, cancelable: true, bubbles: true }));
+        getSelection().removeAllRanges(); m.remove();
+        return dt.getData('text/plain');
+    })()""")
+    check(device + "：只選訊息裡的幾段，複製保留換行和空行", lines == "一行\n第二行\n\n第三段\n第四行")
     # 灰字系統訊息不套排版
     check(device + "：系統訊息仍是灰字純文字",
           js("""(() => { const s = document.querySelector('.win .msg.sys'); if (!s) return true;
@@ -4790,7 +4803,7 @@ def _():
         js("Object.keys(S.wins).forEach(closeWin)"); settle()
 
 
-@section("排版", 56)
+@section("排版", 58)
 def _():
     md_room = call("POST", "/api/rooms", name="排版樣本")["room_id"]
     sync()
