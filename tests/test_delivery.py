@@ -933,6 +933,13 @@ class DispatchTest(LiveServer):
         self.deliver("idle", send_error="Thread is active; use turn/steer. No message sent.")
         self.assertEqual(len(self.pending()["events"]), 1)
 
+    def test_thread_closing_is_retried_not_acked(self):
+        # 背景服務剛跑完上一輪、正在卸下對話時明確拒收：訊息沒進去，留著下次送，不亮「結果不確定」
+        self.core.post("s-claude", self.room, "@工人 做 T1")
+        self.deliver("idle", send_error="thread s-cx is closing; retry thread/resume after the thread is closed")
+        self.assertEqual(len(self.pending()["events"]), 1)
+        self.assertNotIn("uncertain", [d["action"] for d in self.core.deliveries()])
+
     def test_uncertain_is_acked_and_lit_not_resent(self):
         self.core.post("s-claude", self.room, "@工人 做 T1")
         self.deliver("idle", send_error="Daemon request timed out; 結果不確定，先查紀錄。")

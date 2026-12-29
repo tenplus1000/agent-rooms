@@ -853,7 +853,8 @@ class Worker(threading.Thread):
                 and codex_last_policy(self.session).get("sandboxPolicy", {}).get("type") == "readOnly":
             params["sandboxPolicy"] = saved         # 讀朋友來信那一輪改成了唯讀，Codex 會一直沿用：還給它原本的
         result, error = adapter(kind, sock, {"method": method, "params": params})
-        if error and "No message sent" in error:
+        if error and ("No message sent" in error or THREAD_CLOSING in error):
+            # 「is closing」是背景服務正在卸下這個對話（上一輪剛跑完）時明確拒收，訊息沒有進去：等它卸完再送，不算結果不確定
             log(self.session, tr("狀態剛好變了，重試"), error)
             time.sleep(BACKOFF["race"])
             return
@@ -1631,6 +1632,9 @@ def _launch_linux(script, name):
     except OSError as error:
         return tr("開不了終端機：{0}", error)
     return None
+
+
+THREAD_CLOSING = "is closing; retry thread/resume after the thread is closed"
 
 
 def launch_window(script, name):
