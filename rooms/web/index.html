@@ -3902,6 +3902,28 @@ function copiedText(frag) {
   tmp.remove();
   return text;
 }
+// 對話裡的連結和按鈕：按下到放開之間內容被推走，手沒動也算點到按下去的那個。
+// 成員回答中，狀態列、即時發言一直變，「停在最底下就跟著最新的」會改捲動位置；瀏覽器只在按下和放開落在同一個元素時才算點擊，連結就點不下去。
+// 手移開超過幾個像素是拖曳（選字），照瀏覽器原本的處理。
+const PRESS = { slop: 6, ms: 800 };
+let pressed = null;
+document.addEventListener("pointerdown", e => {
+  const hit = e.button === 0 && e.target.closest?.(".log a[href], .log button");
+  pressed = hit ? { hit, x: e.clientX, y: e.clientY, at: Date.now() } : null;
+}, true);
+document.addEventListener("pointerup", e => {
+  const p = pressed; pressed = null;
+  if (!p || !p.hit.isConnected || Date.now() - p.at > PRESS.ms) return;
+  if (Math.abs(e.clientX - p.x) > PRESS.slop || Math.abs(e.clientY - p.y) > PRESS.slop) return;
+  const now = document.elementFromPoint(e.clientX, e.clientY)?.closest("a[href], button");
+  if (now === p.hit) return;                           // 還在原位：照瀏覽器原本的點擊
+  // 瀏覽器自己送到它的點擊（滑鼠沒被推走、觸控照按下的位置算）在這之後同一輪就到；沒收到才補一次，不會點兩次
+  let got = false;
+  const mark = () => { got = true; };
+  p.hit.addEventListener("click", mark, { capture: true, once: true });
+  setTimeout(() => { p.hit.removeEventListener("click", mark, true); if (!got) p.hit.click(); });
+}, true);
+document.addEventListener("pointercancel", () => { pressed = null; }, true);
 document.addEventListener("copy", e => {
   const sel = getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;

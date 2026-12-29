@@ -4480,6 +4480,60 @@ def _():
     check_app_pages()
 
 
+@section("內容移動時點得到", 6)
+def _():
+    """成員回答中，狀態列和即時發言一直變，對話會在按下到放開之間被推動。手沒動就算點到按下去的那個連結；拖曳選字不算。"""
+    device(False)
+    rid = call("POST", "/api/rooms", name="點擊樣本")["room_id"]
+    for i in range(25):
+        call("POST", f"/api/rooms/{rid}/post", text=f"填充 {i}")
+    call("POST", f"/api/rooms/{rid}/post", text="看這個 https://example.com/movetest 再說")
+    sync()
+    js(f"openWin('{rid}')")
+    win = f".win[data-win={rid}]"
+    link = f"{win} .log a[href*=movetest]"
+    until(f"!!document.querySelector('{link}')")
+    js(f"""(() => {{ window.__hits = 0; document.querySelector('{link}').addEventListener('click', e => {{ e.preventDefault(); __hits++; }}); }})()""")
+    # 回答中「停在最底下就跟著最新的」會改捲動位置：內容在手下移動 33px（狀態列那一條的高度）
+    shove = f"document.querySelector('{win} .log').scrollTop -= 33"
+    def press_shift_release(dx):
+        x, y = center(link)
+        mouse("mousePressed", x, y)
+        js(shove); settle(0.1)
+        mouse("mouseMoved", x + dx, y); mouse("mouseReleased", x + dx, y)
+        settle(0.2)
+    # 連結在最底下附近：插在上面的 33px 會把它往下推（跟狀態列、發言變化一樣，內容在手指下移動）
+    js(f"document.querySelector('{link}').scrollIntoView({{block:'center'}})")
+    y0 = center(link)[1]; js(shove); moved = center(link)[1] - y0
+    js(f"document.querySelector('{win} .log').scrollTop += 33")
+    check(f"內容移動時點得到：測試真的把連結推走了（{moved}px）", abs(moved) >= 20)
+    press_shift_release(0)
+    check("內容移動時點得到：按下後連結被推走、手沒動，還是算點到", js("__hits") == 1)
+    js(f"document.querySelector('{link}').scrollIntoView({{block:'center'}})")
+    press_shift_release(40)
+    check("內容移動時點得到：按著拖開（選字）不算點", js("__hits") == 1)
+    js(f"document.querySelector('{link}').scrollIntoView({{block:'center'}})")
+    click(*center(link)); settle(0.2)
+    check("內容移動時點得到：沒被推走的一般點擊只算一次", js("__hits") == 2)
+    js(f"closeWin('{rid}')")
+    # 手機：手指按著時內容被推走
+    device(True)
+    js(f"openWin('{rid}')")
+    until(f"!!document.querySelector('{link}')")
+    js(f"""(() => {{ window.__hits = 0; document.querySelector('{link}').addEventListener('click', e => {{ e.preventDefault(); __hits++; }}); }})()""")
+    js(f"document.querySelector('{link}').scrollIntoView({{block:'center'}})")
+    x, y = center(link)
+    ws.cdp("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+    js(shove); settle(0.1)
+    ws.cdp("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+    settle(0.8)
+    check("內容移動時點得到（手機）：按著時被推走，還是點到、只算一次", js("__hits") == 1)
+    js(f"document.querySelector('{link}').scrollIntoView({{block:'center'}})")
+    tap(link)
+    hits = js("__hits"); check(f"內容移動時點得到（手機）：一般點一下只算一次（{hits}）", hits == 2)
+    js(f"closeWin('{rid}')")
+
+
 @section("即時發言（電腦）", 12, slow=True)
 def _():
     device(False)
