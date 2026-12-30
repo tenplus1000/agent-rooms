@@ -83,6 +83,29 @@ class CoreTest(unittest.TestCase):
         with self.assertRaises(RoomError):
             self.core.post("s-cx1", other, "偷拿", files=[up])
 
+    def test_a_host_speaking_in_someone_elses_room_relays_from_its_own_room(self):
+        # 主持在使用者主持的房講話，@ 別房主持：照它自己那間轉過去（2026-12-30）
+        other = self.other_room()
+        studio = self.core.create_room(USER, "影片製作")["room_id"]
+        self.core.move(USER, "s-claude", studio)
+        got = self.core.post("s-claude", studio, "@codex-1 這個觀察轉給你")
+        self.assertEqual(got["relayed"], [f"codex-1（{other}）"])
+        copy = [e for e in self.drain("s-cx1") if e["type"] == "post" and "這個觀察" in e["text"]][-1]
+        self.assertTrue(copy["text"].startswith(f"〔從 素材包（{self.room}）"))      # 標成從它主持的那間發的，對方回話也回到那間
+        self.assertEqual(copy["via"], self.room)
+        self.assertNotIn("notice", got)
+        back = self.core.post("s-cx1", other, "@主持 收到")                # 對方回話回到它主持的那間，它看得到
+        self.assertEqual(back["relayed"], [f"主持（{self.room}）"])
+
+    def test_a_member_who_names_someone_elsewhere_is_told_it_did_not_go(self):
+        # 不是主持的成員 @ 別間的人：不轉，但要告訴它沒送到，不能讓它以為轉過去了
+        other = self.other_room()
+        got = self.core.post("s-cx2", other, "@主持 素材包那邊幫我看一下")
+        self.assertNotIn("relayed", got)
+        self.assertIn("主持 不在這間", got["notice"])
+        self.assertNotIn("notice", self.core.post("s-cx2", other, "@codex-1 收到"))      # 房裡的人照常
+        self.assertNotIn("notice", self.core.post("s-cx2", other, "寄到 a@b.com，@全部 看一下"))   # 不是成員名字的不算
+
     def test_user_reaches_another_host_from_a_room_someone_else_hosts(self):
         # 使用者不是這間房的負責人，@ 別房負責人也要送到（2026-12-07）
         other = self.other_room()

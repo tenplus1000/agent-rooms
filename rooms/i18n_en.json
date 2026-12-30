@@ -1551,5 +1551,6 @@
 "WSL 跑不了 Windows 程式，確認不了它的視窗還開著；重開 WSL 再試": "WSL cannot run Windows programs, so there is no way to check that its window is still open; restart WSL and try again",
 "沒辦法在 Windows 那邊鎖住它的工具：寫不進 {0}": "its tools cannot be locked on the Windows side: {0} is not writable",
 "剛讀過朋友的信：只能讀這台電腦的檔，不能讀網路位置": "A friend's letter was just read: only files on this computer can be read, not network locations",
-"裝好收朋友來信要用的後備鎖": "installed the backup lock needed for letters from friends"
+"裝好收朋友來信要用的後備鎖": "installed the backup lock needed for letters from friends",
+"{0} 不在這間，這則沒有送到他那邊，只記在這間。只有主持 @ 別房的主持才會轉過去；要找他，請你所在房間的主持或使用者轉。": "{0} is not in this room, so this message did not reach them; it is only recorded here. Only a host mentioning another room's host gets relayed; to reach them, ask the host of your room or the user to pass it on."
 }

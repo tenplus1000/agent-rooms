@@ -1302,6 +1302,13 @@ class Core(wakecheck.WakeCheck):
                 found.append(target)
         return found
 
+    def _hosted_room(self, actor):
+        """這個成員主持的那間（一般房，不算專屬管道和私訊）；沒有回 None。"""
+        for rid, r in self.state["rooms"].items():
+            if r.get("owner") == actor and not r.get("desk") and not r.get("dm"):
+                return rid
+        return None
+
     def _host_targets(self, actor, room_id, text):
         """負責人 @ 了別房的負責人（名字，或直接寫房號）：{對方 session: 對方房號}。"""
         here = set(self._members(room_id))
@@ -1990,8 +1997,10 @@ class Core(wakecheck.WakeCheck):
             named_all = self._resolve_mentions(room_id, text)
             mentions = [m for m in named_all if m != actor]
             only_self = actor in named_all and not mentions      # 只 @ 自己：寫給自己的提醒（例如合併後同步失敗），不是回使用者
-            # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）
-            relays = self._host_targets(actor, room_id, text) if room["owner"] == actor or actor == USER else {}
+            # 負責人找別房負責人；使用者在任何一間房都可以（他跨房找人不必是這房的負責人）。
+            # 主持在別人的房講話也算：轉過去的那份照它自己那間發（2026-12-30，發文在影片房 @升級 沒轉到）
+            home = room_id if room["owner"] == actor else self._hosted_room(actor)
+            relays = self._host_targets(actor, room_id, text) if home or actor == USER else {}
             # 他開口了，就是在回應（之後交給判官做更細的判斷）
             self._answered(room_id, actor, tr("發言"))
             members = [m for m in self._members(room_id) if m != actor]
@@ -2007,6 +2016,15 @@ class Core(wakecheck.WakeCheck):
             self_call = actor != USER and actor in self.state["agents"] and \
                 self.name_of(actor) in MENTION.findall(text)
             self_note = None
+            if actor != USER:
+                # @ 了別間的人、卻沒送到（不是主持，或對方不是那間的主持）：告訴發話的，不要讓它以為已經轉過去
+                reached = {self.name_of(m) for m in named_all} | {self.name_of(m) for m in relays}
+                known = {a.get("name") for a in self.state["agents"].values()}
+                missed = [n for n in dict.fromkeys(MENTION.findall(text))
+                          if n in known and n not in reached and n.lower() != USER and n.lower() not in EVERYONE]
+                if missed:
+                    self_note = tr("{0} 不在這間，這則沒有送到他那邊，只記在這間。只有主持 @ 別房的主持才會轉過去；"
+                                   "要找他，請你所在房間的主持或使用者轉。", tr("、").join(missed))
             fyi = []
             # 這一輪還在跑時發的（in_turn：發言的程式查過作者那一輪沒結束）：寫到自己的名字多半是在交代別人
             # 「好了 @我」，不是要叫醒自己；這則不叫醒他。排程在那一輪結束後才發的照樣叫醒。
@@ -2105,13 +2123,14 @@ class Core(wakecheck.WakeCheck):
             for target in mentions:
                 self._open_thread(room_id, target, actor, text, "mention", ref=event["seq"])
             relayed = []
+            origin = home if home and actor != USER else room_id
             for target, other in relays.items():
                 # 負責人找別房的負責人：送到對方房（對方房裡的人都看得到），叫醒那位負責人
-                who = f"{owner_label()} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
-                note = tr("〔從 {0}（{1}）{2} 傳來〕", room['name'], room_id, who)
+                who = f"{owner_label()} {self.name_of(actor)}" if self.state["rooms"][origin]["owner"] == actor else self.name_of(actor)
+                note = tr("〔從 {0}（{1}）{2} 傳來〕", self.state["rooms"][origin]['name'], origin, who)
                 carried = {"files": self._carry_files(actor, extra["files"], other)} if extra.get("files") else {}
                 got = self._emit(other, "post", actor, text=note + text, mentions=[target], wake=[target],
-                                 held=False, via=room_id, **quoted, **carried)
+                                 held=False, via=origin, **quoted, **carried)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
                 relayed.append(tr("{0}（{1}）", self.name_of(target), other))
             if just_paused and (host or self._woken_on("paused")):
