@@ -41,6 +41,7 @@ NONCES = sigauth.NonceCache()
 SigError = sigauth.SigError
 SSE_MAX_CONNECTIONS = 16        # 本機、遠端入口分開算
 SSE_HEARTBEAT_SECONDS = 10      # 比 Handler 的連線逾時短
+SLOW_REQUEST = 2.0              # 處理超過這麼久的請求記進 data/slow.jsonl（核心卡住時看得出是誰）
 
 # 安卓 App 靠的接口版本，每個回應都帶。App 比對後才知道核心是不是太舊（app/…/CoreInfo.java 的 API 是它要的最低版本）。
 # App 要用到新的入口、或既有入口改了用法時加一，並在 docs/mobile-app.md「版本相容」補一列。
@@ -369,7 +370,14 @@ def make_handler(core, remote=False):
                 actor = args.get("as", "")
                 if remote and url.path.startswith("/api/"):
                     actor = self._remote_actor(url.path, args)
-                result = self._route(method, url.path, args, actor)
+                started = time.monotonic()
+                try:
+                    result = self._route(method, url.path, args, actor)
+                finally:
+                    took = time.monotonic() - started
+                    if took >= SLOW_REQUEST and url.path != "/api/listen" and "wait" not in args:   # 長輪詢本來就會等
+                        core.slow_note({"what": "request", "method": method, "path": url.path, "actor": str(actor)[:60],
+                                        "sec": round(took, 2)})
                 if isinstance(result, tuple):
                     self._send(200, result[0], result[1])
                 else:

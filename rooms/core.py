@@ -213,13 +213,28 @@ class Core(wakecheck.WakeCheck):
             return json.loads(path.read_text(encoding="utf-8"))
         return {"rooms": {}, "agents": {}, "tasks": {}, "threads": {}, "seq": {"room": 0, "task": 0, "thread": 0}}
 
+    SLOW_SAVE = 1.0          # 存狀態檔超過這麼久記一筆（拿著鎖存，慢了大家都在等）
+
     def _save(self):
+        started = time.monotonic()
         path = self.data / "state.json"
         tmp = path.with_suffix(".tmp")
         # 不縮排：拿著鎖存整份（好幾 MB），縮排會讓 json 改走慢的那條路，時間多一倍，機器忙時大家都在等這把鎖
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+        text = json.dumps(self.state, ensure_ascii=False)
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
         self._save_gates()
+        took = time.monotonic() - started
+        if took >= self.SLOW_SAVE:
+            self.slow_note({"what": "save", "sec": round(took, 2), "mb": round(len(text) / 1e6, 1)})
+
+    def slow_note(self, row):
+        """核心慢下來的紀錄（data/slow.jsonl）：哪個請求、存檔花了多久。只追加，寫不進去就算了，不影響本來的事。"""
+        try:
+            with open(self.data / "slow.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": _now(), **row}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def _save_gates(self):
         """gates.json：給 Claude Code 掛的判官 hook 唯讀查「這個對話在哪間房、那間房是什麼模式」。
