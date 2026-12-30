@@ -742,7 +742,6 @@
 "查 Claude Code 的變動失敗": "could not check for changes in Claude Code",
 "交 Codex 私訊的回答失敗": "could not deliver Codex's answer to the private message",
 "#!/bin/bash -l\n# 房間轉送程式產生：接回關掉的 Claude 對話\ncd {0} || cd ~\n": "#!/bin/bash -l\n# written by the rooms dispatcher: resume a closed Claude conversation\ncd {0} || cd ~\n",
-"視窗開著，但它在背景等房間的 hook 已經結束了（等太久被 Claude Code 收掉）；在那個視窗打一句話就會接上，訊息留著": "its window is open, but the hook that waits for the rooms in the background has ended (Claude Code stopped it after a long wait); type anything in that window to reconnect, the messages are kept",
 "叫醒自己試了 {0} 次都沒接起來，不再送": "it tried to wake itself {0} times without success; not sending again",
 "開過視窗接回對話，但它沒有接起來（視窗被關掉、或停在確認畫面）；訊息留著，有新的事再開": "a window was opened to resume the conversation, but it did not come up (closed, or stopped at a confirmation prompt); the messages are kept and it is opened again when something new comes",
 "這一輪被模型的安全過濾擋下（{0}…），{1}": "this turn was blocked by the model's safety filter ({0}…); {1}",
@@ -1552,5 +1551,6 @@
 "沒辦法在 Windows 那邊鎖住它的工具：寫不進 {0}": "its tools cannot be locked on the Windows side: {0} is not writable",
 "剛讀過朋友的信：只能讀這台電腦的檔，不能讀網路位置": "A friend's letter was just read: only files on this computer can be read, not network locations",
 "裝好收朋友來信要用的後備鎖": "installed the backup lock needed for letters from friends",
-"{0} 不在這間，這則沒有送到他那邊，只記在這間。只有主持 @ 別房的主持才會轉過去；要找他，請你所在房間的主持或使用者轉。": "{0} is not in this room, so this message did not reach them; it is only recorded here. Only a host mentioning another room's host gets relayed; to reach them, ask the host of your room or the user to pass it on."
+"{0} 不在這間，這則沒有送到他那邊，只記在這間。只有主持 @ 別房的主持才會轉過去；要找他，請你所在房間的主持或使用者轉。": "{0} is not in this room, so this message did not reach them; it is only recorded here. Only a host mentioning another room's host gets relayed; to reach them, ask the host of your room or the user to pass it on.",
+"視窗開著，但沒有在等房間的訊息（上一輪被按停，或 hook 等太久被 Claude Code 收掉）；在那個視窗打一句話就會接上，訊息留著": "The window is open but not waiting for room messages (its last turn was stopped, or Claude Code ended the hook after waiting too long). Type anything in that window to reconnect; the messages are kept."
 }

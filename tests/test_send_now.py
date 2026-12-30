@@ -389,6 +389,29 @@ class WindowTest(Base):
             time.sleep(0.25)
         self.assertEqual(self.typed, [])
 
+    def test_room_messages_wake_a_window_whose_turn_died_on_an_api_error(self):
+        """一輪被網路打斷（API 出錯結束）不是他按停的：Stop hook 沒跑、沒人在等，房間照常從外殼叫醒它（2026-12-30）。"""
+        self.status = "idle"
+        self.core.post("s-cx", self.room, "@主持 看一下")
+        with mock.patch.object(dispatch, "ended_on_api_error", return_value=True):
+            self.assertFalse(self.go())                      # 先等一下：一輪剛做完時 hook 正要起來
+            time.sleep(0.25)
+            self.assertTrue(self.go())
+        self.assertEqual(len(self.typed), 1)
+
+    def test_ended_on_api_error_reads_the_last_turn(self):
+        def rows(*items):
+            path = Path(self.tmp) / "t.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in items) + "\n")
+            return [str(path), self.tmp]
+        user = {"type": "user", "message": {"content": "繼續"}}
+        tool = {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
+        error = {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [{"type": "text", "text": "API Error"}]}}
+        fine = {"type": "assistant", "message": {"content": [{"type": "text", "text": "好"}]}}
+        for items, want in (((user, tool, error), True), ((user, fine), False), ((error, user), False), ((), False)):
+            with mock.patch.object(dispatch, "claude_transcript_path", return_value=rows(*items) if items else None):
+                self.assertEqual(dispatch.ended_on_api_error("s-claude"), want, items)
+
     def test_types_only_once_when_the_hook_does_not_collect(self):
         self.collects = False
         self.core.post(USER, self.dm(), "在嗎")

@@ -569,12 +569,14 @@ class Worker(threading.Thread):
         兩種情況才打，其他照舊由視窗自己的 hook 收：
           - 使用者按了「立刻送」
           - 有他的私訊在等，視窗閒著、又沒有 hook 在等：他按 Esc 打斷時 Stop hook 不會觸發，沒有人來收
-        房間訊息不走第二種：他剛把它停下來，不能因為別的成員說話又讓它跑起來。"""
+          - 房間訊息在等，視窗閒著、沒有 hook 在等，而且上一輪是 API 出錯結束的（連不上、伺服器錯誤）：
+            那不是使用者把它停下來，是一輪被網路打斷、Stop hook 沒跑，房間該照常叫醒它（2026-12-30）
+        房間訊息平常不打：使用者按 Esc 把它停下來時，不能因為別的成員說話又讓它跑起來。"""
         self.now = bool(got.get("now"))
         room_id, events = batch_of(got)
         idle = window_status(self.session) not in (None, "busy")
         if not self.now:
-            if not is_dm(events) or not idle or hook_waiting(self.session):
+            if not (is_dm(events) or ended_on_api_error(self.session)) or not idle or hook_waiting(self.session):
                 self.idle_since = None
                 return False
             self.idle_since = self.idle_since or time.time()
@@ -2563,7 +2565,7 @@ class ClaudeWorker(HeadlessClaudeWorker):
                     events = calls_for(self.session, got["events"])
                     if events and not hook_waiting(self.session) and claude_idle(self.session) \
                             and time.time() - datetime.datetime.fromisoformat(events[0]["at"]).timestamp() > HOOK_GRACE:
-                        self.fail("hook_gone", tr("視窗開著，但它在背景等房間的 hook 已經結束了（等太久被 Claude Code 收掉）；"
+                        self.fail("hook_gone", tr("視窗開著，但沒有在等房間的訊息（上一輪被按停，或 hook 等太久被 Claude Code 收掉）；"
                                   "在那個視窗打一句話就會接上，訊息留著"), events)
                         self.hold(60)
                         continue
@@ -2722,6 +2724,20 @@ def model_window(model):
 def fmt_tokens(n):
     from rooms.core import _tokens_wan
     return _tokens_wan(n)
+
+
+def ended_on_api_error(session):
+    """這個 Claude 視窗的上一輪是 API 出錯結束的嗎（Claude Code 在紀錄裡把那則回應標成 isApiErrorMessage）。
+    之後使用者又打了字就不算：那一輪已經被他接上了。讀不到紀錄回 False。"""
+    found = claude_transcript_path(session)
+    for row in reversed(_tail_rows(found[0]) if found else []):
+        if row.get("type") == "assistant":
+            return bool(row.get("isApiErrorMessage"))
+        if row.get("type") == "user" and not row.get("isMeta"):
+            content = (row.get("message") or {}).get("content")
+            if isinstance(content, str) or any(isinstance(b, dict) and b.get("type") == "text" for b in content or []):
+                return False
+    return False
 
 
 def _tail_rows(path, size=400_000):
