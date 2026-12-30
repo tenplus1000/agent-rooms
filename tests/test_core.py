@@ -158,13 +158,13 @@ class CoreTest(unittest.TestCase):
             self.core.read_file(USER, f"{self.room}/../../state.json")
 
     def batch(self):
-        """判官說這個成員是一筆一筆的工作（兩題都低）：照舊提醒。"""
+        """判官說這個成員做得好不好有客觀檢查（不靠使用者的品味）：照舊提醒。"""
         return mock.patch.multiple("rooms.core.judge", enabled=mock.Mock(return_value=True),
-                                   keep_member=mock.Mock(return_value=({"same": 0.2, "line": 0.3}, None)))
+                                   keep_member=mock.Mock(return_value=({"taste": 0.2}, None)))
 
     def test_context_alert_skips_continuous_work_and_judge_errors(self):
         self.other_room()
-        for probs, error in (({"same": 0.9, "line": 0.2}, None), ({"same": 0.1, "line": 0.6}, None), (None, "Timeout")):
+        for probs, error in (({"taste": 0.9}, None), (None, "Timeout")):
             self.core.state["agents"]["s-cx2"].pop("ctx_alerted", None)
             with mock.patch.multiple("rooms.core.judge", enabled=mock.Mock(return_value=True),
                                      keep_member=mock.Mock(return_value=(probs, error))):
@@ -177,8 +177,10 @@ class CoreTest(unittest.TestCase):
 
     def test_judge_sees_the_members_recent_exchanges(self):
         room = self.other_room()
+        self.core.post(USER, room, "@codex-2 這版節奏太慢")
         state = self.core._keep_member_state("s-cx2")
         self.assertIn("最近的往來", state)
+        self.assertIn("［使用者對它說］", state)      # 判官要看得出是使用者自己在跟它來回，還是別的成員派工
 
     def test_context_alert_wakes_the_owner_once(self):
         other = self.other_room()                                        # codex-1 是負責人，codex-2 是成員

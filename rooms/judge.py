@@ -259,15 +259,16 @@ def shelve_hint(log_path, state):
 # SAME 會把要記得過程的單項任務也當成連續；LINE 會把一版一版改同一支片當成一次性任務。
 # 題目不放任何例子（放了例子就等於把答案寫進題目）；判官看的是成員最近的往來，不是工作說明。
 # 驗法：27 個房裡的真實成員（13 個長期／一版版改、14 個標資料／查東西／單項任務），兩題各 3 發。
-REPLACE_SAME = ("這個成員手上的工作，是持續修改同一個成品、需要記得前面討論和改過什麼的一件事嗎？"
-                "（相對的是：由一筆一筆彼此獨立的項目組成，換一個新成員從下一筆接著做，也不會失去什麼。）")
-REPLACE_LINE = "這個成員是長期負責某一條工作線、工作會一直延續下去的角色，而不是被派去完成某一項任務、某一批資料或某一次查詢，做完交件就結束的嗎？"
+# 上下文快滿時要不要提醒換人：成員做得好不好靠使用者的品味判斷，就得記得他一路講過的偏好，換人會失去；
+# 做得好不好有客觀檢查（測試、數字、來源），要接著做的都在檔案裡，換新成員讀檔就接得上。
+# 2026-12-30 用 27 個真實成員驗過；舊的兩題把寫程式、查資料的成員也判成要留。
+REPLACE_TASTE = ("這個成員的工作做得好不好，主要靠使用者的品味和感覺來判斷，所以它得記得使用者一路講過的偏好和不喜歡的地方嗎？"
+                 "（相對的是：做得好不好有客觀的檢查，像測試通過、數字對得上、查證有來源。）")
 
 
 def keep_member(log_path, state):
-    """回 ({"same": 機率, "line": 機率}, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
-    questions = {"same": {"type": "noul", "instructions": REPLACE_SAME},
-                 "line": {"type": "noul", "instructions": REPLACE_LINE}}
+    """回 ({"taste": 機率}, None)；叫不到回 (None, 錯誤)。每一發都記進 judge.jsonl。"""
+    questions = {"taste": {"type": "noul", "instructions": REPLACE_TASTE}}
     model = os.environ.get("ROOMS_JUDGE_MODEL", "").strip() or MODEL
     row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "kind": "keep_member",
            "requested_model": model, "state": state, "questions": questions}

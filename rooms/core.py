@@ -3766,7 +3766,8 @@ class Core(wakecheck.WakeCheck):
                     said.append(e)
                 elif session in (e.get("mentions") or []):
                     to.append(e)
-        recent = sorted([(e.get("at", ""), tr("別人對它說"), e) for e in to] + [(e.get("at", ""), tr("它說"), e) for e in said],
+        speaker = lambda e: tr("使用者對它說") if e.get("from") == USER else tr("{0} 對它說", e.get("from_name") or self.name_of(e.get("from")))
+        recent = sorted([(e.get("at", ""), speaker(e), e) for e in to] + [(e.get("at", ""), tr("它說"), e) for e in said],
                         key=lambda x: x[0])[-self.KEEP_MEMBER_MESSAGES:]
         lines = [tr("房間裡的 AI 成員「{0}」。它的工作說明：{1}", agent["name"], agent.get("role") or tr("（沒寫）")),
                  tr("它一共收到 {0} 則派給它的訊息、發了 {1} 則。最近的往來（舊到新）：", len(to), len(said))]
@@ -3782,7 +3783,7 @@ class Core(wakecheck.WakeCheck):
             if not agent.get("room_id") or agent.get("ctx_alerted") or agent.get("off"):
                 return None
             state = self._keep_member_state(session)
-        # 先問判官這個成員是不是在做連續的工作：兩題都說「一筆一筆」才提醒換人，判官叫不到就不提醒（見 judge.keep_member）
+        # 先問判官：做得好不好是不是靠使用者的品味（得記得他的偏好）。判「是」就不提醒、讓它自己壓縮；判官叫不到也不提醒（見 judge.keep_member）
         probs, error = judge.keep_member(str(self.data / "judge.jsonl"), state) if judge.enabled() else (None, "judge off")
         with self.cond:
             agent = self._agent(session)
