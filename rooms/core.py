@@ -1603,6 +1603,27 @@ class Core(wakecheck.WakeCheck):
         path.parent.mkdir(parents=True, exist_ok=True)
         return rel, path
 
+    def _carry_files(self, actor, files, room_id):
+        """附件跟著訊息到另一間房：在那間房的資料夾放一份（同一顆硬碟用硬連結，不多佔空間），
+        那間房的人照自己房的權限讀得到。已經在這間房的照舊。"""
+        out = []
+        for f in files:
+            rel = str(f.get("rel", ""))
+            if rel.startswith(room_id + "/"):
+                out.append({k: f.get(k) for k in ("rel", "name", "size", "type")})
+                continue
+            src = self._file_path(rel)
+            safe = rel.rsplit("/", 1)[-1].split("-", 3)[-1]
+            new_rel, path = self._new_file(room_id, safe)
+            try:
+                os.link(src, path)
+            except OSError:                    # 不同磁碟、或系統不給硬連結
+                import shutil
+                shutil.copy2(src, path)
+            meta = self._file_saved(actor, new_rel, f.get("name") or safe, safe, path.stat().st_size)
+            out.append({**meta, "type": f.get("type") or meta["type"]})
+        return out
+
     def _file_saved(self, actor, rel, name, safe, size):
         import mimetypes
         meta = {"rel": rel, "name": name or safe, "size": size, "type": mimetypes.guess_type(safe)[0] or "application/octet-stream"}
@@ -1945,9 +1966,12 @@ class Core(wakecheck.WakeCheck):
         stand_in：轉送程式替沒回話的成員代貼的（見 dispatch.relay_if_silent）。記在事件上：這則是回答，收到的人不欠它回話。"""
         files = [f for f in (files or []) if isinstance(f, dict)]
         for f in files:
-            if not str(f.get("rel", "")).startswith(room_id + "/"):
-                raise RoomError(tr("附件要是傳到這間房的"))
-            self._file_path(f["rel"])
+            rel = str(f.get("rel", ""))
+            if not rel.startswith(room_id + "/"):
+                with self.cond:
+                    self._require_see(actor, rel.split("/", 1)[0])     # 別房的檔（同一則發到好幾間房）：看得到那間才能帶過來
+            self._file_path(rel)
+        files = self._carry_files(actor, files, room_id)
         if not text.strip() and not files:
             raise RoomError(tr("訊息不能是空的"))
         quotes = self.mark_quotes(self._keep_quotes(actor, room_id, quotes))
@@ -2085,8 +2109,9 @@ class Core(wakecheck.WakeCheck):
                 # 負責人找別房的負責人：送到對方房（對方房裡的人都看得到），叫醒那位負責人
                 who = f"{owner_label()} {self.name_of(actor)}" if room["owner"] == actor else self.name_of(actor)
                 note = tr("〔從 {0}（{1}）{2} 傳來〕", room['name'], room_id, who)
+                carried = {"files": self._carry_files(actor, extra["files"], other)} if extra.get("files") else {}
                 got = self._emit(other, "post", actor, text=note + text, mentions=[target], wake=[target],
-                                 held=False, via=room_id, **quoted)
+                                 held=False, via=room_id, **quoted, **carried)
                 self._open_thread(other, target, actor, text, "mention", ref=got["seq"])
                 relayed.append(tr("{0}（{1}）", self.name_of(target), other))
             if just_paused and (host or self._woken_on("paused")):

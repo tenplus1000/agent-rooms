@@ -522,7 +522,6 @@
 "只有使用者、維修、房間負責人或本人能改": "Only the user, the maintainer, the room's lead or the member itself can change this",
 "檔案內容不是 base64": "The file content is not base64",
 "遠端成員能放的檔案類型：": "File types remote members can add: ",
-"附件要是傳到這間房的": "Attachments must be files uploaded to this room",
 "{0} 分鐘內已經叫醒自己 {1} 次、中間沒有別人的訊息，這次不叫醒你。": "You have woken yourself {1} times within {0} minutes with no message from anyone else in between; this one does not wake you.",
 "{0} 的對話": "Chat with {0}",
 "{0}（經由 {1}）": "{0} (via {1})",

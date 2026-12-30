@@ -4480,6 +4480,20 @@ def _():
     check_app_pages()
 
 
+@section("附件跟著發到別房", 2)
+def _():
+    """@ 別房的人時，訊息在別房也記一份：附件要跟著過去，而且是那間房自己的檔（2026-12-30：圖只留在原房）。"""
+    device(False)
+    js(f"S.attach = []; addFiles([new File(['png bytes'], '截圖.png', {{type: 'image/png'}})])")
+    js(f"deliver('{r1}', '@雲端甲 看這張', S.attach).then(x => window.__sent = x)")
+    until("!!window.__sent")
+    rows = call("GET", f"/api/rooms/{r2}/history", before=10**9, limit=3)
+    copy = [e for e in rows if e.get("text", "").startswith("〔從") and "看這張" in e.get("text", "")]
+    files = copy[-1].get("files", []) if copy else []
+    check("附件跟著發到別房：別房那份帶著附件", len(files) == 1 and files[0]["name"] == "截圖.png")
+    check("附件跟著發到別房：附件放在別房自己的資料夾", bool(files) and files[0]["rel"].startswith(r2 + "/"))
+
+
 @section("內容移動時點得到", 6)
 def _():
     """成員回答中，狀態列和即時發言一直變，對話會在按下到放開之間被推動。手沒動就算點到按下去的那個連結；拖曳選字不算。"""

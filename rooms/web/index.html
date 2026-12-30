@@ -7127,8 +7127,9 @@ async function deliver(here, text, draft = [], attachments = draft.slice()) {
   }
   const attach = attachments.length, reply = draft.reply;
   const sent = [];
+  let files;
   if (!foreign.size || local.length || attach || reply) {
-    const files = attach ? await uploadAll(here, attachments) : undefined;
+    files = attach ? await uploadAll(here, attachments) : undefined;
     await api("POST", `/api/rooms/${here}/post`, { text, files, reply_to: reply?.seq }); sent.push(hereName);
     if (reply && draft.reply === reply) { delete draft.reply; drawReply(draft); }
     if (attach) {
@@ -7140,7 +7141,7 @@ async function deliver(here, text, draft = [], attachments = draft.slice()) {
     }
   }
   for (const rid of foreign) {
-    await api("POST", `/api/rooms/${rid}/post`, { text: `〔從 ${hereName} 發〕${text}` });
+    await api("POST", `/api/rooms/${rid}/post`, { text: `〔從 ${hereName} 發〕${text}`, files });     // 附件也跟著過去（核心在那間房放一份）
     sent.push((S.ov.rooms.find(r => r.room_id === rid) || {}).name || rid);
   }
   return sent;

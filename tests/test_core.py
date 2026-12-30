@@ -59,6 +59,30 @@ class CoreTest(unittest.TestCase):
         self.core.post("s-cx1", other, f"@{self.room} 格式在白板")                 # 直接寫房號也行
         self.assertTrue(any("〔從 標資料" in e.get("text", "") for e in self.drain("s-claude")))
 
+    def test_attachments_follow_the_message_to_the_other_room(self):
+        # 帶圖的訊息 @ 別房的人：轉過去的那份也要有圖，而且是那間房自己的檔，那間房的人讀得到（2026-12-30）
+        other = self.other_room()
+        import base64
+        up = self.core.save_file(USER, self.room, "截圖.jpeg", base64.b64encode(b"jpeg bytes").decode())
+        self.core.post(USER, self.room, "@codex-1 你怎麼看", files=[up])
+        copy = [e for e in self.drain("s-cx1") if e["type"] == "post" and e["text"].startswith("〔從")][-1]
+        self.assertEqual(len(copy.get("files", [])), 1)
+        f = copy["files"][0]
+        self.assertTrue(f["rel"].startswith(other + "/"))
+        self.assertEqual(f["name"], "截圖.jpeg")
+        self.assertEqual(self.core.read_file("s-cx1", f["rel"])[0], b"jpeg bytes")
+
+    def test_page_sends_the_same_attachment_to_another_room(self):
+        # 頁面上 @ 別房的人：附件先傳到這間，再帶著同一份發到那間；看不到來源房的人不能這樣拿別房的檔
+        other = self.other_room()
+        import base64
+        up = self.core.save_file(USER, self.room, "圖.png", base64.b64encode(b"png").decode())
+        got = self.core.post(USER, other, "〔從 標資料 發〕看圖", files=[up])
+        self.assertTrue(got["files"][0]["rel"].startswith(other + "/"))
+        self.assertEqual(self.core.read_file("s-cx1", got["files"][0]["rel"])[0], b"png")
+        with self.assertRaises(RoomError):
+            self.core.post("s-cx1", other, "偷拿", files=[up])
+
     def test_user_reaches_another_host_from_a_room_someone_else_hosts(self):
         # 使用者不是這間房的負責人，@ 別房負責人也要送到（2026-12-07）
         other = self.other_room()
