@@ -197,9 +197,24 @@ def _found(root, thread_id):
 
 def _sock(home):
     path = _sock_path(home)
-    if not os.path.exists(path):
+    if not _listening(path):
         _start_daemon(home)
     return path
+
+
+def _listening(path):
+    """socket 有人在聽才算服務開著。只看檔案在不在不夠：WSL 重開後 /tmp 裡上一次的 socket 檔還留著，
+    服務已經死了，連過去是 Connection refused，又因為檔案在而不會去開新的（2027-01-01 剪片二一直送不到）。"""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 def _sock_path(home):
@@ -210,7 +225,7 @@ def _running_sock(home):
     """這個帳號的背景服務開著就回 socket，沒開回 None。只是問問題時用：沒開的服務不可能掛著任何對話，
     不必為了問一句把它叫起來（2026-12-09：沒在用的帳號被這樣叫起來，白佔記憶體）。"""
     path = _sock_path(home)
-    return path if os.path.exists(path) else None
+    return path if _listening(path) else None
 
 
 _daemon_tried = {}

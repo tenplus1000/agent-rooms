@@ -66,6 +66,27 @@ class DaemonStartTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["env"]["CODEX_HOME"], home)
         self.assertEqual(run.call_args.args[0][1:], ["app-server", "daemon", "start"])
 
+    def test_stale_socket_left_after_a_restart_starts_the_daemon(self):
+        # WSL 重開後舊的 socket 檔還在、沒人在聽：要當成沒開，替它開服務；問話用的 _running_sock 也回 None
+        import os, socket, tempfile
+        from unittest import mock
+        from rooms import dispatch
+        home = tempfile.mkdtemp()
+        path = dispatch._sock_path(home)
+        os.makedirs(os.path.dirname(path))
+        dead = socket.socket(socket.AF_UNIX); dead.bind(path); dead.close()     # 檔案在、沒人聽
+        self.assertTrue(os.path.exists(path))
+        self.assertIsNone(dispatch._running_sock(home))
+        with mock.patch.dict(dispatch._daemon_tried, clear=True), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout="{}", stderr="")) as run:
+            dispatch._sock(home)
+        self.assertEqual(run.call_count, 1)
+        live = socket.socket(socket.AF_UNIX); os.unlink(path); live.bind(path); live.listen(1)
+        try:
+            self.assertEqual(dispatch._running_sock(home), path)
+        finally:
+            live.close()
+
 if __name__ == "__main__":
     unittest.main()
 

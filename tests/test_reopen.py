@@ -240,7 +240,10 @@ class ReopenTest(unittest.TestCase):
         # 只是找對話掛在哪個帳號時，沒開的背景服務不叫起來；真的要送時才開指定的那個
         import tempfile
         a, b = tempfile.mkdtemp(), tempfile.mkdtemp()
-        os.makedirs(os.path.join(a, "app-server-control")); open(os.path.join(a, "app-server-control", "app-server-control.sock"), "w").close()
+        import socket
+        os.makedirs(os.path.join(a, "app-server-control"))
+        live = socket.socket(socket.AF_UNIX); live.bind(os.path.join(a, "app-server-control", "app-server-control.sock")); live.listen(1)
+        self.addCleanup(live.close)                                 # a 的背景服務開著（有人在聽），b 沒開
         asked = []
         with mock.patch.object(dispatch, "ACCOUNTS", [a, b]), mock.patch.object(dispatch, "_found", return_value=False), \
                 mock.patch.object(dispatch, "codex_member", return_value={}), \
