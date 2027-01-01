@@ -1655,7 +1655,7 @@ def check_quotes(mobile):
 
 
 def check_sent_from(mobile):
-    """在頁面上送的訊息標出手機或電腦；房間、私訊、寫 @ 轉到別房的都要有；舊訊息沒有來源就不標。"""
+    """在頁面上送的訊息標出手機或電腦；房間、私訊、寫 @ 別房主持的都要有；舊訊息沒有來源就不標。"""
     device, want = ("手機", "phone") if mobile else ("電腦", "desktop")
     r3 = call("POST", "/api/rooms", name=f"來源{device}")["room_id"]
     old = call("POST", f"/api/rooms/{r3}/post", text=f"{device}：沒有來源的舊訊息")
@@ -1664,7 +1664,7 @@ def check_sent_from(mobile):
     text = f"{device}送的 @主持甲"
     js(f"deliver('{r3}', '{text}')"); js(f"deliver('{dm}', '{text}')")
     js(f"openWin('{r3}')")
-    for box, label in ((r1, "轉到別房"), (dm, "私訊")):
+    for box, label in ((r3, "@ 別房主持（留在這間）"), (dm, "私訊")):
         got = [e for e in call("GET", f"/api/rooms/{box}/history") if e.get("text", "").endswith(text)]
         check(f"{device}：{label}的訊息記下從{device}送出", [e.get("sent_from") for e in got] == [want])
     js(f"deliver('{r3}', '{device}送到這間')")

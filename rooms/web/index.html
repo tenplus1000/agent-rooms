@@ -7116,14 +7116,16 @@ async function deliver(here, text, draft = [], attachments = draft.slice()) {
   if (!roomOf(here)) S.ov = await api("GET", "/api/overview");
   const hereName = (roomOf(here) || {}).name || here;
   const priv = !!roomOf(here)?.dm;                 // 私訊裡寫 @ 誰都只送給這個成員，不轉去別房
-  // @ 不限房：@ 到別房的人，訊息記在對方的房
+  // @ 不限房。@ 別房的主持：訊息留在這間，核心請他來這間看、在這間回（2027-01-02 起）；
+  // @ 別房的一般成員：核心叫不到，照舊記一份到對方的房
   const names = priv ? [] : [...text.matchAll(/[@＠]([\w\-.㐀-鿿]+)/g)].map(x => x[1]);   // 全形＠也算（中文輸入法常打出這個）
   const foreign = new Set(), local = [];
   // 叫的人不在總覽裡：可能是別房下線的，要拿名單才知道該送去哪間。讀不到就不送，免得送錯房
   const people = names.every(n => agents().some(x => x.name === n)) ? agents() : [...agents(), ...await loadAway()];
   for (const n of names) {
     const a = people.find(x => x.name === n);
-    if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session]) foreign.add(a.room_id); else local.push(n);
+    const hosts = (S.ov.rooms || []).some(r => r.owner === a?.session && !r.dm && !r.desk);
+    if (a && a.room_id && a.room_id !== here && !(S.ov.globals || {})[a.session] && !hosts) foreign.add(a.room_id); else local.push(n);
   }
   const attach = attachments.length, reply = draft.reply;
   const sent = [];

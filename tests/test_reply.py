@@ -58,10 +58,9 @@ class ReplyTest(unittest.TestCase):
         with mock.patch("rooms.core.judge.enabled", return_value=False):
             event = self.core.post(USER, self.room, "@乙 看一下", reply_to=source["seq"])
         self.assertIn("reply_preview", event)
-        copy = self.core.history(USER, other)[-1]
-        self.assertEqual(copy["type"], "post")
-        self.assertNotIn("reply_to", copy)
-        self.assertNotIn("reply_preview", copy)
+        # 2027-01-02 起使用者 @ 別房主持不轉一份過去，原文只在這間；別間當然也沒有引用的那則
+        self.assertFalse(any(e["type"] == "post" for e in self.core.history(USER, other)))
+        self.assertFalse(any("只在這裡" in (e.get("text") or "") for e in self.core.history(USER, other)))
 
     def test_history_gap_does_not_shift_the_reference(self):
         first = self.core.post("a", self.room, "損壞的那一行")

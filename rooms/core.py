@@ -514,7 +514,20 @@ class Core(wakecheck.WakeCheck):
             return True
         agent = self.state["agents"].get(actor)
         return bool(agent) and (agent.get("room_id") == room_id or
-                                (self.state["rooms"].get(room_id) or {}).get("owner") == actor)
+                                (self.state["rooms"].get(room_id) or {}).get("owner") == actor or
+                                self._guest(actor, room_id))
+
+    GUEST_DAYS = 3
+
+    def _guest(self, session, room_id):
+        """使用者在這間 @ 了別房的主持，請他來這間看：之後幾天他看得到、也能在這間回話（2027-01-02）。"""
+        at = ((self.state["rooms"].get(room_id) or {}).get("guests") or {}).get(session)
+        if not at:
+            return False
+        try:
+            return time.time() - datetime.datetime.fromisoformat(at).timestamp() < self.GUEST_DAYS * 86400
+        except ValueError:
+            return False
 
     def _require_see(self, actor, room_id):
         self._room(room_id)
@@ -2023,6 +2036,18 @@ class Core(wakecheck.WakeCheck):
             host = room["owner"] if room["owner"] in self.state["agents"] and room["owner"] != USER else None
             everyone = any(n.lower() in EVERYONE for n in MENTION.findall(text))
             wake = [m for m in members if everyone or m in mentions]
+            summoned = relays if actor == USER else {}
+            if summoned:
+                # 使用者在這間 @ 別房的主持：訊息留在這間，請他來這間看、在這間回（不轉一份到他的房）。
+                # 原本是轉到對方房，使用者要的是叫他來看這間（2027-01-02，R16 @highflowlab 的話只出現在 R28）
+                guests = room.setdefault("guests", {})
+                for target in summoned:
+                    guests[target] = _now()
+                    if target not in mentions:
+                        mentions.append(target)
+                    if target not in wake:
+                        wake.append(target)
+                relays = {}
             if host and host in mentions and host not in wake:
                 wake.append(host)                 # 點名負責人：他暫時在別間也叫得到，同一則還點了別人也一樣
             for m in members:
@@ -3530,7 +3555,8 @@ class Core(wakecheck.WakeCheck):
             elsewhere = [rid for rid in self.events if rid != room_id]
         else:
             # 負責人暫時去了別間：他負責的那間裡叫他的事件照樣送到他手上（不貼進他人在的那間）
-            elsewhere = [rid for rid, r in self.state["rooms"].items() if rid != room_id and r.get("owner") == session]
+            elsewhere = [rid for rid, r in self.state["rooms"].items() if rid != room_id and
+                         (r.get("owner") == session or self._guest(session, rid))]
         if elsewhere:
             for other in elsewhere:
                 events = self.events.get(other, [])

@@ -70,7 +70,9 @@ class PageTest(Base):
         other = self.core.create_room(USER, "別間", self.b)["room_id"]
         with mock.patch.dict(os.environ, ROOMS_JUDGE="off"):  # 直接跑 unittest 也不啟動背景判官
             self.web(f"/api/rooms/{self.room}/post", sent_from="phone", text="@乙 來一下")
-        self.assertEqual(self.last(other)["sent_from"], "phone")
+        event = self.last(self.room)                     # 2027-01-02 起留在這間、請別房主持來看
+        self.assertEqual(event["sent_from"], "phone")
+        self.assertIn(self.b, event["wake"])
 
     def test_board_and_notebook(self):
         card = self.core.plan_add(USER, "做按鈕", [self.room])

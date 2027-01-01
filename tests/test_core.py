@@ -64,13 +64,16 @@ class CoreTest(unittest.TestCase):
         other = self.other_room()
         import base64
         up = self.core.save_file(USER, self.room, "截圖.jpeg", base64.b64encode(b"jpeg bytes").decode())
-        self.core.post(USER, self.room, "@codex-1 你怎麼看", files=[up])
+        self.core.post("s-claude", self.room, "@codex-1 你怎麼看", files=[up])     # 主持轉過去的那份
         copy = [e for e in self.drain("s-cx1") if e["type"] == "post" and e["text"].startswith("〔從")][-1]
         self.assertEqual(len(copy.get("files", [])), 1)
         f = copy["files"][0]
         self.assertTrue(f["rel"].startswith(other + "/"))
         self.assertEqual(f["name"], "截圖.jpeg")
         self.assertEqual(self.core.read_file("s-cx1", f["rel"])[0], b"jpeg bytes")
+        # 使用者自己 @ 的：圖留在這間，被請來的主持讀得到這間的檔
+        self.core.post(USER, self.room, "@codex-1 這張呢", files=[up])
+        self.assertEqual(self.core.read_file("s-cx1", up["rel"])[0], b"jpeg bytes")
 
     def test_page_sends_the_same_attachment_to_another_room(self):
         # 頁面上 @ 別房的人：附件先傳到這間，再帶著同一份發到那間；看不到來源房的人不能這樣拿別房的檔
@@ -107,12 +110,28 @@ class CoreTest(unittest.TestCase):
         self.assertNotIn("notice", self.core.post("s-cx2", other, "寄到 a@b.com，@全部 看一下"))   # 不是成員名字的不算
 
     def test_user_reaches_another_host_from_a_room_someone_else_hosts(self):
-        # 使用者不是這間房的負責人，@ 別房負責人也要送到（2026-12-07）
+        # 使用者不是這間房的負責人，@ 別房負責人也要送到（2026-12-07）。
+        # 2027-01-02 起：訊息留在使用者發的這間，請那位主持來這間看、在這間回，不轉一份到他的房
         other = self.other_room()
+        before = len(self.core.events.get(other, []))
         got = self.core.post(USER, self.room, "@codex-1 這邊需要你的格式")
-        self.assertEqual(got["relayed"], [f"codex-1（{other}）"])
+        self.assertNotIn("relayed", got)
+        self.assertIn("s-cx1", got["wake"])
+        self.assertEqual(len(self.core.events.get(other, [])), before)          # 他的房沒有多一份
         rows = [e for e in self.drain("s-cx1") if e["type"] == "post"]
-        self.assertTrue(any(e["text"].startswith("〔從 素材包") and f"主持 {USER_NAME}" not in e["text"] and "s-cx1" in e["wake"] for e in rows))
+        self.assertTrue(any(e["room_id"] == self.room and e["text"] == "@codex-1 這邊需要你的格式" for e in rows))
+        back = self.core.post("s-cx1", self.room, "格式在這")             # 他在使用者叫他的那間回得了
+        self.assertEqual(back["room_id"], self.room)
+        self.assertFalse(self.core.threads(USER, self.room) and
+                         any(t["whose"] == "s-cx1" for t in self.core.threads(USER, self.room)))
+
+    def test_a_summoned_host_can_see_the_room_only_for_a_while(self):
+        other = self.other_room()
+        self.assertFalse(self.core._can_see("s-cx1", self.room))
+        self.core.post(USER, self.room, "@codex-1 來看一下")
+        self.assertTrue(self.core._can_see("s-cx1", self.room))
+        self.core.state["rooms"][self.room]["guests"]["s-cx1"] = "2000-01-01T00:00:00+00:00"
+        self.assertFalse(self.core._can_see("s-cx1", self.room))
 
     def test_relay_asks_the_judge_which_rooms_and_logs_the_named_ones(self):
         # 先只記不用：點名的那幾房是答案，判官看不到 @ 了誰
