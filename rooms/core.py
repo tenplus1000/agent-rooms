@@ -2914,9 +2914,13 @@ class Core(wakecheck.WakeCheck):
     def _match_quote(self, rows, text, at=""):
         """rows 裡逐字含這句的那一句（空白不計，不用相似句猜）。有給時間：前後 QUOTE_WINDOW 秒內最接近的；沒給：最近說的。沒有回 None。"""
         want = squash(text)
-        if len(want) < self.QUOTE_MIN:
-            raise RoomError(tr("引文太短，至少 {0} 個字", self.QUOTE_MIN))
-        found = [r for r in rows if want in squash(r["text"])]
+        short = len(want) < self.QUOTE_MIN
+        if short and not str(at or "").strip():
+            # 一兩個字的回答（好、要、做）到處都對得上：要附他說的時間，而且整句就是這幾個字才算（2027-01-02）
+            raise RoomError(tr("引文不到 {0} 個字：要附他說這句的時間（例如 2027-01-02T05:03），整句就是這幾個字才算", self.QUOTE_MIN))
+        if not want:
+            raise RoomError(tr("引文是空的"))
+        found = [r for r in rows if (squash(r["text"]) == want if short else want in squash(r["text"]))]
         if not str(at or "").strip():
             return found[-1] if found else None
         try:
@@ -2957,6 +2961,14 @@ class Core(wakecheck.WakeCheck):
                 seen = actor in (USER, hit["place"])
             if seen or (session and at):
                 result["text"] = hit["text"]
+                if len(squash(hit["text"])) < self.QUOTE_MIN and hit.get("seq"):
+                    # 短回答光看那幾個字不知道在答什麼：附上同一個地方前一則別人說的（他回的是這個）
+                    with self.cond:
+                        before = [e for e in self.events.get(hit["place"], []) if e["type"] == "post"
+                                  and e["seq"] < hit["seq"] and e["from"] != USER]
+                    if before:
+                        result["asked"] = {"seq": before[-1]["seq"], "from": before[-1].get("from_name", ""),
+                                           "text": before[-1].get("text", "")[:400]}
         log = {"check": check_id, "at": _now(), "by": actor, "session": session, "asked_at": str(at or ""),
                "quote": text[:200], "found": result["found"], "matched_at": hit["at"] if hit else None}
         with open(self.data / "quote_checks.jsonl", "a", encoding="utf-8") as fh:

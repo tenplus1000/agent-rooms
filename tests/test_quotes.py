@@ -154,6 +154,23 @@ class MarkedByTheCore(Base):
                 self.core.post(self.a, self.room, "他交代的", quotes=quotes)
         self.assertEqual(len(self.core.history(USER, self.room)), before)
 
+    def test_a_one_word_answer_is_found_by_its_time_and_shows_what_it_answered(self):
+        # 他常回「好」「要」：附時間、整句就是這個字才算；查核附上前一則問了什麼（2027-01-02）
+        question = self.core.post(self.a, self.room, "要把暫存發布後清嗎？")
+        answer = self.said("要")
+        self.said("要不要先吃飯")                                      # 含「要」但不是整句：不算
+        at = answer["at"]
+        with self.assertRaises(RoomError):
+            self.core.verify_quote(USER, "", "", "要")                  # 沒給時間：太容易對上，照舊擋
+        got = self.core.verify_quote(USER, "", at, "要")
+        self.assertTrue(got["found"])
+        self.assertEqual(got["seq"], answer["seq"])
+        self.assertEqual(got["asked"]["seq"], question["seq"])
+        self.assertIn("發布後清", got["asked"]["text"])
+        self.assertFalse(self.core.verify_quote(USER, "", at, "好")["found"])
+        mark = self.relay({"text": "要", "at": at})[0]                # 轉述時帶時間也標得上
+        self.assertTrue(mark["found"])
+
     def test_private_and_relayed_copies_carry_the_marks(self):
         self.said("這件交給二號房")
         self.core.set_owner(USER, self.room, self.a)

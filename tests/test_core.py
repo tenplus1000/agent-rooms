@@ -723,7 +723,7 @@ class QuoteCheck(unittest.TestCase):
         with open(os.path.join(self._tmp.name, "quote_checks.jsonl"), encoding="utf-8") as fh:
             self.assertEqual(len(fh.readlines()), 2)
         with self.assertRaises(RoomError):
-            self.core.verify_quote("m1", "aaaa1111", "2026-12-12T00:35+08:00", "好")
+            self.core.verify_quote("m1", "aaaa1111", "", "好")            # 一個字沒給時間：擋（有時間的見 test_quotes）
 
 
 class WindowsTest(unittest.TestCase):
