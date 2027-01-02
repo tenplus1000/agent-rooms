@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from rooms.identity import REOPEN_MARKS, USER, USER_NAME, local_time, owner_label
+from rooms.identity import REOPEN_MARKS, USER, USER_NAME, in_user_zone, local_time, owner_label
 from rooms import i18n, isolate, paths, perms, remote, win_claude
 from rooms.friends import turn as friend_turn
 from rooms.i18n import tr
@@ -230,8 +230,22 @@ def hs_lookup(text, at="", session="", seconds=None):
         return None
 
 
+def zoned(at):
+    """沒寫時區的時間當成使用者所在時區（ROOMS_TZ／系統時區）的時間，補上時區再交給核心。
+    核心的紀錄有的是 UTC（房間、私訊）、有的是當地時間（對話紀錄），不補的話「05:03」會拿去跟 UTC 的 05:03 比（2027-01-02）。"""
+    at = str(at or "").strip()
+    if not at:
+        return ""
+    try:
+        moment = datetime.datetime.fromisoformat(at.replace(" ", "T"))
+    except ValueError:
+        return at                          # 看不懂的照原樣送，讓核心回錯
+    return in_user_zone(moment).isoformat(timespec="seconds") if moment.tzinfo is None else at
+
+
 def check_quote(actor, text, at="", session="", ask=call, seconds=None):
     """原話查核：先問核心，查無再用 HS 查。ask：怎麼呼叫核心（MCP 工具用它自己的）。"""
+    at = zoned(at)
     got = ask("GET", "/api/quote", **{"as": actor}, session=session or "", at=at or "", text=text)
     found = None if got["found"] else hs_lookup(text, at, session, seconds)
     return {**got, "found": True, "kind": "hs", **found} if found else got
@@ -248,7 +262,7 @@ def quotes_for(actor, texts, ats=(), ask=call):
     for i, text in enumerate(texts):
         at = ats[i] if i < len(ats) else ""
         got = check_quote(actor, text, at, ask=ask, seconds=max(1, until - time.monotonic()))
-        out.append({"text": text, "at": at, **({"hs": {"provider": got["provider"], "at": got["at"]}} if got.get("kind") == "hs" else {})})
+        out.append({"text": text, "at": zoned(at), **({"hs": {"provider": got["provider"], "at": got["at"]}} if got.get("kind") == "hs" else {})})
     return out
 
 

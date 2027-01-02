@@ -171,6 +171,14 @@ class MarkedByTheCore(Base):
         mark = self.relay({"text": "要", "at": at})[0]                # 轉述時帶時間也標得上
         self.assertTrue(mark["found"])
 
+    def test_a_time_without_zone_is_the_users_local_time(self):
+        # 房間、私訊的紀錄是 UTC：成員照使用者的時間寫「05:03」、沒寫時區，要當成使用者時區的 05:03
+        with mock.patch.dict(os.environ, {"ROOMS_TZ": "Asia/Taipei"}):
+            self.assertEqual(cli.zoned("2027-01-02T05:03"), "2027-01-02T05:03:00+08:00")
+            self.assertEqual(cli.zoned("2027-01-02 05:03"), "2027-01-02T05:03:00+08:00")
+        self.assertEqual(cli.zoned("2027-01-01T21:03:38+00:00"), "2027-01-01T21:03:38+00:00")   # 有時區的不動
+        self.assertEqual(cli.zoned(""), "")
+
     def test_private_and_relayed_copies_carry_the_marks(self):
         self.said("這件交給二號房")
         self.core.set_owner(USER, self.room, self.a)
